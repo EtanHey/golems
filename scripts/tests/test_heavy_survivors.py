@@ -231,7 +231,7 @@ heavy_lane.holder_status = first_look
         """A slot as a job that was not fully gone left it: its wrapper is dead, `processes` are recorded."""
         gone = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], env=SMALL_ENV)
         birth = proc.start_token(gone.pid)
-        gone.kill(); gone.wait()
+        reap(gone)
         held = dict(suite_id='a' * 32, leader=[gone.pid, birth], processes=processes)
         if self.path == 'lane':
             slot = self.home / '.m1-heavy.lock'
@@ -612,6 +612,17 @@ def test_lost_supervision_with_nothing_left_frees_the_slot(tool):
     assert not [*tool.home.rglob('*held*'), *tool.home.rglob('*.first')]
 
 
+def reap(child):
+    """Kill and reap a child, then wait until the process lookup has let go of it: a test's next step gets one try."""
+    birth = proc.start_token(child.pid)
+    child.kill()
+    child.wait(timeout=20)
+    deadline = time.monotonic() + 10
+    while heavy_queue.process_identity_status(child.pid, birth) in ('live', 'unverified'):
+        assert time.monotonic() < deadline, f'reaped PID {child.pid} still visible'
+        time.sleep(.01)
+
+
 def test_queue_estimate_excludes_a_held_slot(tool, stranger, monkeypatch):
     import heavy_lane
     monkeypatch.setenv('HOME', str(tool.home))
@@ -632,8 +643,7 @@ def test_queue_estimate_excludes_a_held_slot(tool, stranger, monkeypatch):
             assert plan.initial == (3, 3000 + 2 * 3610)
             assert plan.joined(waiter, 3900) == 14120
             assert note.exists()
-            stranger.kill()
-            stranger.wait(timeout=20)
+            reap(stranger)
             assert held_budget() is not None
 
 
@@ -682,13 +692,7 @@ def test_long_lane_owner_can_be_released(tmp_path, stranger, manual, legacy):
                 assert saved[key] == owner[key]
         assert f'{stranger.pid} (live)' in heavy_lane.holder_status(note.parent)
         assert tool.release().returncode == 75
-        stranger.kill()
-        stranger.wait(timeout=20)
-        # The zero-wait attempt must see the reaped fixture disappear first.
-        deadline = time.monotonic() + 10
-        while proc.identity(stranger.pid) is not None:
-            assert time.monotonic() < deadline, f'reaped PID {stranger.pid} still visible'
-            time.sleep(.01)
+        reap(stranger)
         if manual:
             result = tool.release()
             assert result.returncode == 0, result.stderr
@@ -732,15 +736,13 @@ def test_alarm_only_reports_the_owner_still_holding_the_slot(tmp_path, stranger,
         due = original(*args)
         assert len(due) == 1
         if change == 'reclaim':
-            stranger.kill()
-            stranger.wait(timeout=20)
+            reap(stranger)
         return due
 
     def destination(home):
         attempts.append(home)
         if change in ('release', 'replace', 'no-inbox'):
-            stranger.kill()
-            stranger.wait(timeout=20)
+            reap(stranger)
             heavy_lane.free_dead(note.parent, 'm1', messages.append)
             if change == 'replace':
                 note.parent.mkdir()
