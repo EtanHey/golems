@@ -213,6 +213,10 @@ class BindingRefused(ValueError):
     """The worktree is refused because of T3 thread bindings."""
 
 
+class WorktreeRefused(ValueError):
+    """Carry a failed locked worktree check out of the receipt lock."""
+
+
 class KeepRefused(ValueError):
     """A KEEP hold discovered under the receipt lock."""
 
@@ -382,6 +386,13 @@ def refuse_keep(owner, root, who, detail, dry_run=False):
     return KEPT
 
 
+def refuse_worktree(owner, root, who, error, dry_run=False):
+    print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
+    if not dry_run:
+        record(owner, root, '', '', who, f'REFUSED worktree: {error}')
+    return KEPT if isinstance(error, BindingRefused) else 1
+
+
 def remove(target):
     def stop(function, path, error):
         raise error
@@ -422,10 +433,7 @@ def main():
     try:
         in_use(root)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
-        if not args.dry_run:
-            record(owner, root, '', '', who, f'REFUSED worktree: {error}')
-        return KEPT if isinstance(error, BindingRefused) else 1
+        return refuse_worktree(owner, root, who, error, args.dry_run)
     failed = False
     seen = 0
     if args.dry_run:
@@ -443,9 +451,12 @@ def main():
             # Open/lock the receipt BEFORE removal; do not delete if it cannot be written.
             with receipt_file(owner) as out:
                 fcntl.flock(out, fcntl.LOCK_EX)
-                if identity(root) != owner:
-                    raise ValueError('checkout identity changed')
-                in_use(root, fresh=True)
+                try:
+                    if identity(root) != owner:
+                        raise ValueError('checkout identity changed')
+                    in_use(root, fresh=True)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    raise WorktreeRefused from error
                 size, mtime = validate(root, target)
                 unused(target)
                 if any(c in str(target) for c in '\t\r\n'):
@@ -462,13 +473,13 @@ def main():
         except KeepRefused as error:
             # The receipt lock has been released before record opens it.
             return refuse_keep(owner, root, who, str(error))
+        except WorktreeRefused as error:
+            return refuse_worktree(owner, root, who, error.__cause__)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'REFUSED\t{target}\t{error}', file=sys.stderr)
             if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
                 record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
-            if isinstance(error, BindingRefused):
-                return KEPT
     if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
         failed = True
     return int(failed)

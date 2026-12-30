@@ -757,6 +757,45 @@ def test_orc_stable_last_block_is_carried_on_the_second_pass(orc, tmp_path):
     assert orc.inbox.read_bytes() == before
 
 
+def rotate_pending_post(orc, tmp_path, payload):
+    ssh, remote, _calls = fake_ssh(tmp_path, payload)
+    args = carry_args(ssh, orc)
+    before = orc.inbox.read_bytes()
+    orc('2026-12-11T09:00:00+02:00', extra=args)
+    source = 'm1:/remote/outbox.md'
+    pending = json.loads(orc.ledger.read_text())['pending_tail'][source]
+    archive = remote.rename(tmp_path / 'outbox.sent-1')
+    remote.touch()
+    notice = orc('2026-12-11T09:10:00+02:00', extra=args)
+    assert runs(notice) and 'unresolved tail' in notice.stdout, 'rotation lost pending notice: ' + notice.stdout
+    assert 'm1:outbox.md' in notice.stdout and pending['id'][:12] in notice.stdout
+    assert 'archive' in notice.stdout and 'first body fragment' not in notice.stdout
+    assert skips(orc('2026-12-11T09:20:00+02:00', extra=args))
+    reminder = orc('2026-12-11T09:40:00+02:00', extra=args)
+    assert runs(reminder) and 'unresolved tail' in reminder.stdout
+    retained = json.loads(orc.ledger.read_text())['pending_tail'][source]
+    assert pending.items() <= retained.items(), 'rotation lost recovery evidence'
+    assert orc.inbox.read_bytes() == before
+    archive.rename(remote)
+    return args
+
+
+def test_orc_rotated_tail_recovers_once(orc, tmp_path):
+    args = rotate_pending_post(orc, tmp_path, (GROWING + '\n').encode())
+    recovered = orc('2026-12-11T09:50:00+02:00', extra=args)
+    assert runs(recovered) and 'carried 1 block(s)' in recovered.stdout
+    assert skips(orc('2026-12-11T09:55:00+02:00', extra=args))
+    assert orc.inbox.read_text().count(GROWING) == 1
+    assert not json.loads(orc.ledger.read_text())['pending_tail']
+
+
+def test_orc_rotated_fragment_stays_pending(orc, tmp_path):
+    args = rotate_pending_post(orc, tmp_path, GROWING.encode())
+    orc('2026-12-11T09:50:00+02:00', extra=args)
+    assert 'growing post' not in orc.inbox.read_text()
+    assert 'm1:/remote/outbox.md' in json.loads(orc.ledger.read_text())['pending_tail']
+
+
 def test_orc_changed_carried_block_appends_one_update(orc, tmp_path):
     """B3: a carried block whose body later grows is appended once more, marked, never rewritten."""
     ssh, remote, _calls = fake_ssh(tmp_path, b'### worker -> @orc - post\npart one\n### worker -> @all - next\n')

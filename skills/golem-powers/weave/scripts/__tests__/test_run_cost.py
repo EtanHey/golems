@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -104,6 +105,18 @@ class RunCost(unittest.TestCase):
         self.run_data["checkers"].pop()
         del self.run_data["checkers"][0]["micro_usd"]
         self.invoke(2, bound="1")
+
+    def test_upper_rates_cover_exact_total(self):
+        self.run_data["missing_attempts"] = True
+        for amount in ("1e-100", "0", "1e99"):
+            result = self.invoke(bound=amount)
+            total = Fraction("0.001") + Fraction(amount)
+            for key, count in (("per_distinct", 2), ("per_held", 3)):
+                with self.subTest(amount=amount, key=key):
+                    value = result[key]["conditional_upper_usd"]
+                    rate = Fraction(value)
+                    self.assertGreaterEqual(rate * count, total)
+                    self.assertLess(rate - total / count, Fraction(10) ** Decimal(value).as_tuple().exponent)
 
     def test_allowance_precision_limit(self):
         self.run_data["missing_attempts"] = True

@@ -22,7 +22,7 @@ stub_short_process_list() {
   cat > "$TEST_ROOT/bin/ps" <<STUB
 #!/usr/bin/env bash
 # Linux refuses a process list that ends in a comma; macOS accepts it.
-case " \$*" in *,) exit 1 ;; *lstart=*) ;; *) exec "$(command -v ps)" "\$@" ;; esac
+case " \$*" in *,) exit 1 ;; *lstart=*) ;; *" pid= -u "*) seq 1 8; exit ;; *) exec "$(command -v ps)" "\$@" ;; esac
 seq 1 8 | sed 's/\$/ S start/'
 echo "\$\$ S own-\$\$"
 $1
@@ -37,10 +37,24 @@ STUB
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
 }
-@test "short process list keeps the tree for a new process other than ps" {
+@test "short process list keeps the tree for a missed steady process" {
   repo="$(make_fixture_repo short2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list 'echo "99 S start"'
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then echo "$output"; return 1; fi
+}
+@test "short process list retries a single arrival before allowing removal" {
+  unset WORKTREE_GC_CMUX_REGISTRY
+  repo="$(make_fixture_repo arrival)"; worktree="$(add_branch_worktree "$repo" target)"
+  # Two ps lists per look. Only the first after-list has a ninth process.
+  stub_short_process_list 'echo x >> "${0%/*}/lists"
+if [ "$(wc -l < "${0%/*}/lists")" -eq 2 ]; then echo "99 S start"; fi'
+  run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]] || false
+  if [ "$(wc -l < "$TEST_ROOT/bin/lists")" -ne 4 ]; then
+    echo "expected two looks for one arrival"
+    return 1
+  fi
 }
 # Prints "<parent> <child>": the child is dead and never collected, or alive.
 start_unseen_child() {

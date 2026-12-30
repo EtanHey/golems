@@ -53,17 +53,28 @@ def bun_step(tmp_path):
     return run
 
 
-@pytest.mark.parametrize("failure", ["none", "hooks", "rest", "both"])
-def test_bun_overlap(tmp_path, failure, bun_step):
-    run = bun_step
+@pytest.mark.parametrize("cores,failure", [(1, "none"), (2, "none"), (2, "hooks"), (2, "rest"), (2, "both")])
+def test_bun_overlap(tmp_path, cores, failure, bun_step):
+    (tmp_path / "cores.mjs").write_text(f"""
+import os from 'node:os';
+import {{ syncBuiltinESMExports }} from 'node:module';
+os.availableParallelism = () => {cores};
+syncBuiltinESMExports();
+""")
+    run = bun_step.replace("node ", "node --import ./cores.mjs ", 1)
     for side, peer in (("hooks", "rest"), ("rest", "hooks")):
-        (tmp_path / f"{side}.sh").write_text(f"""
-echo {side}-begin
-touch {side}.started
+        barrier = "" if cores == 1 else f"""
 until test -f {peer}.started; do
   (( SECONDS < 20 )) || exit 99
   sleep 0.05
 done
+"""
+        (tmp_path / f"{side}.sh").write_text(f"""
+echo {side}-begin
+echo {side}-begin >> events
+touch {side}.started
+{barrier}
+echo {side}-end >> events
 echo {side}-end >&2
 if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
 """)
@@ -71,6 +82,10 @@ if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
                             env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), "REST": REST,
                                  "HOOKS": HOOKS, "FAILURE": failure}, timeout=60)
     assert result.returncode == int(failure != "none"), result
+    assert f"checks: units=2 lanes={cores} " in result.stdout
+    if cores == 1:
+        assert (tmp_path / "events").read_text().splitlines() == [
+            "hooks-begin", "hooks-end", "rest-begin", "rest-end"]
     paths = []
     for side in ("hooks", "rest"):
         unit = "install-hooks" if side == "hooks" else "release-hooks"

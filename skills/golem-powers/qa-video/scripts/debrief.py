@@ -118,6 +118,10 @@ def main():
     if args.must_read:
         inputs |= {'.qa-mode', 'must-read.tsv', 'deixis-cues.tsv', 'deixis-budget.json',
                    'narration-status.json', 'no-narration.json', 'narrated-plan.json', 'cues.tsv'}
+    brief = work/'briefs/qa-judge.md'
+    if (brief.is_file() and not brief.is_symlink() and not brief.parent.is_symlink()
+            and set(brief.parent.iterdir()) == {brief}):
+        inputs.add('briefs')
     # A fresh plan creates only run/cost metadata before transcription. Never
     # admit a visual directory already containing findings from an earlier pass.
     planned = work/'visual'
