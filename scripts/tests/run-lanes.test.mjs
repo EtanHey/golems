@@ -1,8 +1,8 @@
-import { test } from 'node:test';
+import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism, tmpdir } from 'node:os';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -12,6 +12,7 @@ const unit = (name, script) => ({ name, seconds: 2, command: ['sh', '-c', script
 
 function run(units, args = [], preload = '', quietLanes) {
   const dir = mkdtempSync(join(tmpdir(), 'lane-test-'));
+  after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'manifest.json');
   writeFileSync(path, JSON.stringify({ units, ownHome: true, timeoutSeconds: 30, quietLanes }));
   const flags = [];
@@ -21,7 +22,7 @@ function run(units, args = [], preload = '', quietLanes) {
   }
   const result = spawnSync(process.execPath, [...flags, runner, path, ...args], {
     encoding: 'utf8', timeout: 45000,
-    env: { PATH: process.env.PATH, DIR: dir, COUNT: String(lanes) },
+    env: { PATH: process.env.PATH, DIR: dir, TMPDIR: dir, COUNT: String(lanes) },
   });
   assert.ifError(result.error);
   return { ...result, dir };
@@ -64,6 +65,8 @@ test('unit cleanup warns once and continues after a removal error', () => {
   `);
   assert.equal(r.status, 0);
   assert.match(r.stderr.trim(), /^sample: .*fixture removal error$/);
+  const [, leftover] = /cannot remove (.+): fixture removal error/.exec(r.stderr);
+  assert.ok(leftover.startsWith(join(r.dir, 'checks-')) && existsSync(leftover));
   assert.ok(!existsSync(readFileSync(join(r.dir, 'home'), 'utf8').trim()));
 });
 
