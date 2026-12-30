@@ -16,7 +16,7 @@ test("tracked cache names still require the committed bytes", () => {
   }
 });
 
-test("standalone audit catches changed text and a missing helper with the original marker", () => {
+test("standalone audit catches changed text and a missing helper with the original marker", { timeout: 60_000 }, () => {
   const home = mkdtempSync(join(tmpdir(), "standalone-"));
   const env = { HOME: home, PATH: home + ":" + nodePath };
   writeFileSync(join(home, "ssh"), '#!/bin/sh\nexec bash -c "$2"\n', { mode: 0o755 });
