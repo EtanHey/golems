@@ -7,6 +7,29 @@ import { executePlan, getRegistry, routeIdea } from "../pipeline";
 import { handleRequest } from "../http-service";
 import schedule from "../../workflows/data-viz-schedule.json";
 
+it("declines retired data videos on model and fallback routes while preserving ordinary videos", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    const video = await routeIdea({ idea: "video" });
+    for (const response of [video, null]) {
+      router.mockResolvedValue(response);
+      for (const source of ["jobs", "finance", "activity"]) {
+        for (const idea of [`animated ${source} chart`, `${source} report video`]) {
+          expect(await routeIdea({ idea })).toMatchObject({
+            success: false, steps: [],
+            reasoning: `Unsupported data source: ${source}. Only brain is available.`,
+          });
+        }
+      }
+      for (const idea of ["animate our activity page", "video about finance", "animated Brain activity chart"]) {
+        expect((await routeIdea({ idea })).steps[0].pipelineId).toBe("remotion");
+      }
+    }
+  } finally {
+    router.mockRestore();
+  }
+});
+
 it("routes the documented data examples offline and reports a declined CLI route", async () => {
   const root = join(import.meta.dir, "../..");
   const docs = readFileSync(join(root, "CLAUDE.md"), "utf8").split("## Pipeline Intelligence")[1];

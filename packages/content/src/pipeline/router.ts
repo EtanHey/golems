@@ -126,9 +126,16 @@ export async function routeIdea(
     "content-pipeline-router",
   );
 
+  const idea = request.idea.toLowerCase();
+  const dataRequest = /\b(?:brain(?:layer)?|jobs?|finance|activity)\b/.test(idea)
+    && /\b(?:charts?|reports?|infographics?|graphs?|statistics|stats|counts?)\b/.test(idea);
+  if (dataRequest) {
+    const declined = unsupportedSource(request.idea);
+    if (declined) return declined;
+  }
   if (result && !result.success) return result;
   if (!result || !result.steps || result.steps.length === 0) {
-    return fallbackRoute(request);
+    return fallbackRoute(request, dataRequest);
   }
 
   // Validate pipeline IDs exist in registry
@@ -139,7 +146,7 @@ export async function routeIdea(
       if (declined) return declined;
     }
     if (!pipeline) {
-      return fallbackRoute(request);
+      return fallbackRoute(request, dataRequest);
     }
   }
 
@@ -170,6 +177,7 @@ function unsupportedSource(idea: string, type?: unknown): RoutingResult | undefi
 /** Keyword-based fallback when AI routing fails. */
 function fallbackRoute(
   request: RoutingRequest,
+  dataRequest: boolean,
 ): RoutingResult {
   const idea = request.idea.toLowerCase();
 
@@ -195,8 +203,6 @@ function fallbackRoute(
 
   let pipelineId = "dataviz";
   let outputFormat: OutputFormat = "png";
-  const dataRequest = /\b(?:brain(?:layer)?|jobs?|finance|activity)\b/.test(idea)
-    && /\b(?:charts?|reports?|infographics?|graphs?|statistics|stats|counts?)\b/.test(idea);
 
   if (videoKeywords.some((kw) => idea.includes(kw))) {
     pipelineId = "remotion";
