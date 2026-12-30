@@ -163,7 +163,8 @@ test('a Swift file that draws nothing on either side of a UI folder change can t
 
 test('a Swift file in a UI folder that draws on either side, lacks a side or is named View keeps the usual rules', () => {
   const drawing = [SWIFTUI_SOURCE, TOKENS_SOURCE, 'import AppKit\n', '@preconcurrency import QuartzCore\n', 'let row: CGFloat = 8\n',
-    'import BrainKit\nlet tint = Color.red\n', 'let title: Font = .body\n', null];
+    'import BrainKit\nlet tint = Color.red\n', 'let title: Font = .body\n', 'let back = MeshGradient(width: 2)\n',
+    'let statusColor = 3\n', 'let fade = CABasicAnimation()\n', null];
   for (const mode of ['--preflight', '--ci']) {
     for (const source of drawing) {
       for (const sides of [[source, MODEL_SOURCE], [MODEL_SOURCE, source]]) {

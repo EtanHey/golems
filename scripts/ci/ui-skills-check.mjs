@@ -42,8 +42,9 @@ const NATIVE_UI_SOURCE = new RegExp([
   String.raw`\bsome\s+View\b`,
   String.raw`\b(?:NS|UI)(?:View|ViewController|Window|WindowController|HostingView|HostingController|Panel|StatusItem|Button|TextField|Menu|Color|Font|Image|ViewRepresentable)\b`,
 ].join('|'), 'm');
-// A Swift file that counts as UI only by its folder may claim no visible change if both sides exist and neither has these.
-const DRAWING_SOURCE = /^[ \t]*(?:@\w+[ \t]+)?import[ \t]+(?:AppKit|Cocoa|QuartzCore|CoreGraphics|Charts|WebKit)\b|\b(?:CG(?:Float|Size|Rect|Point|Color)|Color|Font|Animation|(?:Linear|Radial|Angular)?Gradient)\b/m;
+// A Swift file that counts as UI only by its folder may claim no visible change if both sides exist
+// and neither has these. No list of names is complete, so the reviewer still reads the diff before confirming.
+const DRAWING_SOURCE = /^[ \t]*(?:@\w+[ \t]+)?import[ \t]+(?:AppKit|Cocoa|QuartzCore|CoreGraphics|Charts|WebKit)\b|\bCG(?:Float|Size|Rect|Point)\b|(?:Color|Font|Gradient|Animation)\b/m;
 // Never UI: lock files, generated or vendored output, tests, fixtures and proof tooling, prose docs.
 export const LOCK_FILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
   'pnpm-lock.yaml', 'Cargo.lock', 'Package.resolved', 'Podfile.lock', 'Gemfile.lock', 'poetry.lock', 'uv.lock', 'go.sum'];

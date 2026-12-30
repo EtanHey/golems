@@ -313,7 +313,8 @@ and `emil-design-eng`, at the start of its session and says so in its first mess
 shows where each one shaped a choice. Golems CI and `merge-preflight` check this section.
 
 When nothing on screen changes, this section can replace design skills and pictures if every UI file
-counts solely by Swift source, is a Swift file in a UI folder that draws nothing (below), changes only package versions in `package.json`, or is a sibling
+counts solely by Swift source, is a Swift file in a UI folder that draws nothing (below), changes
+only package versions in `package.json`, or is a sibling
 `scripts/` file (.mjs, .cjs, .js, .ts, .sh, .py) beside such a manifest in this PR.
 Keep the same keys in `dependencies`, `devDependencies`, `optionalDependencies`,
 `peerDependencies`, `overrides` or `resolutions`. Only version strings may change.
@@ -321,7 +322,8 @@ Each part of a range on both sides must include a digit, so a bare wildcard does
 The reviewer must verify that nothing outside `scripts/` loads the script. Name each file
 (full path for duplicate names) and explain why in a sentence of at least six words.
 A Swift file in a UI folder such as `Dashboard/` draws nothing when it exists on both sides and
-neither imports a drawing framework or names a view, `Color`, `Font`, animation, gradient or `CG` size.
+neither imports a drawing framework or has a view, a `CG` size or a name ending in `Color`, `Font`,
+`Gradient` or `Animation`. That is a first filter: the reviewer reads the diff before confirming.
 An added, removed or renamed file and a `*View.swift` name never qualify.
 Any other UI file such as `SettingsView.swift` or `.tsx` keeps the usual requirements.
 
