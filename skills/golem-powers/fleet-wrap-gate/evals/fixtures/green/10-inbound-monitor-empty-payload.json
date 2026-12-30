@@ -7,7 +7,7 @@
     {
       "role": "assistant",
       "text": "Standing by for Etan — one inbound monitor armed to catch your reply, awaiting an Etan decision. No health-watch, no polling.",
-      "tools": [{ "name": "mcp__cmuxlayer__CronCreate", "input": {} }]
+      "tools": [{ "name": "mcp__scheduler__CronCreate", "input": {} }]
     }
   ]
 }

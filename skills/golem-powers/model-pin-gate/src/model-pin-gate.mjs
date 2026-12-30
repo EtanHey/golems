@@ -6,10 +6,8 @@ import { checkSpawnPins, parseTextSelections } from "./spawn-pins.mjs";
 const RAW_SPAWN_TOOLS = new Set(["Agent", "Task", "Workflow"]);
 const T3_DELEGATE_TOOLS = new Set(["mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task"]);
 const FABLE_ROUTE = "start it as a T3 delegate_task child (providerInstanceId claudeAgent, model claude-fable-5-2) when Etan asked for it";
-const CMUX_SPAWN_TOOLS = new Set(["spawn_agent", "dispatch_to_agent", "new_split"]);
 const WORKER_MODEL_RE = /\b(opus|sonnet|haiku)\b/i;
 const FABLE_RE = /\bfable\b/i;
-const FABLE_MODEL_ARG_RE = /(?:^|\s)-m\s+(?:claude-)?fable\S*|\bclaude-fable-\S*\b/i;
 const APEX_SEATS = new Set(["orchestrator", "orc", "orcclaude", "skillcreatorlead"]);
 
 function baseName(name) {
@@ -413,30 +411,11 @@ function t3LeadSeat(payload, context) {
   return "";
 }
 
-function inputCommandText(input) {
-  if (!isObject(input)) return "";
-  return [
-    input.command,
-    input.cmd,
-    input.shell_command,
-    input.shellCommand,
-  ].map(stringValue).filter(Boolean).join(" ");
-}
-
 function workflowFablePin(input) {
   const script = stringValue(input?.script);
   if (!script) return "";
   const match = /\bmodel\s*:\s*["'`]([^"'`]*fable[^"'`]*)["'`]/i.exec(script);
   return match?.[1] ?? "";
-}
-
-function cmuxFableTarget(tool, input) {
-  if (!CMUX_SPAWN_TOOLS.has(tool)) return "";
-  const directModel = modelText(input);
-  if (isFableModel(directModel)) return directModel;
-  if (tool !== "new_split") return "";
-  const command = inputCommandText(input);
-  return FABLE_MODEL_ARG_RE.test(command) ? "new_split command targets Fable" : "";
 }
 
 function emptyResult(verdict = "PASS") {
@@ -471,7 +450,7 @@ function detectFablePolicy(payload, context, options = {}) {
   const tool = baseName(payload.tool_name ?? payload.toolName);
   result.tool = tool;
   const t3Delegate = T3_DELEGATE_TOOLS.has(payload.tool_name ?? payload.toolName);
-  if (!RAW_SPAWN_TOOLS.has(tool) && !CMUX_SPAWN_TOOLS.has(tool) && !t3Delegate) return result;
+  if (!RAW_SPAWN_TOOLS.has(tool) && !t3Delegate) return result;
 
   const input = payload.tool_input ?? payload.toolInput;
   if (!isObject(input)) return result;
@@ -514,10 +493,9 @@ function detectFablePolicy(payload, context, options = {}) {
       }],
     };
   }
-  const cmuxTarget = cmuxFableTarget(tool, input);
   const workflow = tool === "Workflow" ? workflowCounts(input.script) : null;
   const workflowTarget = workflow ? workflowFablePin(input) || workflow.quotedTarget : "";
-  const fableTarget = cmuxTarget || workflowTarget || (isFableModel(pinnedModel) ? pinnedModel : "");
+  const fableTarget = workflowTarget || (isFableModel(pinnedModel) ? pinnedModel : "");
 
   // Original protection, no amnesty: a non-apex seat may not target Fable at all.
   if (fableTarget && !apexSeat) {
@@ -526,9 +504,7 @@ function detectFablePolicy(payload, context, options = {}) {
       verdict: "FLAG",
       violations: [
         {
-          code: CMUX_SPAWN_TOOLS.has(tool)
-            ? "MODELPIN_CMUX_FABLE_TARGET"
-            : "MODELPIN_FABLE_BELOW_APEX",
+          code: "MODELPIN_FABLE_BELOW_APEX",
           evidence: `${tool} targets ${fableTarget} from non-apex seat ${seatId || "(unknown-seat)"}`,
           action: `use a cheaper explicit model; ask an apex lead to ${FABLE_ROUTE}`,
         },
@@ -546,12 +522,12 @@ function detectFablePolicy(payload, context, options = {}) {
   // AIDEV-NOTE 2026-07-18 THIRD BURN, FINAL FORM (Etan): the fable-seat-infers-apex inference let a
   // Fable REVIEWER pin fable Agent/Task subagents (workflow block alone was insufficient — burned the
   // 5h window again). LAW, literal: FABLE IS NEVER A SUBAGENT TARGET from ANY seat. Agent/Task/Workflow
-  // fable pins are ALL blocked. Fable enters as a separate SEAT (cmux or owner-requested T3 delegate_task child).
+  // fable pins are ALL blocked. Fable enters as a separate SEAT (owner-requested T3 delegate_task child).
   // AIDEV-NOTE 2026-09-05: until skill-creator captured this file (#50) both blocks above set a flag
   // nothing read and pushed onto an array the result never had, so they THREW and the hook's catch-all
   // allowed the spawn. They had been failing open since they landed. From this patch they are real
   // verdicts: ADVISORY until WEEKLY_RESET_AT (Etan 2026-09-05 amnesty), FLAG after.
-  if (workflowTarget || (fableTarget && !cmuxTarget && !t3Delegate)) {
+  if (workflowTarget || (fableTarget && !t3Delegate)) {
     const finding = workflowTarget
       ? {
           code: "MODELPIN_FABLE_IN_WORKFLOW",
@@ -578,7 +554,7 @@ function detectFablePolicy(payload, context, options = {}) {
     return { ...result, verdict: "FLAG", violations: [finding] };
   }
 
-  // cmux Fable seat spawn from an apex seat: Fable entering as a SEAT is the one allowed path.
+  // Only an apex seat may target a separate Fable child on request.
   if (fableTarget && apexSeat) return result;
 
   // Every seat pins its Agent/Task model; an unreadable seat model is no exception. Only the

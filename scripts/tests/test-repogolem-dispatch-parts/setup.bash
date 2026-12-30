@@ -122,7 +122,7 @@ strip_codex_connector_args() {
 
 # Agent markers the bare-human shape refuses; harnesses unset them so a test
 # seat's own environment (CLAUDECODE, CODEX_THREAD_ID, ...) cannot decide.
-CODEX_AGENT_MARKERS=(CODEX_THREAD_ID CLAUDECODE CLAUDE_CODE_SESSION_ID AI_AGENT CLAUDE_WORKER CMUX_AGENT_ID)
+CODEX_AGENT_MARKERS=(CODEX_THREAD_ID CLAUDECODE CLAUDE_CODE_SESSION_ID AI_AGENT CLAUDE_WORKER)
 
 # bats runs with errexit, but `! cmd` is EXEMPT from it — a bare `! grep`
 # negative assertion can never fail a test. Use this helper instead.

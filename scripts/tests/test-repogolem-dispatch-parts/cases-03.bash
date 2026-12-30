@@ -496,7 +496,7 @@ function split_case_056() {
     [ -f "$SOURCE_DISPATCHER" ]
 
     jq '.projects = {
-          cmuxlayer: (.projects.testrepo + {path: $project_path}),
+          example: (.projects.testrepo + {path: $project_path}),
           orc: (.projects.testrepo + {path: $project_path, agent: "test-agent"}),
           mimir: (.projects.testrepo + {path: $project_path})
         }' --arg project_path "$PROJECT_DIR" \
@@ -518,7 +518,7 @@ function split_case_056() {
       }
 
       source "$2"
-      cmuxlayerCodex -E high --worker -s
+      exampleCodex -E high --worker -s
     ' _ "$TMPDIR_/worker-registry.json" "$SOURCE_DISPATCHER"
 
     [ "$status" -eq 0 ]
@@ -533,7 +533,7 @@ function split_case_057() {
     mkdir -p "$fake_home/.claude/agents"
     printf '%s\n' "registry agent context" > "$fake_home/.claude/agents/test-agent.md"
     jq '.projects = {
-          cmuxlayer: (.projects.testrepo + {path: $project_path}),
+          example: (.projects.testrepo + {path: $project_path}),
           orc: (.projects.testrepo + {path: $project_path, agent: "test-agent"}),
           mimir: (.projects.testrepo + {path: $project_path})
         }' --arg project_path "$PROJECT_DIR" \
@@ -569,7 +569,7 @@ function split_case_058() {
     [ -f "$SOURCE_DISPATCHER" ]
 
     jq '.projects = {
-          cmuxlayer: (.projects.testrepo + {path: $project_path}),
+          example: (.projects.testrepo + {path: $project_path}),
           orc: (.projects.testrepo + {path: $project_path, agent: "test-agent"}),
           mimir: (.projects.testrepo + {path: $project_path})
         }' --arg project_path "$PROJECT_DIR" \

@@ -7,8 +7,7 @@ _golem_launch_claude() {
 
   _golem_parse_unified_flags "$@" || return $?
   # AIDEV-NOTE: --worker deliberately does NOT set GOLEM_ROLE here, unlike the
-  # Codex/Cursor/Gemini launchers. cmuxlayer passes --worker to every worker,
-  # Claude included, and GOLEM_ROLE=worker drops Claude to medium effort below;
+  # Codex/Cursor/Gemini launchers. Setting GOLEM_ROLE=worker drops Claude to medium effort below;
   # Opus workers must keep their effort. A caller-set GOLEM_ROLE=worker still
   # means medium.
   _golem_refuse_claude_sonnet_full_pane || return $?

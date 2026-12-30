@@ -139,7 +139,7 @@ const BROWSER_RE = /(playwright|browser_|puppeteer|\bcdp\b|chromedriver|selenium
 const REPORT_PATH_RE = /qa[-_]?report(\.[\w]+)?\.md\b/i;
 const CHECKLIST_ITEM_RE = /(\[[ xX✓✗]\]|^\s*[-*]\s+\S|\bitem \d+\b|✅|❌|✔|✗)/gim;
 
-// Normalize an MCP tool name to its base (mcp__cmuxlayer__send_to_agent → send_to_agent).
+// Normalize an MCP tool name to its base (mcp__t3_code__delegate_task → delegate_task).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {

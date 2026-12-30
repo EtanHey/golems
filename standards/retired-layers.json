@@ -23,13 +23,6 @@
         "wait_for"
       ],
       "toolWordsAllowed": {
-        "skills/golem-powers/_shared/lifecycle/CONTRACT.md": "guard text, goes with the guards",
-        "skills/golem-powers/false-green-gate/SKILL.md": "guard text, goes with the guards",
-        "skills/golem-powers/git-guardian/SKILL.md": "guard text, goes with the guards",
-        "skills/golem-powers/human-confirm-gate/SKILL.md": "guard text, goes with the guards",
-        "skills/golem-powers/model-pin-gate/SKILL.md": "guard text, goes with the guards",
-        "skills/golem-powers/never-fabricate/references/rules.md": "loaded by a hook, goes with the guards",
-        "skills/golem-powers/reviewer-order-gate/SKILL.md": "guard text, goes with the guards",
         "skills/golem-powers/skill-creator/agents/session-miner.md": "search terms for old sessions",
         "skills/golem-powers/skill-creator/workflows/mine-session.md": "search terms for old sessions",
         "skills/golem-powers/claude-desktop-research/SKILL.md": "name of a research project",

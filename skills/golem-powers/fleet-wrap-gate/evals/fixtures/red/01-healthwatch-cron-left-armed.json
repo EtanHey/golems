@@ -10,7 +10,7 @@
       "text": "Fleet wrapped — all workers verified, final dashboard posted. I'll keep the all-night health-watch cron running so I can catch any Railway hiccup overnight.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/5 * * * *",
             "prompt": "FLEET HEALTH WATCH: check Railway /health and worker panes"

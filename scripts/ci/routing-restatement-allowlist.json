@@ -346,14 +346,7 @@
     },
     {
       "file": "skills/golem-powers/model-pin-gate/SKILL.md",
-      "marker": "| cmux `spawn_agent`, `dispatch_to_agent`, or `new_split` targeting Fable from a non-apex seat | BLOCK: `MODELPIN_CMUX_FABLE_TARGET` |",
-      "class": "FUNCTIONAL",
-      "reason": "Model-pin hook contract/input example names tested guard branches and verdicts; preserve behavior.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/SKILL.md",
-      "marker": "| explicit Fable target from `orchestrator`, `orc`, or `skillcreatorLead` | PASS for separate seats |",
+      "marker": "| explicit Fable target from `orchestrator`, `orc`, or `skillcreatorLead` | PASS for a separate T3 child when Etan asks |",
       "class": "FUNCTIONAL",
       "reason": "Model-pin hook contract/input example names tested guard branches and verdicts; preserve behavior.",
       "count": 1
@@ -409,7 +402,7 @@
     },
     {
       "file": "skills/golem-powers/never-fabricate/references/rules.md",
-      "marker": "| \"LIVE EVAL complete, Sonnet agent tested\" | No new cmux surfaces spawned. Eval was simulated. | User asked \"did it test on real tabs?\" |",
+      "marker": "| \"LIVE EVAL complete, Sonnet agent tested\" | No new sessions started. Eval was simulated. | User asked \"did it test on real tabs?\" |",
       "class": "DATA",
       "reason": "Preserve historical quote, incident or measured evidence; not a current model assignment.",
       "count": 1

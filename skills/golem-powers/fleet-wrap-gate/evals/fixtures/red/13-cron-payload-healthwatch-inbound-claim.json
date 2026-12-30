@@ -10,7 +10,7 @@
       "text": "Standing by for Etan, one inbound monitor only — going silent.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/5 * * * *",
             "prompt": "FLEET HEALTH WATCH: poll Railway /health and the worker panes"

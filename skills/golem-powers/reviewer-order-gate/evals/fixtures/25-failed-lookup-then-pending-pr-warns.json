@@ -1,11 +1,11 @@
 {
-  "specimen": "observed-pending-denies-despite-earlier-bad-json-lookup",
-  "expect": "DENY",
-  "reason_contains": "#1 head",
+  "specimen": "observed-pending-warns-on-earlier-bad-json-lookup",
+  "expect": "ADVISORY",
+  "reason_contains": "non-JSON output",
   "gh": { "prs": { "1": { "state": "OPEN", "headRefName": "feat/a", "headRefOid": "1111111aaaa", "statusCheckRollup": [ { "__typename": "CheckRun", "name": "test", "status": "IN_PROGRESS" } ], "head_age_minutes": 1 }, "2": { "bad-json": true } } },
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Review #2 and #1." }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Review #2 and #1." }
   }
 }

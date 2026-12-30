@@ -74,6 +74,8 @@ test("standalone shell ports all six dependencies without loading Ralph or runni
     [[ "$API_TOKEN" == $'synthetic\nvalue\\'quoted' && "$SETTING" == enabled ]] || exit 94
     built=$(_ralph_build_mcp_config sample) || exit $?
     [[ "$(print -r -- "$built" | jq -r '.mcpServers.service.command')" == service-server ]] || exit 95
+    export CMUX_AGENT_TASK_NAME=stale
+    [[ "$(_repogolem_build_title sample sampleCodex)" == 'sampleCodex' ]] || exit 97
     [[ "$(_repogolem_build_title sample sampleCodex task)" == 'sampleCodex: task' ]] || exit 96
     print RUNTIME_OK
   `;
