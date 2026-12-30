@@ -89,7 +89,19 @@ function stamp() {
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
 const tried = (o) => (o.python ? [o.python] : [...HOOK_PYTHON_CANDIDATES, "PATH python3"]).join(", ");
 
+const retiredList = "standards/retired-layers.json";
+function retiredHookNames(text) {
+  if (text === null) return new Set(); // Older pins predate the list.
+  const { layers } = JSON.parse(text);
+  return new Set(layers.flatMap(({ hooks = [] }) => {
+    if (!Array.isArray(hooks) || hooks.some(name => typeof name !== "string" || !/^[\w-][\w.-]*$/.test(name)))
+      die("invalid hooks in " + retiredList + ": expected a list of file names");
+    return hooks;
+  }));
+}
+
 function context(o, sha) {
+  const retiredHooks = retiredHookNames(git(o.repo, "show", sha + ":" + retiredList));
   const text = o.manifest ? readFileSync(o.manifest, "utf8") : git(o.repo, "show", `${sha}:scripts/hooks/manifest.json`);
   if (text === null) die(`pinned manifest missing at ${sha}; refusing invoking-checkout fallback`);
   for (const name of E1_DELETED) {
@@ -143,7 +155,7 @@ function context(o, sha) {
   // anchor pin carries an owner fingerprint at the selected sha, as on Claude.
   const codexRefused = (manifest.codex_hosts?.[o.host] ?? []).filter((e) => e.requiresPin && !pinReady(o, sha, e)).map((e) => e.gate);
   const codexContext = planCheckoutCodex(manifest, o.host, { live, hookPython, refused: codexRefused });
-  return { ...codexContext, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath, cloneRoot, driftPaths: hookDriftPaths(manifest) };
+  return { ...codexContext, retiredHooks, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath, cloneRoot, driftPaths: hookDriftPaths(manifest) };
 }
 
 export function readSettings(settingsPath) {
@@ -224,6 +236,22 @@ export function withoutHooks(hooks, refused) {
 
 // Ownership follows executed paths, never paths passed as data (#661).
 const INTERPRETER = /^(python[0-9.]*|node|bun|bash|sh|zsh)$/;
+// Match a literal executable or script operand. Never search arguments for a filename.
+export function retiredScript(command, dir, names) {
+  if (!names?.size || typeof command !== "string") return;
+  const words = command.trim().match(/"[^"]*"(?=\s|$)|'[^']*'(?=\s|$)|\S+/g)?.map(word => word.replace(/^(['"])(.*)\1$/, "$2"));
+  if (!words) return;
+  let script = words[0];
+  if (INTERPRETER.test(path.basename(script))) {
+    let i = 1;
+    if (path.basename(script).startsWith("python")) while (/^-[BIOSsuE]+$/.test(words[i])) i++;
+    if (words[i] === "--") i++;
+    script = words[i];
+  }
+  if (!script) return;
+  const name = path.basename(script);
+  if (names.has(name) && script === path.join(dir, name)) return name;
+}
 function unwrapFailClosed(command) {
   const body = /^\/bin\/sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'");
   const run = /^out=\$\(([\s\S]*)\); s=\$\?;/.exec(body ?? "")?.[1];
@@ -270,6 +298,11 @@ export function retiredRegistrations(ctx, hooks) {
     for (const g of groupsOf(groups)) {
       for (const h of handlersOf(g)) {
         const command = String(h?.command ?? "");
+        const name = retiredScript(h?.command, ctx.hooksDir, ctx.retiredHooks);
+        if (name) {
+          found.push({ event, command, name });
+          continue;
+        }
         if (ctx.entries.some((e) => e.match && command.includes(e.match))) continue;
         if (!golemsOwned(ctx, command)) {
           const script = executedPaths(command).at(-1);
@@ -303,7 +336,7 @@ export function withoutRetired(hooks, retired) {
 export function danglingGolemsLinks(ctx) {
   if (!existsSync(ctx.hooksDir)) return [];
   const linked = new Set(ctx.entries.filter((e) => e.link).map((e) => e.link));
-  return readdirSync(ctx.hooksDir).filter((name) => !linked.has(name) && !/\.bak/.test(name))
+  return readdirSync(ctx.hooksDir).filter((name) => !linked.has(name) && !ctx.retiredHooks?.has(name) && !/\.bak/.test(name))
     .filter((name) => intoLive(ctx, path.join(ctx.hooksDir, name)) && !existsSync(path.join(ctx.hooksDir, name)));
 }
 
@@ -849,5 +882,16 @@ async function status(o) {
 // realpath: run through a symlinked path (~/Gits as a link), the guard must still match import.meta.url (#488-b N3).
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const o = parseArgs(process.argv.slice(2));
-  process.exit(o.source ? (await import("./release-hooks.mjs")).runReleaseHooks(o, { E1_DELETED, desiredHooks, failClosedCommand, permissionGuardCommand, hookSpec, linkState, pathPython, pinnedFingerprints, readSettings, resolveHookPython, retiredRegistrations, withoutHooks, withoutRetired }) : o.status ? await status(o) : await install(o));
+  if (!o.source) process.exit(o.status ? await status(o) : await install(o));
+  const list = path.join(o.source, retiredList);
+  const retiredHooks = retiredHookNames(existsSync(list) ? readFileSync(list, "utf8") : null);
+  const { runReleaseHooks } = await import("./release-hooks.mjs");
+  process.exit(runReleaseHooks(o, { E1_DELETED, desiredHooks, failClosedCommand, permissionGuardCommand, hookSpec,
+    linkState, pathPython, pinnedFingerprints, readSettings, resolveHookPython, withoutHooks, withoutRetired,
+    retiredRegistrations(ctx, hooks) {
+      const retired = retiredRegistrations({ ...ctx, retiredHooks }, hooks);
+      const label = o.status ? "retired-registered" : (o.apply ? "removing" : "would remove") + " retired registration";
+      for (const r of retired) if (retiredHooks.has(r.name)) console.log(`${label}: ${r.name} (${r.event})`);
+      return retired;
+    } }));
 }

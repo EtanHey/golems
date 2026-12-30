@@ -2614,7 +2614,8 @@ test("checkout retires only scripts named by the pin and keeps their files", () 
   const name = "cmux-self-register.py", fx = retiringPin([name]);
   const file = path.join(fx.home, ".claude/hooks", name);
   writeFileSync(file, "keep");
-  const keep = [EXTERNAL, ...[`cat ${file}`, `python3 -c ${file}`, `python3 /other/${name}`, `python3 /foreign.py ${file}`].map(hookCmd)];
+  const keep = [EXTERNAL, ...[`cat ${file}`, `python3 -c ${file}`, `sh -s ${file}`, `python3 "${file}".bak`,
+    `python3 /other/${name}`, `python3 /foreign.py ${file}`].map(hookCmd)];
   const before = JSON.stringify({ hooks: { SessionStart: [{ hooks: [...keep, hookCmd(`python3 -B "${file}"`)] }] } }, null, 2) + "\n";
   writeFileSync(fx.settingsPath, before);
   expect(runDefault(fx).out).toContain(`would remove retired registration: ${name}`);
