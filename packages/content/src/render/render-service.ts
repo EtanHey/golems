@@ -85,21 +85,22 @@ export function listJobs(): RenderJob[] {
 
 // --- Bundle Cache ---
 
-let bundleLocation: string | null = null;
+let bundlePromise: Promise<string> | undefined;
 
-async function ensureBundle(): Promise<string> {
-  if (bundleLocation) return bundleLocation;
-
-  bundleLocation = await bundle({
-    entryPoint: REMOTION_ENTRY,
+function ensureBundle(): Promise<string> {
+  if (bundlePromise) return bundlePromise;
+  const pending = bundle({ entryPoint: REMOTION_ENTRY });
+  bundlePromise = pending;
+  pending.catch(() => {
+    // A clear during bundling may have started another build.
+    if (bundlePromise === pending) bundlePromise = undefined;
   });
-
-  return bundleLocation;
+  return pending;
 }
 
 /** Clear the cached bundle (forces rebuild on next render) */
 export function clearBundleCache(): void {
-  bundleLocation = null;
+  bundlePromise = undefined;
 }
 
 // --- Render Functions ---

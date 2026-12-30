@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { testBun } from "../../../shared/src/test-bun";
 
+it("shares a cold bundle across renders and retries after a failed bundle", () => {
+  const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-cold.ts")], {
+    env: { PATH: process.env.PATH },
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(child.stdout.toString()).toContain("cold bundle verified");
+}, 30000);
+
 it("matches GIF and PNG filenames to the actual codec and MIME type", () => {
   const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-files.ts"), "formats"], {
     env: { PATH: process.env.PATH },
