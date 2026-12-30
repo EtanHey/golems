@@ -291,6 +291,31 @@ sys.exit(result)
         self.assertEqual(row[:3], [str(self.tree), '', ''])
         self.assertEqual(row[-1], f'REFUSED worktree: {reason}')
 
+    def test_two_second_helper_clears_at_entry(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=2)
+        self.assertEqual(result.returncode, 0, 'entry helper should clear')
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(elapsed, 2)
+        self.assertLess(elapsed, 2.16)
+        self.assertFalse(path.exists())
+
+    def test_entry_helper_waits_ten_seconds(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=12)
+        self.assertEqual(elapsed, 10, 'entry wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
+    def test_two_second_helper_times_out_under_lock(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=1, duration=2)
+        self.assertEqual(elapsed, 1, 'locked wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
     def terminal_trim(self, kind):
         path = self.output()
         self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
