@@ -323,7 +323,24 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
 
 
+@pytest.mark.parametrize("hosted", [False, True])
+def test_missing_xdist_defers_only_the_local_worksteal_case(monkeypatch, hosted):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true" if hosted else "false")
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(pytest.fail.Exception if hosted else pytest.skip.Exception, match="pytest-xdist"):
+        require_xdist()
+
+
+def require_xdist():
+    if importlib.util.find_spec("xdist") is None:
+        if os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("CI") == "true":
+            pytest.fail("CI requires pytest-xdist for the four-worker worksteal check")
+        pytest.skip("Install pytest-xdist to run the four-worker worksteal check locally")
+
+
 def test_skill_shard_steals_queued_cases(tmp_path):
+    require_xdist()
     # Hold case zero until the first idle worker shuts down. With 128 items
     # both schedulers initially queue cases 0..7 together (load sends eight,
     # worksteal sends 32). Only worksteal can move cases 2..7 afterwards.
