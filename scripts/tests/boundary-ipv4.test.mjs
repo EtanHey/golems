@@ -201,20 +201,21 @@ test('hyphenated token scan grows below quadratic time', () => {
   function cost(size) {
     const token = 'a-'.repeat(size);
     assert.equal(token.replace(re, ''), token);
-    const samples = [];
-    for (let i = 0; i < 5; i++) {
-      const start = process.cpuUsage();
-      let elapsed, count = 0;
-      do {
-        token.replace(re, '');
-        count++;
-        elapsed = process.cpuUsage(start).user;
-      } while (elapsed < 5000);
-      samples.push(elapsed / count);
-    }
-    return samples.sort((a, b) => a - b)[2];
+    const start = process.cpuUsage();
+    let elapsed, count = 0;
+    do {
+      token.replace(re, '');
+      count++;
+      elapsed = process.cpuUsage(start).user;
+    } while (elapsed < 5000);
+    return elapsed / count;
   }
-  const short = cost(4096), long = cost(8192);
+  // A busy machine can only add time: take turns, then compare the fastest run of each length.
+  let short = Infinity, long = Infinity;
+  for (let i = 0; i < 5; i++) {
+    short = Math.min(short, cost(4096));
+    long = Math.min(long, cost(8192));
+  }
   assert.ok(long < 3.5 * short, 'doubling token length took ' + long / short + 'x CPU time');
 });
 test('location on later added line', () => {

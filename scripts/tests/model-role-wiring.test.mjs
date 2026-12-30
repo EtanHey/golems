@@ -428,7 +428,7 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   // The frontend flow adds taste review while preserving cross-vendor review.
   const uiLine = sizing.split('\n').find(l => l.startsWith('- UI flow (Etan FRONTEND RULE'));
   assert.ok(uiLine, 'frontend UI flow line is required');
-  for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'already the other vendor', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
+  for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'Grok Build', 'the required review', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
   for (const rule of ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng', 'round caps', 'full panel']) assert.ok(sizing.includes(rule), rule);
   const matrix = skill.split('## Role Matrix')[1].split('### Evidence')[0];
   // Decision rules 1, 3 and 5 name the standing routes as the only rule (the temporary window ended 4 Dec 2026).
@@ -789,6 +789,8 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
     'Exactly one fresh claude.judgment reviewer; no second Codex reviewer.',
     'A Codex reviewer only in the L/data/security full panel.',
   ]) assert.throws(() => assertVisualEval({ ...byId(96), expected_output: output }));
+  // Codex plumbing without Grok Build's first review is refused (owner ruling, 30 Dec 2026).
+  assert.throws(() => assertVisualEval({ ...byId(46), expected_output: byId(46).expected_output.replace('Grok Build reviews first, then ', '') }), /Grok Build/);
   // Eval 14: Spark is no longer allowed for internal children.
   assert.doesNotMatch(JSON.stringify(byId(14)), /Allows Spark/);
   // Codex-implements answers for "everything else" are explicitly dated after the trial.
@@ -814,7 +816,7 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
 
 function assertVisualEval(evaluation) {
   const output = evaluation.expected_output;
-  for (const required of ['fresh claude.judgment', 'never the implementer', 'Codex plumbing', 'already the other vendor', 'frontend-design:frontend-design', 'emil-design-eng',
+  for (const required of ['fresh claude.judgment', 'never the implementer', 'Codex plumbing', 'Grok Build', 'the required review', 'frontend-design:frontend-design', 'emil-design-eng',
     'PLUS the Codex reviewer', 'Both reviews cite the Visual proof', '1 round for XS/S',
     'up to 2 rounds for M', 'full panel', 'only after the implementer reports DONE'])
     assert.ok(output.includes(required), `eval ${evaluation.id}: ${required}`);
