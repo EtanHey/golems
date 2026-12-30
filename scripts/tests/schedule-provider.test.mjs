@@ -360,7 +360,7 @@ const grok = { provider: 'cursor', model: 'grok-4.7' };
 
 test('Grok is never the scheduled pick or fallback for an unlisted use, a Claude-built core PR or the required core review', () => {
   const usage = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' } };
-  for (const use of ['core-pr-review', 'non-core-pr-review', 'claude-pr-review', 'claude-non-core-pr-review', 'claude-core-pr-review', 'claude-core-pr-review-codex-out','review', 'security-scan', 'narration-scripts']) {
+  for (const use of ['core-pr-review', 'non-core-pr-review', 'review', 'security-scan', 'narration-scripts']) {
     const result = pickScheduleProvider(usage, [grok, opus], FIRE, { use });
     assert.deepEqual(result.pick, opus, use);
     assert.equal(result.fallback, null, use);
@@ -368,6 +368,32 @@ test('Grok is never the scheduled pick or fallback for an unlisted use, a Claude
     assert.match(result.skipped[0].reason, /its only uses are codex-non-core-pr-review, codex-core-pr-first-review, claude-non-core-pr-review-codex-out$/, use);
   }
   assert.throws(() => pickScheduleProvider(usage, [grok], FIRE), /cursor candidate needs a use/);
+});
+
+test('a Claude-built PR is never handed to a Claude reviewer: it waits for Codex', () => {
+  const astra = { provider: 'codex', model: 'gpt-6.3-astra' };
+  const pool = { provider: 'antigravity', model: 'claude-opus-5-5' };
+  const codexOut = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' }, codex: { state: 'exhausted', resets_at: null } };
+  for (const use of ['claude-pr-review', 'claude-non-core-pr-review', 'claude-core-pr-review', 'claude-core-pr-review-codex-out']) {
+    const waits = pickScheduleProvider(codexOut, [grok, opus, pool, astra], FIRE, { use });
+    assert.equal(waits.ok, false, use);
+    assert.deepEqual(waits.skipped.map(s => s.state), ['ineligible', 'ineligible', 'ineligible', 'exhausted'], use);
+    const back = pickScheduleProvider({ ...codexOut, codex: { state: 'ok' } }, [opus, pool, astra], FIRE, { use });
+    assert.deepEqual([back.pick, back.fallback], [astra, null], use);
+  }
+  const grokOnly = pickScheduleProvider(codexOut, [opus, grok], FIRE, { use: 'claude-non-core-pr-review-codex-out' });
+  assert.deepEqual([grokOnly.pick, grokOnly.fallback], [grok, null]);
+});
+
+test('a Codex-built PR is never handed to a Codex reviewer', () => {
+  const usage = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' }, codex: { state: 'ok' }, 'codex-worker': { state: 'ok' } };
+  for (const provider of ['codex', 'codex-worker']) {
+    for (const use of ['codex-non-core-pr-review', 'codex-core-pr-first-review']) {
+      const result = pickScheduleProvider(usage, [{ provider, model: 'gpt-6.3-astra' }, grok, opus], FIRE, { use });
+      assert.deepEqual([result.pick, result.fallback], [grok, opus], use);
+      assert.match(result.skipped[0].reason, /needs another vendor/);
+    }
+  }
 });
 
 test('only the configured Grok model serves its three review uses, with no end date', () => {
