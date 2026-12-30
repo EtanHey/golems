@@ -129,6 +129,7 @@ is_tool_managed_worktree() {
   local repo_root="$1"
   local worktree_path="$2"
   local canonical_home
+  # Legacy checkouts must still be skipped and reported as tool-managed in prune plans.
   local repo_cmux_prefix="$repo_root/.cmux/worktrees/"
   local codex_workflows_prefix
 

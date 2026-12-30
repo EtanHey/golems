@@ -162,6 +162,20 @@ load lib/worktree-gc-fixtures
     [ -d "$worktree" ]
 }
 
+@test "prune plans keep legacy repo-local cmux worktrees tool-managed" {
+  repo="$(make_fixture_repo legacy)"
+  tree="$repo/.cmux/worktrees/old"
+  git -C "$repo" worktree add -q -b old "$tree" origin/main
+  tree="$(cd "$tree" && pwd -P)"
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+    "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  grep -F " · $tree · old · " <<< "$output" | grep -F " · KEEP-tool-managed · "
+  [ -d "$tree" ]
+}
+
 @test "skips a repo-local cmux worktree namespace entirely" {
   repo="$(make_fixture_repo cmux-namespace-repo)"
   worktree="$repo/.cmux/worktrees/tool-owned"
