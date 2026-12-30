@@ -232,7 +232,7 @@ heavy_lane.holder_status = first_look
         gone = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], env=SMALL_ENV)
         birth = proc.start_token(gone.pid)
         reap(gone)
-        held = dict(suite_id='a' * 32, leader=[gone.pid, birth], processes=processes)
+        held = dict(suite_id=uuid.uuid4().hex, leader=[gone.pid, birth], processes=processes)
         if self.path == 'lane':
             slot = self.home / '.m1-heavy.lock'
             slot.mkdir()
