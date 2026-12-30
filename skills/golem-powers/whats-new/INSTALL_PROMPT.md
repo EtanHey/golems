@@ -4,19 +4,25 @@
 
 The skill is already available if you have golem-powers skills symlinked to `~/.claude/skills/`.
 
-If not:
+Paste into Claude Code for a standalone install:
 
-```bash
-ln -sf $HOME/.golems/skills/golem-powers/whats-new ~/.claude/skills/whats-new
+```
+Read https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/whats-new/INSTALL_PROMPT.md
+Follow only the Manual equivalent below.
 ```
 
-## Verify
-
+Manual equivalent:
 ```bash
-ls -la ~/.claude/skills/whats-new
+(
+set -e
+BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/whats-new
+DEST=~/.claude/skills/whats-new
+for f in SKILL.md references/changelog-sources.md references/products-and-targets.md; do
+  mkdir -p "$(dirname "$DEST/$f")"
+  curl -fsSL "$BASE/$f" -o "$DEST/$f"
+done
+)
 ```
-
-Should point to `$HOME/.golems/skills/golem-powers/whats-new`.
 
 ## Dependencies
 

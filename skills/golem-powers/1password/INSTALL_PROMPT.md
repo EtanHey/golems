@@ -2,59 +2,27 @@
 
 > Use when managing secrets, credentials, API keys, or vault operations. Supports Environments (Beta) for .env mounting. Covers 1password, secrets, op, vault, migrate, credentials. NOT for: non-secret config (use regular config files).
 
-## One-Paste Install
-
-Copy this into a Claude Code session:
+Paste into Claude Code for a standalone install:
 
 ```
-/slash-load https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/SKILL.md
+Read https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/INSTALL_PROMPT.md
+Follow only the Manual equivalent below.
 ```
 
-## Manual Install
-
-1. Create the skill directory:
+Manual equivalent:
 ```bash
-mkdir -p ~/.claude/skills/1password
-```
-
-2. Download the skill:
-```bash
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/SKILL.md \
-  -o ~/.claude/skills/1password/SKILL.md
-```
-
-### Workflows
-
-```bash
-mkdir -p ~/.claude/skills/1password/workflows
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/add-secret.md \
-  -o ~/.claude/skills/1password/workflows/add-secret.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/list-secrets.md \
-  -o ~/.claude/skills/1password/workflows/list-secrets.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/migrate-env.md \
-  -o ~/.claude/skills/1password/workflows/migrate-env.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/migrate-mcp.md \
-  -o ~/.claude/skills/1password/workflows/migrate-mcp.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/troubleshoot.md \
-  -o ~/.claude/skills/1password/workflows/troubleshoot.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/workflows/use-environment.md \
-  -o ~/.claude/skills/1password/workflows/use-environment.md
-```
-
-### Scripts
-
-```bash
-mkdir -p ~/.claude/skills/1password/scripts
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/scripts/migrate-env.sh \
-  -o ~/.claude/skills/1password/scripts/migrate-env.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password/scripts/scan-mcp-secrets.sh \
-  -o ~/.claude/skills/1password/scripts/scan-mcp-secrets.sh
-chmod +x ~/.claude/skills/1password/scripts/*.sh
-```
-
-3. Verify:
-```bash
-ls ~/.claude/skills/1password/
+(
+set -e
+BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/1password
+DEST=~/.claude/skills/1password
+for f in SKILL.md scripts/migrate-env.sh scripts/scan-mcp-secrets.sh workflows/add-secret.md \
+         workflows/list-secrets.md workflows/migrate-env.md workflows/migrate-mcp.md \
+         workflows/troubleshoot.md workflows/use-environment.md; do
+  mkdir -p "$(dirname "$DEST/$f")"
+  curl -fsSL "$BASE/$f" -o "$DEST/$f"
+  case "$f" in *.sh) chmod +x "$DEST/$f" ;; esac
+done
+)
 ```
 
 ## Usage
