@@ -56,6 +56,15 @@ class Domain(unittest.TestCase):
                         "--domain-manifest", self.manifest, "--t3-metadata", self.export,
                         "--domain-config", self.config, code=code)
 
+    def test_domain_rejects_exclude_self(self):
+        self.admission_fixture()
+        result = self.cli("weave-run.py", "discover", "--workdir", self.work,
+                          "--domain-manifest", self.manifest, "--t3-metadata", self.export,
+                          "--domain-config", self.config, "--exclude-self", "root", code=2)
+        self.assertIn("--exclude-self", result.stderr)
+        self.assertFalse((self.work / "corpus-manifest.json").exists())
+        self.discover()
+
     def admission_fixture(self, extra=()):
         self.x.mkdir(parents=True, exist_ok=True)
         row = dict(type="user", timestamp=START, sessionId="primary", cwd="/plugin", isSidechain=False)
