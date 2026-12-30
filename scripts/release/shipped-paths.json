@@ -80,7 +80,6 @@
     "scripts/lib/worktree-gc-t3.sh",
     "scripts/lib/worktree-census-jcs.ts",
     "scripts/lib/worktree-gc-prs.py",
-    "scripts/lib/worktree-registry-cwds.py",
     "scripts/lib/worktree-census-esrch.ts",
     "scripts/lib/worktree-census-shape.ts",
     "scripts/lib/worktree-gc-t3.py",
