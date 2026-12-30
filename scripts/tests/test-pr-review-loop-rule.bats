@@ -74,6 +74,19 @@ run_review_wrapper() {
   [[ "$output" == *"19 files reviewed:"* ]] || return 1
 }
 
+@test "word filters ignore branch and file names but keep the findings" {
+  local names=$'Compare   : fix/auth-token-label → main\nDirectory : auth-token-label\n\n  minor [Functional Correctness]\n  → scripts/secrets-auth-label.sh:52\n\n  %s\n\nReview complete\n1 finding ✔\n\n1 file reviewed:\n  - scripts/secrets-auth-label.sh'
+  for kind in accessibility security secrets; do
+    run_review_wrapper "$kind" 0 "${names/\%s/Remove the unmatched fi.}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"✅"* ]] || return 1
+    run_review_wrapper "$kind" 0 "${names/\%s/The auth token label is hardcoded.}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"The auth token label is hardcoded."* ]] || return 1
+    [[ "$output" != *"✅"* ]] || return 1
+  done
+}
+
 @test "review requires success even with a completion line" {
   for body in "No changes detected" "No committed changes detected" "No uncommitted changes detected" "3 findings ✔" "No new findings ✔ · 2 previous findings"; do
     run_review_wrapper review 0 "$body"

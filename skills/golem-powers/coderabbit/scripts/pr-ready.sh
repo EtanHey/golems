@@ -49,7 +49,7 @@ echo "---"
 echo ""
 
 # All three checks use the same default review.
-REVIEW=$(finished_review)
+REVIEW=$(review_findings)
 
 # Security check
 echo "### Security Check"

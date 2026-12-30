@@ -19,3 +19,18 @@ finished_review() (
     fi
     printf '%s\n' "$output"
 )
+
+# Only the findings, for word filters: the header names the branch, and file names
+# in the summary or beside a finding say nothing about what was found.
+review_findings() (
+    output=$(finished_review "$@") || exit 1
+    awk '
+        { line[NR] = $0 }
+        /^Directory +:/ && !first { first = NR }
+        /^Review complete$/ { last = NR }
+        END {
+            if (!last) last = NR + 1
+            for (i = first + 1; i < last; i++) if (line[i] !~ /^  → /) print line[i]
+        }
+    ' <<< "$output"
+)
