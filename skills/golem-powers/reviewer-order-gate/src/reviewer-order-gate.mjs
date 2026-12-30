@@ -1,4 +1,4 @@
-// reviewer-order-gate: a cmux or T3 reviewer spawn is allowed only once the implementer
+// reviewer-order-gate: a T3 PR review is allowed only once the implementer
 // is done. Rule (Etan, 2026-09-27, ~/.claude/CLAUDE.md § Merging): the implementer
 // goes first; a reviewer never reads a half-finished diff.
 //
@@ -6,7 +6,7 @@
 //   (a) an implementer report file whose last non-empty line is a DONE_<ID> marker;
 //   (b) an open GitHub PR whose head has every check completed. A cloud-session PR
 //       (branch claude/…) writes no DONE marker, so its head must also be ≥10 min old.
-// cmux requires EVERY cited PR to be finished. T3 gates PR reviews only;
+// T3 gates PR reviews only;
 // pending hosted checks are advisory with a completed implementer report.
 //
 // evaluate() returns { verdict, reason }:
@@ -21,8 +21,7 @@ import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
 
-export const SPAWN_TOOL = /^(?:mcp__cmux(layer)?__spawn_agent|mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__delegate_task)$/;
-const T3_SPAWN_TOOL = /^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__delegate_task$/;
+export const SPAWN_TOOL = /^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__delegate_task$/;
 export const DONE_MARKER = /^DONE_[A-Z0-9_]+$/;
 export const CLOUD_BRANCH_PREFIX = "claude/";
 export const CLOUD_STABLE_MS = 10 * 60_000;
@@ -122,19 +121,10 @@ export function classifyChecks(rollup) {
   return { total: (rollup ?? []).length, pending };
 }
 
-// The brief is the inline prompt or the boot_prompt_path file, plus any file it
-// points at with "Read and follow <path>" (one level: the fleet's usual pointer).
-function collectBrief(input) {
+// Follow file pointers in the delegated task one level deep.
+function collectBrief(task) {
   const briefFiles = [];
-  let text = "";
-  if (typeof input.boot_prompt_path === "string" && input.boot_prompt_path.trim()) {
-    const p = expandHome(input.boot_prompt_path.trim());
-    const body = readBriefOrGateError(p, "boot_prompt_path");
-    briefFiles.push(p);
-    text = body;
-  } else if (typeof input.prompt === "string") {
-    text = input.prompt;
-  }
+  let text = typeof task === "string" ? task : "";
   for (const m of text.matchAll(/Read and follow\s+(\S+)/gi)) {
     const p = expandHome(m[1].replace(/[.,;:!?]+$/, ""));
     if (briefFiles.includes(p)) continue;
@@ -155,7 +145,7 @@ function readBriefOrGateError(p, what) {
   }
 }
 
-function checkReports(paths, isT3 = false) {
+function checkReports(paths) {
   const notDone = [];
   for (const p of paths.slice(0, MAX_REPORT_CANDIDATES)) {
     let body;
@@ -166,8 +156,8 @@ function checkReports(paths, isT3 = false) {
     }
     if (body == null) continue;
     const last = lastNonEmptyLine(body);
-    if (DONE_MARKER.test(last) || (isT3 && /^(?:TASK_DONE|DONE|DONE:.*)$/.test(last)) ||
-        (isT3 && /^###\s+.+\s+->\s+.+\s+-\s+.+\s+DONE(?::.*)?$/.test(last))) return { done: p };
+    if (DONE_MARKER.test(last) || /^(?:TASK_DONE|DONE|DONE:.*)$/.test(last) ||
+        /^###\s+.+\s+->\s+.+\s+-\s+.+\s+DONE(?::.*)?$/.test(last)) return { done: p };
     notDone.push(p);
   }
   return { notDone };
@@ -211,9 +201,9 @@ function headCommitDate(pr) {
 //   blocking — checks running (in ANY state, merged and closed included), or an
 //              open PR with no checks reported yet or a fresh cloud head: denies;
 //   ignored  — merged or closed with checks finished, or not found.
-function assessPr(ref, pr, nowMs, isT3 = false) {
+function assessPr(ref, pr, nowMs) {
   // A bare number is resolved in the lead repo, which may be unrelated.
-  if (isT3 && /^#\d+$/.test(ref.label) && (pr == null || (pr.state && pr.state !== "OPEN"))) {
+  if (/^#\d+$/.test(ref.label) && (pr == null || (pr.state && pr.state !== "OPEN"))) {
     throw new GateError(`${ref.label} could not resolve to an open PR in the lead repo; cite a full PR URL`);
   }
   if (pr == null) return { status: "ignored", why: `${ref.label} was not found` };
@@ -221,17 +211,16 @@ function assessPr(ref, pr, nowMs, isT3 = false) {
   if (typeof pr !== "object" || !Array.isArray(rollup) || rollup.some((c) => c == null || typeof c !== "object")) {
     throw new GateError(`gh pr view ${ref.label} returned an unexpected shape`);
   }
-  // Every cited PR must be finished (golemsLead ruling, #296 R2): pending checks
-  // deny before state is looked at, so a merged or closed PR gets no exemption.
+  // For explicit references, check pending work before ignoring closed PRs.
   const { total, pending } = classifyChecks(pr.statusCheckRollup);
   const head = String(pr.headRefOid ?? "").slice(0, 8);
   if (pending.length) {
-    return { status: isT3 ? "waiting" : "blocking", why: `${ref.label} head ${head} has checks still running (${pending.slice(0, 3).join(", ")})` };
+    return { status: "waiting", why: `${ref.label} head ${head} has checks still running (${pending.slice(0, 3).join(", ")})` };
   }
   if (pr.state && pr.state !== "OPEN") {
     return { status: "ignored", why: `${ref.label} is ${pr.state}, not an open PR under review` };
   }
-  if (total === 0) return { status: isT3 ? "waiting" : "blocking", why: `${ref.label} has no checks reported on head ${head} yet` };
+  if (total === 0) return { status: "waiting", why: `${ref.label} has no checks reported on head ${head} yet` };
   if (String(pr.headRefName ?? "").startsWith(CLOUD_BRANCH_PREFIX)) {
     const at = headCommitDate(pr);
     if (at == null) throw new GateError(`could not read the head commit date of ${ref.label}`);
@@ -255,17 +244,13 @@ export function evaluate(payload, opts = {}) {
   const toolName = String(payload.tool_name ?? "");
   if (!SPAWN_TOOL.test(toolName)) return { verdict: "SKIP" };
   const rawInput = payload.tool_input ?? {};
-  const isT3 = T3_SPAWN_TOOL.test(toolName);
-  if (rawInput.role !== (isT3 ? "review" : "reviewer")) return { verdict: "SKIP" };
-  // T3's task is its entire child brief. Do not accept cmux-only prompt fields
-  // as evidence for a task the delegated reviewer will never receive.
-  const input = isT3 ? { prompt: rawInput.task } : rawInput;
+  if (rawInput.role !== "review") return { verdict: "SKIP" };
 
   try {
-    const { text, briefFiles } = collectBrief(input);
+    const { text, briefFiles } = collectBrief(rawInput.task);
     const refs = extractPrRefs(text);
-    if (isT3 && !refs.length) return { verdict: "SKIP" };
-    const reports = checkReports(extractPaths(text).filter((p) => !briefFiles.includes(p)), isT3);
+    if (!refs.length) return { verdict: "SKIP" };
+    const reports = checkReports(extractPaths(text).filter((p) => !briefFiles.includes(p)));
     if (refs.length > MAX_PR_REFS) {
       throw new GateError(`brief cites ${refs.length} PRs; over ${MAX_PR_REFS} cannot all be checked inside the hook timeout`);
     }
@@ -275,15 +260,14 @@ export function evaluate(payload, opts = {}) {
     const notEvidence = reports.done ? [] : reports.notDone.map((p) => `report ${p} does not end in a DONE_ marker`);
     let donePr = null;
     if (refs.length) {
-      const cwd = [input.cwd, payload.cwd].find((d) => typeof d === "string" && path.isAbsolute(d)) ?? process.cwd();
+      const cwd = typeof payload.cwd === "string" && path.isAbsolute(payload.cwd) ? payload.cwd : process.cwd();
       const deadline = now() + budgetMs;
-      // A failed lookup must not erase an observed pending: collect failures, and
-      // fail open only when no cited PR was seen blocking.
+      // A fresh cloud head still blocks when a different lookup fails.
       const lookupErrors = [];
       for (const ref of refs) {
         let verdict;
         try {
-          verdict = assessPr(ref, runGh(ref.args, { cwd: expandHome(cwd), deadline, now }), now(), isT3);
+          verdict = assessPr(ref, runGh(ref.args, { cwd: expandHome(cwd), deadline, now }), now());
         } catch (err) {
           // Any per-PR failure, including an unexpected crash, is a lookup error.
           lookupErrors.push(err instanceof GateError ? err.message : `checking ${ref.label} failed (${err?.message ?? err})`);

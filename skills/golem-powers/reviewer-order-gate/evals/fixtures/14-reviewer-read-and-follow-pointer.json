@@ -3,11 +3,12 @@
   "expect": "ALLOW",
   "files": {
     "impl/report.md": "done\n\nDONE_CODEXIMPL_7\n",
-    "reviewer-brief.md": "Implementer report: {{DIR}}/impl/report.md\n"
+    "reviewer-brief.md": "Review example/widget#7. Implementer report: {{DIR}}/impl/report.md\n"
   },
+  "gh": "echo not found >&2; exit 1",
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Read and follow {{DIR}}/reviewer-brief.md" }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Read and follow {{DIR}}/reviewer-brief.md" }
   }
 }
