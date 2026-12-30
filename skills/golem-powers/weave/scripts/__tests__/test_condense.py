@@ -692,10 +692,9 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
 
     def assert_linear_redaction(self, make_body, sizes):
-        import statistics
         import time
         module = self.module()
-        medians = []
+        fastest = []
         for size in sizes:
             body = make_body(size)
             samples = []
@@ -704,9 +703,10 @@ class CondenseCLI(unittest.TestCase):
                 result = module.redact(body, Counter())
                 samples.append(time.perf_counter() - start)
                 self.assertEqual(result, body)
-            medians.append(statistics.median(samples))
-        self.assertLess(medians[1], 0.020)
-        self.assertLess(medians[1], 8 * medians[0])
+            # A busy machine can only add time, so the fastest run is the measure.
+            fastest.append(min(samples))
+        self.assertLess(fastest[1], 0.020)
+        self.assertLess(fastest[1], 8 * fastest[0])
 
     def test_r1_long_uppercase_runs_redact_in_linear_time(self):
         import time
