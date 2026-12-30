@@ -229,20 +229,19 @@ heavy_lane.holder_status = first_look
 
     def hold(self, processes):
         """A slot as a job that was not fully gone left it: its wrapper is dead, `processes` are recorded."""
-        gone = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'], env=SMALL_ENV)
-        birth = proc.start_token(gone.pid)
-        reap(gone)
-        held = dict(suite_id=uuid.uuid4().hex, leader=[gone.pid, birth], processes=processes)
+        # No Mac or Linux gives out this number, so no process of another test can ever carry it.
+        gone, birth = 2**31 - 1, proc.start_token(os.getpid())
+        held = dict(suite_id=uuid.uuid4().hex, leader=[gone, birth], processes=processes)
         if self.path == 'lane':
             slot = self.home / '.m1-heavy.lock'
             slot.mkdir()
-            (slot / 'owner').write_text(f'lane=old\nstart=2026-01-01T00:00:00+00:00\npid={gone.pid}\ntoken={"b" * 32}\n'
+            (slot / 'owner').write_text(f'lane=old\nstart=2026-01-01T00:00:00+00:00\npid={gone}\ntoken={"b" * 32}\n'
                                         f'pid_start={birth}\n')
             note = slot / 'held'
         else:
             slot = self.home / '.local/state/golems/heavy-suite.slot0.lock'
             slot.parent.mkdir(parents=True)
-            slot.write_text(json.dumps(dict(pid=gone.pid, pid_start=birth, slot=0, state='running')))
+            slot.write_text(json.dumps(dict(pid=gone, pid_start=birth, slot=0, state='running')))
             note = slot.with_name(slot.name + '.held')
         note.write_text(json.dumps(held))
         return note
