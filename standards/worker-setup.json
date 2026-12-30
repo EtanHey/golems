@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "rule": "What a lean Codex worker (T3 instance codex-worker) may load. Names are the keys in Codex's config.toml. Read by scripts/sync/worker-setup.mjs once a day; anything a worker loads that is not here is named in its line. Add a name when workers need it, otherwise switch it off in the instance's launchArgs on both Macs. The listed plugins were measured on 30 December 2026: together about 1% of a worker's starting text, and no server of their own that is on.",
+  "rule": "What a lean Codex worker (T3 instance codex-worker) may load. Names are the keys in Codex's config.toml. Read by scripts/sync/worker-setup.mjs once a day; anything a worker loads that is not here is named in its line. Add a name when workers need it, otherwise switch it off in the instance's launchArgs on both Macs. The listed plugins were measured on 30 December 2026: together about 2% of the text a worker reads before its task. The one server they bring, codex_app, is off in today's launchArgs.",
   "mcp_servers": ["brainlayer", "voicelayer", "exa", "firecrawl", "codex_app", "openaiDeveloperDocs"],
   "plugins": [
     "audio-dashboard@audio-dashboard",
