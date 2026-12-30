@@ -75,31 +75,67 @@ it("preserves service diagnostics and skips invalid plans without sending reques
 });
 
 describe("executePlan", () => {
+  function chartResponse(body: BodyInit | null | undefined) {
+    const { type = "brain", format } = JSON.parse(String(body));
+    if (type !== "brain") {
+      return Response.json({ error: `Unknown type: ${type}` }, { status: 400 });
+    }
+    return Response.json({
+      success: true, type, format, imageBase64: "iVBORw0KGgo=", mimeType: "image/png",
+    });
+  }
+
   const plan: RoutingResult = {
     success: true, reasoning: "Render a chart and video", confidence: 1, isMultiPipeline: true,
     steps: [
-      { pipelineId: "dataviz", input: "chart", reason: "plot", outputFormat: "png", params: { type: "bar" } },
-      { pipelineId: "remotion", input: "video", reason: "animate", outputFormat: "mp4", params: { compositionId: "Preview" } },
+      { pipelineId: "dataviz", input: "chart", reason: "plot", outputFormat: "png", params: { type: "brain" } },
+      { pipelineId: "remotion", input: "video", reason: "animate", outputFormat: "mp4", params: { compositionId: "CodeShowcase" } },
     ],
   };
   const context = { serviceUrl: "https://render.invalid", project: "sample" };
 
   it("posts the steps in order and returns each render in that order", async () => {
     const request = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png", qualityPassed: true }))
-      .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "clip.mp4" }));
+      .mockImplementation((async (url, init) => String(url).endsWith("/api/dataviz/render")
+        ? chartResponse(init?.body)
+        : Response.json({ status: "done", imageBase64: "Y2xpcA==", mimeType: "video/mp4" })) as typeof fetch);
     try {
+      const rejected = await executePlan({
+        ...plan, steps: [{ ...plan.steps[0], params: { type: "bar" } }, plan.steps[1]],
+      }, context);
+      expect(rejected.success).toBe(false);
+      expect(rejected.error).toContain("400: Unknown type: bar");
+      expect(rejected.outputs).toEqual([]);
+      expect(request).toHaveBeenCalledTimes(1);
+      request.mockClear();
       const result = await executePlan(plan, context);
+      expect(result.success, "ordered chart rejected by service").toBe(true);
       expect(request.mock.calls.map(([url, options]) => [
         url, options?.method, JSON.parse(options?.body as string),
       ])).toEqual([
-        ["https://render.invalid/api/dataviz/render", "POST", { type: "bar", format: "linkedin", project: "sample" }],
-        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "Preview", inputProps: {}, format: "mp4" }],
+        ["https://render.invalid/api/dataviz/render", "POST", { type: "brain", format: "linkedin", project: "sample" }],
+        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "CodeShowcase", inputProps: {}, format: "mp4" }],
       ]);
-      expect(result.success).toBe(true);
       expect(result.outputs).toHaveLength(2);
-      expect(result.outputs[0]).toMatchObject({ pipelineId: "dataviz", outputPath: "chart.png", mimeType: "image/png", qualityScore: 1 });
-      expect(result.outputs[1]).toMatchObject({ pipelineId: "remotion", outputPath: "clip.mp4", mimeType: "video/mp4" });
+      expect(result.outputs[0]).toMatchObject({ pipelineId: "dataviz", outputBase64: "iVBORw0KGgo=", mimeType: "image/png" });
+      expect(result.outputs[0].outputPath).toBeUndefined();
+      expect(result.outputs[1]).toMatchObject({ pipelineId: "remotion", outputBase64: "Y2xpcA==", mimeType: "video/mp4" });
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("keeps file paths and quality feedback from the image generator", async () => {
+    const request = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      imagePath: "sky.png", imageBase64: "c2t5", qualityPassed: true,
+    }));
+    try {
+      const result = await executePlan({
+        ...plan, isMultiPipeline: false,
+        steps: [{ pipelineId: "comfyui", input: "sky", reason: "illustration", outputFormat: "png", params: {} }],
+      }, context);
+      expect(result.success).toBe(true);
+      expect(result.outputs[0]).toMatchObject({ outputPath: "sky.png", mimeType: "image/png", qualityScore: 1 });
     } finally {
       request.mockRestore();
     }
@@ -107,14 +143,14 @@ describe("executePlan", () => {
 
   it("stops at the failed render and keeps only completed outputs", async () => {
     const request = spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png" }))
+      .mockImplementationOnce((async (_, init) => chartResponse(init?.body)) as typeof fetch)
       .mockResolvedValueOnce(Response.json({ status: "failed", error: "bad frame" }));
     try {
       const result = await executePlan({ ...plan, steps: [...plan.steps, plan.steps[0]] }, context);
       expect(request).toHaveBeenCalledTimes(2);
       expect(result.success).toBe(false);
       expect(result.error).toBe("Step remotion failed: bad frame");
-      expect(result.outputs.map(output => output.outputPath)).toEqual(["chart.png"]);
+      expect(result.outputs.map(output => output.outputBase64)).toEqual(["iVBORw0KGgo="]);
     } finally {
       request.mockRestore();
     }
