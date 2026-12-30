@@ -147,7 +147,7 @@ def dialog_reply(record, calls):
                 if isinstance(answers, dict):
                     replies.extend(v for v in answers.values() if isinstance(v, str))
             elif isinstance(value, str) and value.startswith("User has answered your questions:"):
-                replies.extend(re.findall(r'"="(.*?)"(?=,\s*"|\. You can now|$)', value))
+                replies.extend(re.findall(r'"="(.*?)"(?=,\s*"|\. You can now|$)', value, re.DOTALL))
         else:
             if isinstance(value, dict):
                 value = value.get("transcript") if value.get("heard", True) else None
