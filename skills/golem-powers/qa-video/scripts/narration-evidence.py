@@ -69,8 +69,11 @@ def source(work):
         if not item['id'] or number(item['end_s']) < number(item['start_s']):
             raise ValueError('invalid narrated item')
     for segment in segments:
-        if sum(i['start_s'] <= segment['start_s'] and i['end_s'] >= segment['end_s'] for i in items) != 1:
+        owners = [i['id'] for i in items
+                  if i['start_s'] <= segment['start_s'] and i['end_s'] >= segment['end_s']]
+        if len(owners) != 1:
             raise ValueError('each narration segment must belong to exactly one item')
+        segment['item'] = owners[0]
     for level in levels:
         level['item'] = next(i['id'] for i in items if i['start_s'] <= level['start_s'] and i['end_s'] >= level['end_s'])
     return text, segments, items, levels
@@ -136,11 +139,9 @@ def check_crop(work, rec):
 
 def first_pointer(work, item):
     _, segments, items, _ = source(work)
-    owner = next((i for i in items if i['id'] == item), None)
-    if not owner:
+    if not any(i['id'] == item for i in items):
         raise ValueError('unknown narrated item')
-    indices = {s['index'] for s in segments
-               if owner['start_s'] <= s['start_s'] and s['end_s'] <= owner['end_s']}
+    indices = {s['index'] for s in segments if s['item'] == item}
     cues = [c for c in load_module('must-read').required(work) if c[4] in indices]
     return min(cues, key=lambda c: float(c[0])) if cues else None
 
@@ -265,7 +266,8 @@ def check(work, report, transcript=None):
         load_module('must-read').check(work, report)
         return  # An honestly reported coverage failure is a satisfied integrity check.
     check_gaps(work); check_levels(work, report); check_findings(work, report, transcript)
-    _, _, items, _ = source(work)
+    _, segments, items, _ = source(work)
+    owners = {s['index']: s['item'] for s in segments}
     refs = read_json(work/'item-references.json', {})
     for item in items:
         if first_pointer(work, item['id']):
@@ -275,8 +277,7 @@ def check(work, report, transcript=None):
     for cue in load_module('must-read').all_cues(work)[0]:
         if cue[3] != 'weak-overflow':
             continue
-        item = next(i for i in items if i['start_s'] <= float(cue[0]) <= i['end_s'])
-        ref = refs[item['id']]
+        ref = refs[owners[cue[4]]]
         matches = [r for r in lines(report, 'GATHERED') if len(r) == 4 and r[1] == cue[4]
                    and r[2] == ref['frame'] and r[3] == 'gathered, not judge-read']
         if not matches:
