@@ -24,6 +24,7 @@ auto-trigger suppression there is UNPROVEN. Invoke this skill explicitly in brie
 Install: use golem-install's `repoint-skills.mjs --source <golem-powers> --vendor-skills`
 (dry-run), then `--apply`. It verifies manifest hashes, copies a durable pinned payload
 under ~/.golems/vendor/design-skills/, and links the providers selected in manifest.json (with per-skill overrides).
+Release installs refresh existing design links automatically. An older installer may miss the first upgrade, so rerun the update from the new release.
 Claude uses the official plugin; Codex and Cursor use the vendored pin, with hash and version drift checked against `plugins/frontend-design` in the official marketplace (version from `.claude-plugin/plugin.json`).
 See `/agent-routing` for the roles and usage constraints of every installed provider.
 Gemini/agy get none. Add providers only after authorization.

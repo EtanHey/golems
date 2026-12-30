@@ -1229,10 +1229,10 @@ const update = (dir, env, next) => {
   return spawnSync(installed ? wrapper : '/bin/sh', [installed ? 'update' : installer, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')], { env, encoding: 'utf8' });
 };
 const hooks = (dir, env, flag) => spawnSync('node', [join(dir, '.golems/current/scripts/hooks/install-hooks.mjs'), '--host', 'client', '--source', join(dir, '.golems/current'), flag], { env, encoding: 'utf8' });
-function designFixture() {
+function designFixture(withCodex = true) {
   const dir = home(), env = runtime(dir), link = join(dir, '.cursor/skills/animate');
   symlinkSync(process.execPath, join(env.PATH, 'bun'));
-  mkdirSync(join(dir, '.codex/skills'), { recursive: true });
+  if (withCodex) mkdirSync(join(dir, '.codex/skills'), { recursive: true });
   const old = join(dir, '.golems/vendor/design-skills', 'a'.repeat(64), 'emilkowalski/animate');
   mkdirSync(old, { recursive: true });
   mkdirSync(dirname(link), { recursive: true });
@@ -1246,7 +1246,7 @@ function expectDesignPin(dir, link) {
   expect(realpathSync(join(dir, '.codex/skills/animate'))).toBe(target);
 }
 test('design skills refresh from the installed release', () => {
-  const { dir, env, link } = designFixture();
+  const { dir, env, link } = designFixture(false);
   ok(update(dir, env, release));
   expectDesignPin(dir, link);
 }, 60_000);
