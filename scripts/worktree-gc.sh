@@ -675,6 +675,10 @@ sibling_path_safe() {
 report_sibling_exclusions() {
   local entry
   [[ -n "$sibling_root" && -z "$only_worktree" ]] || return 0
+  # A mid-repo cursor restored these rows. A repo-boundary cursor has no path.
+  if [[ "$publish_report" == 1 && "$repo_root" == "$cursor_repo" && -n "$cursor_path" ]]; then
+    return 0
+  fi
   if [[ -L "$sibling_root" ]]; then
     emit_row "$repo_name" "$sibling_root" - not-checked not-checked KEEP-out-of-scope "symlinked sibling root refused"
     return 0
