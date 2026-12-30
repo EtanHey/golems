@@ -198,8 +198,8 @@ function headCommitDate(pr) {
 
 // Classifies one cited PR:
 //   done     — open, checks all completed (and a cloud head ≥10 min old): evidence;
-//   blocking — checks running (in ANY state, merged and closed included), or an
-//              open PR with no checks reported yet or a fresh cloud head: denies;
+//   waiting  — checks running or absent, so look for separate completion evidence;
+//   blocking — a fresh cloud head with completed checks denies review;
 //   ignored  — merged or closed with checks finished, or not found.
 function assessPr(ref, pr, nowMs) {
   // A bare number is resolved in the lead repo, which may be unrelated.
