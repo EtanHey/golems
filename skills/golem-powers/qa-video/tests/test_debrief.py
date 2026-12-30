@@ -96,13 +96,18 @@ signal.pause()
         assert ready() and os.read(read_fd, 1) == b'', 'descendant survived timeout'
         cleaned = True
     finally:
-        os.close(read_fd)
-        if not children:
-            os.close(write_fd)
-        elif not cleaned:
-            with suppress(ProcessLookupError):
-                os.killpg(children[0].pid, signal.SIGKILL)
-            children[0].wait(timeout=5)
+        try:
+            if not children:
+                os.close(write_fd)
+            elif not cleaned:
+                # macOS can deny a second signal to a dead, unreaped group.
+                # Verify both exits independently even if the signal failed.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(children[0].pid, signal.SIGKILL)
+                children[0].wait(timeout=5)
+                assert ready() and os.read(read_fd, 1) == b'', 'fixture descendant still alive'
+        finally:
+            os.close(read_fd)
 
 
 @pytest.mark.parametrize('collision', [False, True])
