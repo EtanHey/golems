@@ -42,6 +42,69 @@ def test_whole_run_deadline_kills_child(tmp_path):
     # Allow 10s to kill and reap. Waiting for natural exit takes 20s.
     assert time.monotonic()-started < 10
 
+def test_command_spends_only_remaining_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    module = load()
+    waits = []
+    child = SimpleNamespace(wait=lambda timeout: waits.append(timeout), returncode=0)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: 10.05))
+    monkeypatch.setattr(module.subprocess, 'Popen', lambda *a, **kw: child)
+    module.command(['synthetic'], tmp_path/'log', 10.15)
+    assert waits == pytest.approx([.1]), 'wrong debrief wait budget'
+
+
+def test_timeout_reaps_leader_and_stops_descendant(tmp_path, monkeypatch):
+    import os
+    import select
+    import signal
+    from contextlib import suppress
+
+    module = load()
+    launch = subprocess.Popen
+    children = []
+    read_fd, write_fd = os.pipe()
+
+    def ready():
+        return bool(select.select([read_fd], [], [], 5)[0])
+
+    def start(*args, **kwargs):
+        assert kwargs.get('start_new_session')
+        child = launch(*args, **kwargs, pass_fds=(write_fd,))
+        children.append(child)
+        os.close(write_fd)
+        # Delay the first wait until the descendant holds the only writer.
+        assert ready() and os.read(read_fd, 1) == b'R'
+        return child
+
+    monkeypatch.setattr(module.subprocess, 'Popen', start)
+    script = f"""import os, signal
+if os.fork() == 0:
+    os.write({write_fd}, b'R')
+else:
+    os.close({write_fd})
+signal.pause()
+"""
+    cleaned = False
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            module.command([sys.executable, '-c', script], tmp_path/'log', module.time.monotonic()+.1)
+        leader, = children
+        assert leader.returncode == -signal.SIGKILL, 'leader was not killed and reaped'
+        with pytest.raises(ChildProcessError):
+            os.waitpid(leader.pid, os.WNOHANG)
+        assert ready() and os.read(read_fd, 1) == b'', 'descendant survived timeout'
+        cleaned = True
+    finally:
+        os.close(read_fd)
+        if not children:
+            os.close(write_fd)
+        elif not cleaned:
+            with suppress(ProcessLookupError):
+                os.killpg(children[0].pid, signal.SIGKILL)
+            children[0].wait(timeout=5)
+
+
 @pytest.mark.parametrize('collision', [False, True])
 def test_cli_requires_fresh_workdir(tmp_path, collision):
     work = tmp_path/'used'; work.mkdir()
