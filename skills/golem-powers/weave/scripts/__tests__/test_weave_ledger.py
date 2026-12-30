@@ -162,6 +162,13 @@ class LedgerCLI(unittest.TestCase):
         self.assertEqual((metrics["converged"], metrics["open"]), (1, 1))
         self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
+    def test_missing_disposition_fails_only_in_strict_mode(self):
+        missing = without(row("missing"), "disposition")
+        explicit = row("explicit", "FOLLOW-UP")
+        self.assertEqual(self.ledger([missing])["findings"][0]["disposition"], "FOLLOW-UP")
+        doc = self.ledger([missing, explicit], strict=True)
+        self.assertEqual(doc["violations"], [["missing-disposition", "missing", None]])
+
     def test_existing_routing_violations_still_fail_strict(self):
         document = self.ledger([row("unknown", "UNRECOGNIZED"), row("no-reason", "REJECTED")],
                                strict=True)
