@@ -223,7 +223,9 @@ class CodexPolicyHookTests(unittest.TestCase):
             for body, deny in [
                 (f"*** Update File: {script}\n@@\n-old\n+new", False),
                 (f"*** Update File: {secret}\n@@\n-old\n+new", True),
+                (f"*** Add File: {script}\n+new", True),
                 (f"*** Delete File: {script}", True),
+                (f"*** Update File: {script}\n@@\n-old\n+new\n*** Delete File: {script}", True),
                 (f"*** Update File: {script}\n*** Move to: other", True),
                 (f"*** Update File: other\n*** Move to: {script}", True),
             ]:
@@ -231,6 +233,8 @@ class CodexPolicyHookTests(unittest.TestCase):
                     event = payload(f"*** Begin Patch\n{body}\n*** End Patch\n", "apply_patch")
                     event["cwd"] = str(root)
                     self.check(run("git-guardian", event, cwd=root), deny)
+            wrapped = f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {script}\n@@\n-old\n+new\n*** End Patch\nEOF"
+            self.check(run("git-guardian", dict(payload(wrapped), cwd=str(root)), cwd=root), True)
 
     def test_bash_patch_envelopes_use_both_existing_policies(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
