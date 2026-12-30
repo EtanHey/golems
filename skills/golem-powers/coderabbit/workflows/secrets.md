@@ -86,5 +86,6 @@ Don't wire `op run` into dev commands: each `op` call asks Etan for Touch ID.
 
 Add to pre-commit hook to catch before commit:
 ```bash
-./scripts/secrets.sh | grep -q "🚨" && echo "BLOCKED: Potential secret detected" && exit 1
+scan=$(./scripts/secrets.sh) || { echo "BLOCKED: the secret scan did not finish"; exit 1; }
+if grep -q "🚨" <<< "$scan"; then echo "BLOCKED: Potential secret detected"; exit 1; fi
 ```

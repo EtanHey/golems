@@ -105,6 +105,19 @@ run_review_wrapper() {
   done
 }
 
+@test "the documented commit hook blocks findings and unfinished scans" {
+  mkdir -p "$TEST_ROOT/scripts"
+  awk '/^## Pre-commit Integration/ { part = 1 } part && /^```$/ { exit } code { print } part && /^```bash$/ { code = 1 }' \
+    "$REPO_ROOT/skills/golem-powers/coderabbit/workflows/secrets.md" > "$TEST_ROOT/hook"
+  while IFS='|' read -r code text want; do
+    printf '#!/bin/bash\necho "%s"\nexit %s\n' "$text" "$code" > "$TEST_ROOT/scripts/secrets.sh"
+    chmod +x "$TEST_ROOT/scripts/secrets.sh"
+    cd "$TEST_ROOT"
+    run bash hook
+    [ "$status" -eq "$want" ]
+  done <<< $'0|clean|0\n0|🚨 found|1\n1|Review incomplete|1'
+}
+
 @test "review rejects unfinished reviews and closes the fence" {
   for code in 1 0; do
     run_review_wrapper review "$code" "Rate limit exceeded"

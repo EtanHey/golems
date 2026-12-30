@@ -71,4 +71,4 @@ For each critical/suggestion:
 | `--committed` | Only committed changes |
 | `--uncommitted` | Staged changes and tracked edits |
 | `--base <branch>` | Compare against branch |
-| `--config <file>` | Use custom config |
+| `--config <file>` | Extra instructions for the reviewer |
