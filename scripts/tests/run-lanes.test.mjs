@@ -26,7 +26,7 @@ function run(units, args = [], preload = '', quietLanes, timeout = 45000) {
   });
   // A runner killed by the outer deadline cannot clean up its detached unit.
   const group = join(dir, 'fixture-group');
-  if (existsSync(group)) {
+  if (result.error?.code === 'ETIMEDOUT' && existsSync(group)) {
     const pid = Number(readFileSync(group, 'utf8'));
     assert.ok(Number.isSafeInteger(pid) && pid > 1);
     try {
@@ -99,11 +99,12 @@ for (const phase of ['exit', 'timeout']) {
   });
 }
 
-test('timeout survives a failed first group stop while the child holds both pipes', () => {
+test('timeout survives a failed first group stop while a helper holds both pipes', () => {
   const result = run([unit('stuck', `
     printf '%s\\n' "$TMPDIR" "$HOME" > "$DIR/paths"
+    sleep 30 &
     echo ready
-    exec sleep 30
+    wait
   `)], [], `
     import cp from 'node:child_process';
     import { writeFileSync } from 'node:fs';
@@ -117,6 +118,7 @@ test('timeout survives a failed first group stop while the child holds both pipe
     cp.spawn = (...args) => {
       const child = spawn(...args);
       writeFileSync(process.env.DIR + '/fixture-group', String(child.pid));
+      child.once('exit', (_, signal) => console.error('leader exited:', signal));
       child.stdout.once('data', () => {
         process.kill = (pid, signal) => {
           if (pid !== -child.pid || signal !== 'SIGKILL') return kill(pid, signal);
@@ -131,6 +133,8 @@ test('timeout survives a failed first group stop while the child holds both pipe
   `, undefined, 8000);
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stderr, /stuck: Failed to stop process group \d+: first stop failed/);
+  assert.match(result.stderr, /leader exited: SIGKILL/);
+  assert.doesNotMatch(result.stderr, /leftover child kept the output open/);
   assert.match(result.stderr, /FAIL stuck: timed out after 30s/);
   assert.match(result.stderr, /Failed suites: stuck$/m);
   assert.match(result.stdout, /checks: units=1/);
