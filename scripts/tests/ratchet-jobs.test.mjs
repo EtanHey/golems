@@ -30,12 +30,14 @@ test('ratchet apt cache restores only packages and installs missing tools once',
     assert.equal(cache.with.key, ['runner.os', 'runner.arch', 'env.APT_IMAGE'].map(expr).join('-') +
       '-apt-ratchet-' + packages.replaceAll(' ', '-') + '-v1');
     for (const [missing, expected] of [['', ''], ['ffprobe sqlite3', job === head ? 'ffmpeg sqlite3' : 'sqlite3'],
+      ['ffmpeg', job === head ? 'ffmpeg' : ''], ['ffprobe', job === head ? 'ffmpeg' : ''],
       ['ffmpeg ffprobe bats lsof sqlite3', packages]]) {
       const result = run(`command() { [[ " $MISSING " != *" $2 "* ]]; }
         sudo() { echo "$*"; }
         ${install.run}`, { MISSING: missing, RUNNER_TEMP: '/tmp' });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, expected ? 'CI_APT_ARCHIVES_DIR=/tmp/apt-archives bash scripts/ci/apt-install.sh ' + expected + '\n' : '');
+      assert.equal(result.stdout, expected ? 'CI_APT_ARCHIVES_DIR=/tmp/apt-archives bash scripts/ci/apt-install.sh ' + expected + '\n' : '',
+        'missing tools: ' + missing);
     }
   }
 });
@@ -87,10 +89,20 @@ test('every CI row is measured exactly once per pull request, and other events a
     rows: [...real.rows, ...extra].map(row => ({ ...row, command: row.direction === 'pass' ? 'true' : 'echo 0' })) }));
   const live = ['live-tier-freshness', 'ruleset-strict'];
   const measured = (job, name, file, event) => {
-    const out = run(step(job, name).run, { ...workflow.env, GITHUB_EVENT_NAME: event, HEAD_SHA: 'h',
+    const producer = step(job, name);
+    const pr = event === 'pull_request';
+    const refs = {
+      [expr('github.event.pull_request.head.sha')]: pr ? 'pr-head' : '',
+      [expr('github.event.pull_request.base.sha')]: pr ? 'pr-base' : '',
+      [expr('github.sha')]: 'event-sha',
+      [expr('github.event.pull_request.head.sha || github.sha')]: pr ? 'pr-head' : 'event-sha',
+    };
+    const out = run(producer.run, { ...workflow.env, GITHUB_EVENT_NAME: event, HEAD_SHA: refs[producer.env.HEAD_SHA],
       RUNNER_TEMP: '.', HOME: resolve(dir), PYTHON_BIN: 'python3' }, dir);
     assert.equal(out.status, 0, out.stderr);
-    return Object.keys(JSON.parse(readFileSync(dir + '/' + file, 'utf8')).results);
+    const measurement = JSON.parse(readFileSync(dir + '/' + file, 'utf8'));
+    assert.equal(measurement.head_sha, pr ? 'pr-head' : 'event-sha', file + ' head_sha');
+    return Object.keys(measurement.results);
   };
   const added = { ...real.rows.find(row => row.runner === 'ci' && row.direction === 'pass' && !row.overlap), id: 'brand-new-row' };
   for (const extra of [[], [added]]) {
