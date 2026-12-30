@@ -893,6 +893,7 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors, redacti
             emit(rows, row)
             emit(errors, row)
             counts["errors"] += 1
+            counts["second_pass_parse_errors"] += 1
             continue
         for kind, tool, body, details, _ in events(record, meta["harness"], state):
             reason = None
@@ -2001,7 +2002,8 @@ def run(args):
                 handle.write("\n")
         for name in names:
             (stage / name).replace(out / name)
-        complete = counts.get("processed", 0) == total and not counts["file_errors"] and not counts["parse_errors"]
+        complete = (counts.get("processed", 0) == total and not counts["file_errors"]
+                    and not counts["parse_errors"] and not counts["second_pass_parse_errors"])
         receipt = dict(schema_version=1, mode=args.mode, mac=args.mac, complete=complete,
                        finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts),
                        redactions=redacted)
