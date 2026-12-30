@@ -27,7 +27,7 @@ def test_setuid_ps_lifetime_controls_cleanup(monkeypatch, tmp_path, complete):
             except BlockingIOError: break
         # The Python incarnation must be observed before exec. ps then blocks
         # on the full FIFO until a native scan has observed its effective UID 0.
-        code = (f'import os,time; from pathlib import Path; Path({str(ready)!r}).write_text(str(os.getpid()))\n'
+        code = (f'import os,time; from pathlib import Path; new=Path({str(ready)!r}+".new"); new.write_text(str(os.getpid())); new.rename({str(ready)!r})\n'
                 f'while not Path({str(release)!r}).exists(): time.sleep(.005)\n'
                 f'os.dup2(os.open({str(fifo)!r},os.O_WRONLY),1)\n'
                 'os.execv("/bin/ps",["ps","-p",str(os.getpid()),"-o","pid="])')
