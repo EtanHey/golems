@@ -1,8 +1,38 @@
 import { expect, it, spyOn } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { testBun } from "../../../shared/src/test-bun";
 import * as llm from "@golems/shared/lib/llm";
 import { executePlan, getRegistry, routeIdea } from "../pipeline";
 import { handleRequest } from "../http-service";
 import schedule from "../../workflows/data-viz-schedule.json";
+
+it("routes the documented data examples offline and reports a declined CLI route", async () => {
+  const root = join(import.meta.dir, "../..");
+  const docs = readFileSync(join(root, "CLAUDE.md"), "utf8").split("## Pipeline Intelligence")[1];
+  const cli = readFileSync(join(root, "scripts/pipeline.ts"), "utf8");
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    for (const example of [docs.match(/idea: "([^"]+)"/), docs.match(/pipeline route "([^"]+)"/),
+      cli.match(/pipeline route "([^"]+)"/), cli.split("Examples:")[1].match(/pipeline route "([^"]+)"/)]) {
+      expect(example).not.toBeNull();
+      const plan = await routeIdea({ idea: example![1] });
+      expect(plan.success, "documented route was declined").toBe(true);
+      expect(plan.steps[0]).toMatchObject({ pipelineId: "dataviz", params: { type: "brain" } });
+    }
+  } finally {
+    router.mockRestore();
+  }
+  const child = Bun.spawnSync([...testBun, "-e", `
+    import { mock } from "bun:test";
+    mock.module("@golems/shared/lib/llm", () => ({ runLLMJSON: async () => null }));
+    process.argv = ["bun", "pipeline.ts", "route", "Weekly job market bar chart"];
+    await import("./pipeline.ts");
+  `], { cwd: join(root, "scripts"), env: { PATH: process.env.PATH } });
+  expect(child.exitCode).toBe(1);
+  expect(child.stderr.toString()).toContain("Unsupported data source");
+  expect(child.stdout.toString()).not.toContain("Executing pipeline");
+}, 30000);
 
 it("routes generated data charts before generic image generation", async () => {
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);

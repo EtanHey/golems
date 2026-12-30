@@ -3,7 +3,7 @@
  * Pipeline Intelligence CLI
  *
  * Usage:
- *   bun run pipeline route "Create a weekly job market infographic"
+ *   bun run pipeline route "Create a BrainLayer store counts infographic"
  *   bun run pipeline route "Animated code demo of the new API" --execute
  *   bun run pipeline list
  */
@@ -26,7 +26,7 @@ Commands:
     List all available pipelines.
 
 Examples:
-  bun run pipeline route "Weekly job market bar chart"
+  bun run pipeline route "BrainLayer store counts chart"
   bun run pipeline route "Animated code demo" --execute
   bun run pipeline route "Generate a meme about TypeScript" --format png
 `);
@@ -60,6 +60,11 @@ async function main() {
         preferredFormat: format,
         project,
       });
+
+      if (!result.success || !result.steps.length) {
+        console.error(`Routing failed: ${result.reasoning || "No pipeline selected. Try a different idea."}`);
+        process.exit(1);
+      }
 
       console.log(`Confidence: ${(result.confidence * 100).toFixed(0)}%`);
       console.log(`Multi-pipeline: ${result.isMultiPipeline ? "yes" : "no"}`);
