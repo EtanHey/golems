@@ -105,11 +105,45 @@ def test_reserved_crash_is_visible_in_audit(lease):
     assert audit[0]["age_seconds"] >= 0
 
 
+def test_reserve_rejects_cmux_allocator(lease):
+    env = {"PATH": os.environ["PATH"], "HOME": str(lease.ledger.parent),
+           "GOLEMS_WORKSPACE_LEASES": str(lease.ledger)}
+    result = lease.run(
+        "reserve", "--lease-id", "sample", "--allocator", "cmux",
+        "--owner", "owner", "--repo", lease.common_dir, "--kind", "worktree",
+        "--ownership", "created", env=env, ok=False,
+    )
+    assert result.returncode == 2
+    assert "--allocator" in result.stderr and "cmux" in result.stderr
+    assert not (lease.ledger / "sample.json").exists()
+    assert "cmux" not in lease.run("reserve", "--help", env=env).stdout
+
+
+def test_existing_cmux_lease_can_be_audited_released_and_closed(lease):
+    env = {"PATH": os.environ["PATH"], "HOME": str(lease.ledger.parent),
+           "GOLEMS_WORKSPACE_LEASES": str(lease.ledger)}
+    lease.run("reserve", "--lease-id", "sample", "--allocator", "direct-git",
+              "--owner", "owner", "--repo", lease.common_dir, "--kind", "worktree",
+              "--ownership", "created", env=env)
+    lease.run("bind", "--lease-id", "sample", "--path", lease.path, env=env)
+    record = lease.read()
+    record.update(allocator="cmux", consumers=["reviewer"])
+    (lease.ledger / "sample.json").write_text(json.dumps(record))
+
+    observed, = json.loads(lease.run("audit", "--json", env=env).stdout)
+    assert observed["allocator"] == "cmux" and observed["consumers"] == ["reviewer"]
+    lease.run("consumer", "--lease-id", "sample", "release", "--who", "reviewer", env=env)
+    assert lease.read()["consumers"] == []
+    lease.run("close", "--lease-id", "sample", "--retained", "legacy worktree", env=env)
+    assert lease.read()["state"] == "closed" and lease.read()["allocator"] == "cmux"
+    assert json.loads(lease.run("audit", "--json", env=env).stdout) == []
+
+
 def test_unwritable_ledger_does_not_allocate(lease):
     lease.ledger.mkdir(mode=0o500)
     try:
         result = lease.run(
-            "reserve", "--lease-id", "sample", "--allocator", "cmux",
+            "reserve", "--lease-id", "sample", "--allocator", "direct-git",
             "--owner", "owner", "--repo", lease.common_dir, "--kind", "clone",
             "--ownership", "created", ok=False,
         )
@@ -141,7 +175,7 @@ def test_tmpdir_and_symlink_cannot_bypass_guard(lease, tmp_path):
 def test_duplicate_reserve_and_different_rebind_refused(lease, tmp_path):
     lease.reserve()
     before = (lease.ledger / "sample.json").read_bytes()
-    lease.run("reserve", "--lease-id", "sample", "--allocator", "cmux",
+    lease.run("reserve", "--lease-id", "sample", "--allocator", "t3-delegate",
               "--owner", "other", "--repo", lease.common_dir, "--kind", "clone",
               "--ownership", "created", ok=False)
     assert (lease.ledger / "sample.json").read_bytes() == before
@@ -262,7 +296,7 @@ def test_audit_is_read_only_even_for_missing_ledger(lease):
 
 @pytest.mark.parametrize("lease_id", ["../escape", "/absolute", ".", ""])
 def test_lease_id_cannot_escape_ledger(lease, lease_id):
-    lease.run("reserve", "--lease-id", lease_id, "--allocator", "cmux",
+    lease.run("reserve", "--lease-id", lease_id, "--allocator", "direct-git",
               "--owner", "owner", "--repo", lease.common_dir, "--kind", "worktree",
               "--ownership", "created", ok=False)
 

@@ -77,8 +77,12 @@ before removal. The existing unscoped
 `<main>/.worktrees/<name>` worktrees, same-repository registered
 `~/Gits/<repo>-worktrees/<name>` worktrees (when the main is `~/Gits/<repo>`),
 and proven-finished trees under
-`~/.t3/worktrees` (including registered nested descendants). Open PR branches, live process/cmux cwd,
+`~/.t3/worktrees` (including registered nested descendants). Open PR branches,
 locked trees, hooks-live, nested Git repositories and reflog-only commits are kept.
+The collector keeps a worktree when a running process has its working directory
+inside it. If `ps` fails or `lsof` cannot establish coverage, the decision is
+`KEEP-undetermined`. Prune plans still mark old `.cmux/worktrees/` entries
+as `KEEP-tool-managed`.
 `--repo` must name a Git toplevel; `--path` selects one registered linked tree.
 Every in-scope tree, including ordinary `.worktrees` candidates, requires a
 successful T3 binding lookup. A missing/unreadable database, missing schema or
@@ -395,8 +399,8 @@ checklist:
   log, verified archive receipts and all KEEP/failure data.
 - Each host must have a successful, complete authoritative current-session census
   covering all live lanes on that host. Retain coverage evidence bound to that host
-  and the actual run, showing all live lanes covered. A syntactically valid empty
-  or subset registry does not prove completeness. There must be no registry/census
+  and the actual run, showing all live lanes covered. An incomplete process list
+  or T3 lookup cannot prove this. There must be no process or T3 census
   KEEP-undetermined rows, and actual nonzero lane removals with matching
   REMOVING/REMOVED audit rows and verified archive receipts. There is no
   zero-removal exception.
@@ -407,10 +411,9 @@ checklist:
 - Rerun the current-head tables/consumer checks: unhealthy health blocks the
   aggregate again; source failures and unrelated failures must still block.
 
-Separate follow-up: nightly can complete with exit 0 while registry failure keeps
-every lane. A distinct alarm/exit for that stall is not implemented here; it never
-counts as restoration evidence. The row stays report-only until BOTH qualifying
-host runs are proved.
+Nightly can complete with exit 0 even when a failed process check keeps every
+lane. Such a run cannot count as restoration evidence. The row stays report-only
+until BOTH qualifying host runs are proved.
 
 The report-only condition changes merge gating, not the creation floor or any
 permission to delete. Real GC, activation and installation remain lead-owned.

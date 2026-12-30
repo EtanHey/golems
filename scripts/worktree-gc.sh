@@ -129,6 +129,7 @@ is_tool_managed_worktree() {
   local repo_root="$1"
   local worktree_path="$2"
   local canonical_home
+  # Legacy checkouts must still be skipped and reported as tool-managed in prune plans.
   local repo_cmux_prefix="$repo_root/.cmux/worktrees/"
   local codex_workflows_prefix
 
@@ -268,9 +269,7 @@ look_at_live_cwds() {
   if (( after_seen * 10 < after_count * 9 )); then return 2; fi
 }
 
-# AIDEV-NOTE: in-use = any of this user's processes has its cwd inside (lsof),
-# or a cmux-registered agent whose pid is alive was launched inside. A partial
-# view is not proof: lsof exiting non-zero, or an unreadable registry, KEEPs.
+# Keep worktrees with a process working inside, or when ps or lsof cannot prove coverage.
 refresh_live_cwds() {
   local look
   local rc
@@ -280,7 +279,6 @@ refresh_live_cwds() {
     return "${live_snapshot_rc:-1}"
   fi
   live_cwds=""
-  agent_cwds=""
   if ! command -v lsof >/dev/null 2>&1; then
     live_reason="lsof unavailable; cannot prove no process uses the worktree"
     return 1
@@ -297,13 +295,6 @@ refresh_live_cwds() {
       live_reason+="; not seen: ${look:-gone since}"
     fi
     return 1
-  fi
-  if [[ "$registry_required" -eq 1 || -e "$cmux_registry" || -L "$cmux_registry" ]]; then
-    if [[ ! -f "$cmux_registry" || ! -r "$cmux_registry" ]] ||
-        ! agent_cwds="$(python3 "$SCRIPT_DIR/lib/worktree-registry-cwds.py" "$cmux_registry")"; then
-      live_reason="cmux registry missing, unreadable or invalid: $cmux_registry"
-      return 1
-    fi
   fi
 }
 
@@ -453,11 +444,6 @@ check_live_cwds() {
       path_has_cwd_in "$worktree_path" "$live_cwds"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-live" "a running process has its cwd inside the worktree"
-    return 1
-  fi
-  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
     return 1
   fi
 }
@@ -1180,9 +1166,6 @@ process_repo() {
 explicit_repo=""
 only_worktree=""
 only_seen=0
-registry_required=0
-[[ "${WORKTREE_GC_CMUX_REGISTRY+x}" == x ]] && registry_required=1
-cmux_registry="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
 apply=0
 prune_plan=0
 verdicts_only=0
