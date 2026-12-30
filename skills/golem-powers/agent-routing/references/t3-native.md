@@ -17,9 +17,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
-- For eligible Grok Build work, match the `cursor.grok` role against provider instance
-  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
-  before dispatch.
+- For a Grok Build review, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. SKILL.md § Grok Build
+  says which PRs it may take: check it before dispatch.
 
 ### Codex instances
 
@@ -160,6 +160,12 @@ Worktree bases and the single post-launch preparation read follow the canonical
   Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
   (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
   (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
+- **Children stand at `starting` after a usage limit was reset early.** T3 holds every start of that
+  provider account until the reset time the limit message named, and does not notice an early reset.
+  Call `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one): a
+  complete, newer usage report ends the hold. The waiting children then begin by themselves, a few
+  every half minute. Never cancel and send them again (the work runs twice), and stop no process.
+  Source: T3 `DelegateLaunches.ts` (`reconcileQuota`); seen on both Macs on 30 Dec 2026.
 
 ## 4. On wake: verify, relay, settle
 
