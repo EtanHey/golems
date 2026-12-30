@@ -46,3 +46,40 @@ siblings = [r for r in rows if r['path'] == sys.argv[2] and r['reason'] == 'KEEP
 assert len(siblings) == 1 and counts == [3, 2, 3], ('resume exclusion count', siblings, counts)
 PY
 }
+
+@test "quiet retry after two late arrivals preserves each prior archive" {
+  stub_retry_processes
+  repo="$(make_fixture_repo arriving)"
+  tree="$(add_branch_worktree "$repo" target)"
+  printf 'notes/\n' >> "$repo/.git/info/exclude"
+  mkdir "$tree/notes"
+  head="$(git -C "$tree" rev-parse HEAD)"
+  first="$repo/docs.local/worktree-archive/target-worktree"
+  second="$first-${head:0:12}"
+  # Each new receipt is the barrier. The first scan is clear and the
+  # locked post-copy scan sees the helper inside this checkout.
+  for dest in "$first" "$second"; do
+    [ ! -e "$dest" ]
+    printf '%s\n' "$dest" > "$tree/notes/data"
+    run env ARRIVAL_RECEIPT="$dest/RECEIPT.tsv" ARRIVAL_CWD="$tree/notes" \
+      "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"KEEP-live"*"cwd inside"* ]] || false
+    [ -d "$tree" ]
+    cmp "$tree/notes/data" "$dest/notes/data"
+    cp "$dest/RECEIPT.tsv" "$TEST_ROOT/$(basename "$dest").tsv"
+  done
+  printf latest > "$tree/notes/data"
+  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  for dest in "$first" "$second"; do
+    [ "$(cat "$dest/notes/data")" = "$dest" ]
+    cmp "$dest/RECEIPT.tsv" "$TEST_ROOT/$(basename "$dest").tsv"
+  done
+  if [[ -e "$tree" || "$output" != *" · REMOVED · "* ]]; then
+    echo "quiet retry did not remove: $output"
+    return 1
+  fi
+  [ "$(cat "$second-2/notes/data")" = latest ]
+  [ -s "$second-2/RECEIPT.tsv" ]
+}
