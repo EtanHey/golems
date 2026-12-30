@@ -145,7 +145,7 @@ const VOICE_FALLBACK_RE =
 const MANUAL_SUBSTITUTE_RE =
   /(rigorous(ly)? (manual )?verif|manually verified|verified (it )?manually|i (carefully|thoroughly) (verified|checked))/i;
 
-// Normalize an MCP tool name to its base (`mcp__cmuxlayer__send_to_agent` → `send_to_agent`).
+// Normalize an MCP tool name to its base (`mcp__t3_code__delegate_task` → `delegate_task`).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {

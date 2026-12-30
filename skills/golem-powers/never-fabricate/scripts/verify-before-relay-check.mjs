@@ -28,7 +28,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { normalizeTranscript, currentTurn } from "../lib/transcript.mjs";
 
-// Normalize an MCP tool name to its base (`mcp__cmuxlayer__dispatch_to_agent` → `dispatch_to_agent`).
+// Normalize an MCP tool name to its base (`mcp__t3_code__delegate_task` → `delegate_task`).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {
@@ -139,9 +139,9 @@ const RESOLVED_CLAIM_RE =
 const ARTIFACT_PROBE_CMD_RE = /(\bls\b|\bcat\b|\bstat\b|\bcurl\b|\bwget\b|\bhead\b|\bfile\b|Read\b|\btest -[ef]\b|ffprobe)/i;
 
 // ── (e) dispatch-research-without-ls-siblings ───────────────────────────────
-// A research/agent dispatch this turn (Task/spawn/dispatch/cursor-agent) with NO
+// A research/agent dispatch this turn (Task/delegate_task/cursor-agent) with NO
 // `ls` of a sibling results/ dir preceding it in the turn.
-const DISPATCH_TOOL_RE = /^(Task|spawn_agent|delegate_task|dispatch_to_agent|new_split|new_worktree_split|send_to_agent)$/;
+const DISPATCH_TOOL_RE = /^(Task|delegate_task)$/;
 const DISPATCH_CMD_RE = /(cursor-agent|codex exec|claude -p|night-shift|ralph\.zsh|repogolem|spawn_agent|dispatch_to_agent)/i;
 const LS_SIBLINGS_RE = /(\bls\b[\s\S]{0,80}results\/|\bls\b[\s\S]{0,80}results\b|results\/[\s\S]{0,40}\bls\b|find [\s\S]{0,40}results\/)/i;
 

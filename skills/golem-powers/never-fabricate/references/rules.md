@@ -99,15 +99,15 @@ Never label a URL based on surrounding context. A URL is its own identity.
 
 ## R8: AGENT COMPLETION VERIFICATION
 
-**When ANY agent (T3 delegate, subagent, cmux worker, Cursor, Codex) claims completion, verify BEFORE reporting to user.**
+**When ANY agent (T3 delegate, subagent, Cursor, Codex) claims completion, verify BEFORE reporting to user.**
 
 ### The Rule
 
 ```
 AFTER any agent claims "done", "complete", "live eval passed", "PR merged":
 1. READ the actual output (T3: `task_status` summary of the reported delegate, then the artifact
-   file and PR URL; terminal seats: cmux read_screen)
-2. VERIFY the claimed action occurred (git log / `gh pr view` for a PR; list_surfaces for a cmux live eval)
+   file and PR URL)
+2. VERIFY the claimed action occurred (git log / `gh pr view` for a PR; run logs for a live eval)
 3. ONLY THEN report completion to user
 ```
 
@@ -115,7 +115,7 @@ AFTER any agent claims "done", "complete", "live eval passed", "PR merged":
 
 | What Was Claimed | What Actually Happened | Who Caught It |
 |---|---|---|
-| "LIVE EVAL complete, Sonnet agent tested" | No new cmux surfaces spawned. Eval was simulated. | User asked "did it test on real tabs?" |
+| "LIVE EVAL complete, Sonnet agent tested" | No new sessions started. Eval was simulated. | User asked "did it test on real tabs?" |
 | "I understand the issue" (pattern-matched) | Agent had not actually read the worker output | Direct verification request |
 | "Worker has the required skill" | Skill was not in its allowlist | Skill-path check |
 | "All audits green" | Only bot reviews ran. Cursor audits skipped. | Post-merge review found missing rounds |
@@ -125,7 +125,7 @@ AFTER any agent claims "done", "complete", "live eval passed", "PR merged":
 
 ### Verification Checklist for Agent Claims (use `gh` CLI, not `git log`, for PR state)
 
-- [ ] Agent claims "live eval passed" → T3: the child's `task_status` summary and its artifact — did the eval actually run? Terminal (cmux) seats: `cmux list_surfaces` — were new surfaces created?
+- [ ] Agent claims "live eval passed" → T3: the child's `task_status` summary and its artifact — did the eval actually run?
 - [ ] Agent claims "PR merged" → `gh pr view <N> --json state` — is state MERGED?
 - [ ] Agent claims "tests pass" → run `npm test` / check CI — are they green?
 - [ ] Agent claims "file updated" → `Read()` the file — is the content correct?
@@ -201,7 +201,7 @@ can observe that state.** This is R7 tool-adequacy applied to the machine itself
 |---|---|---|
 | "a process is leaking/growing" | Repeated physical-footprint and compressor observations; retain RSS separately | One RSS sample, a responsive ping, slowness or memory |
 | "daemon is down/up" | `pgrep -fl` / `launchctl list` output | A failed MCP call (could be the client) |
-| "a pane can't open" | An actual failed `spawn_agent` call | Assumption — call it first |
+| "a child can't open" | An actual failed `delegate_task` call | Assumption — call it first |
 | "battery/power is X" | `pmset -g batt` / `batt` output | Memory of an earlier reading |
 
 **Delivery claims:** a missing local config file is one fact about one delivery method, not
@@ -250,9 +250,9 @@ and ordinary file growth at matched same-boot times. Show unexplained deltas:
 allocated swap is not necessarily new bytes written during that interval. Do not
 recommend cache deletion when the measured source is virtual-memory backing.
 
-**Evidence:** gen-10 fabricated a "2.1GB cmux leak" and wasted a recovery round —
+**Evidence:** gen-10 fabricated a "2.1GB memory leak" and wasted a recovery round —
 real RSS was 290MB (`ps` read at the time). gen-11 boot doc rule 2: never claim a
-pane "can't open" without calling `spawn_agent` first; never claim a leak without
+child "can't open" without calling `delegate_task` first; never claim a leak without
 measured process-memory evidence.
 
 ## R12: FRESH SPAWN ≠ RESUMED (gen-10 weave #23, 2026-06-05)
@@ -270,7 +270,7 @@ RIGHT: "agent X: fresh spawn (no prior context — re-briefed via handoff file);
 
 Verification: a resume claim requires the resumed session id (launcher `-c` /
 `--resume <id>` / `codex resume`) AND post-boot evidence the context is present
-(the agent references prior state unprompted, or `t3_thread_read` / cmux `read_screen` shows the restored
+(the agent references prior state unprompted, or `t3_thread_read` shows the restored
 transcript). No id + no evidence = it's a fresh spawn; say so.
 
 ## R13: SYNTHESIZED TIME CLAIMS (gen-12 weave E02, 2026-06-06)
@@ -303,8 +303,7 @@ Relay-attributed quotes and names are a **LOWER trust class** than raw
 Before attributing words or intent to the user:
 
 1. **Verify the raw turn** — require `promptSource:typed` (or equivalent direct
-   capture). NOT `queued_command`, NOT task-notification relay, NOT cmux
-   `send_command` authored by an assistant.
+   capture). NOT `queued_command`, NOT task-notification relay, NOT a thread message authored by an assistant.
 2. **Label relay provenance** when relay-only: `operator-direct-via-relay` or
    `orc relay — verify before quoting as the user`.
 3. **Decode known STT/dictation artifacts** before quoting dictated text in

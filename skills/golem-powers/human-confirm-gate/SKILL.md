@@ -4,7 +4,7 @@ description: Mechanical confirmation for destructive Git and repository administ
 ---
 # Human confirmation gate
 Status: source implementation; install only from hooks-live after lead review/merge.
-A chat turn, send_to, sender stamp, or model assertion is never approval.
+A chat turn, thread message, sender stamp, or model assertion is never approval.
 The Claude PreToolUse hook classifies shell commands with `_shared/shell_parse`.
 Simple literal assignments resolve command/argument words (including #500);
 unresolved protected executable scope and xargs Git/GH/shell executors deny.

@@ -9,7 +9,7 @@
       "text": "Kicking off — workers are still running and more work is queued. Arming the fleet-monitor cron to drive the run.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/5 * * * *",
             "prompt": "FLEET TICK: drive the next queued task"
