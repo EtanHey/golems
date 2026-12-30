@@ -397,7 +397,7 @@ def parser():
     commands = root.add_subparsers(dest="command", required=True)
     reserve = commands.add_parser("reserve")
     reserve.add_argument("--allocator", required=True, choices=(
-        "t3-delegate", "cmux", "codex-workflows", "repogolem", "direct-git"))
+        "t3-delegate", "codex-workflows", "repogolem", "direct-git"))
     reserve.add_argument("--owner", required=True)
     reserve.add_argument("--repo", required=True)
     reserve.add_argument("--kind", required=True, choices=("worktree", "clone", "lane-directory"))
