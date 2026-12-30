@@ -114,23 +114,24 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
   assert.match(topology, /\*\*Concurrency:\*\* at most four Codex builders at once per lead, and up to eight Codex children while the others only read/);
   assert.doesNotMatch(topology, /as many Codex children as the work and the Mac can carry/);
-  // Rules that lived only in the window section, moved into § Grok Build: what counts as core (outside the Grok
-  // review route whoever built it), and the resolver/selector cutoff on cursor.grok.expires_at (still enforced).
+  // Owner ruling, 30 Dec 2026: Grok Build reviews all Codex-built work first; a Claude reviewer is added on core paths.
   const grok = text.split('### Grok Build')[1]?.split('\n### ')[0];
   assert.ok(grok, '§ Grok Build is required');
-  assert.match(grok, /Every core-path PR \(daemon, engine, release, installer and guards\) is outside the Grok review route, whoever built it/);
-  assert.match(grok, /A non-core PR is docs, tests or small tools/);
-  // While cursor.grok.expires_at is in the past, § Grok Build opens by saying the role has expired and nothing goes
-  // to Grok now (the removed window section was the only place that said so; #1682 eval case 138 showed answers
-  // treating Grok as usable). Its eligibility is stated once, there, and nowhere else.
-  if (Date.now() >= Date.parse(config.roles['cursor.grok'].expires_at)) {
-    const opening = grok.trim().split('\n\n')[0];
-    assert.match(opening, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/s, '§ Grok Build must open with the expiry');
-    assert.match(opening, /apply only if the owner renews the role/);
-    assert.match(grok, /It reviews non-core PRs only, and only when a review is really needed; it never builds, gathers, verifies or leads/);
-    assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section makes Grok a reviewer');
-  }
-  assert.match(grok, /The role resolver and the scheduled selector enforce that cutoff/);
+  assert.match(grok.trim().split('\n\n')[0], /^\*\*Grok Build reviews all Codex-built work first\*\* \(owner ruling, 30 Dec 2026, no end date\)\. It never builds, gathers, verifies or leads\.$/);
+  assert.match(grok, /Off core paths its review is the required one, and it is enough/);
+  assert.match(grok, /On a core path \(engine or daemon, release, installer, guard, data path, every security PR\) a fresh `claude\.judgment` reviews next, and that review is the required one\. Both must be satisfied: never merge on Grok alone\./);
+  assert.match(grok, /Unavailable \(role, model, options or allowance\): the Claude reviewer does it\. Report the block\./);
+  assert.match(grok, /Two reviews count as one round\. The Loop-record names the required reviewer, and the last `Review-verdict:` comment must be that reviewer's\./);
+  assert.match(grok, /T3 `delegate_task` child: provider instance `cursor`, the resolved `cursor\.grok` model, `target\.options: \{fastMode:false, reasoning_effort:"high"\}`\. Its brief is read-only/);
+  assert.match(grok, /Other Cursor models, the Cursor CLI, the Cursor diff pass and Bugbot stay retired\./);
+  // The text and the role agree on the end date: neither has one.
+  assert.equal(config.roles['cursor.grok'].expires_at, undefined);
+  assert.doesNotMatch(text, /role expired|apply only if the owner renews/, 'no text says the role is expired');
+  // Claude-built work goes to Codex; the one exception (owner ruling, 30 Dec 2026) is stated in § Grok Build only.
+  assert.match(grok, /\*\*While Codex is out, Grok Build also reviews Claude-built work off core paths\*\* \(owner ruling, 30 Dec 2026\), as the required other-vendor review\. The lead checks first: Codex refuses for its usage limit, or `usage\.json` shows its window at 100% before `resets_at`\. When Codex answers again, Claude-built work goes back to it\./);
+  assert.match(grok, /Claude-built work on a core path always waits for Codex/);
+  assert.match(text, /\*\*A Claude-built PR waits for an eligible other-vendor reviewer\*\*, which is Codex \(one exception: § Grok Build\)\. Neon and Gemini never fill that place, even when Codex is out\./);
+  assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section widens the Grok route');
   assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(t3, /go through each Mac's heavy slot/);
   assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
@@ -147,23 +148,22 @@ test('Grok Build is scoped to T3 children and has separate docs and core review 
   assert.match(workflow, /delegate_task/);
   assert.match(workflow, /fastMode:false/);
   assert.doesNotMatch(workflow, /Refuse Cursor dispatch|No Cursor in the fleet/);
-  // While cursor.grok.expires_at is in the past, the skill points at the expiry and sends no work to Grok:
-  // no authorized window, and no recon, gather or edit route (review only, and only if the owner renews it).
-  const roles = JSON.parse(read('standards/model-roles.json'));
-  if (Date.now() >= Date.parse(roles.roles['cursor.grok'].expires_at)) {
-    assert.match(workflow, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/, 'cursor-workflows must say the role expired');
-    assert.match(workflow, /`\/agent-routing` § Grok Build/);
-    assert.match(workflow, /If the owner renews the role, Grok Build is review-only/);
-    assert.doesNotMatch(workflow, /authorized window|during its .*window/i);
-    assert.doesNotMatch(workflow, /It covers recon|bounded mechanical edits|worktree isolation for edits|brief for gathers/i);
-  }
+  // The skill keeps Grok to reviews and leaves which PRs it takes to /agent-routing.
+  assert.match(workflow, /Grok Build is review-only: never recon, gathering or edits/);
+  assert.match(workflow, /`\/agent-routing` § Grok Build/);
+  assert.match(workflow, /read-only brief/);
+  assert.doesNotMatch(workflow, /role expired|if the owner renews|authorized window|during its .*window/i);
+  assert.doesNotMatch(workflow, /It covers recon|bounded mechanical edits|worktree isolation for edits|brief for gathers/i);
 
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   const cases = suite.evals.filter(item => item.category === 'grok-routing-window');
   assert.deepEqual(cases.map(item => item.name), [
     'grok-reviews-codex-docs',
-    'grok-refused-for-codex-installer',
+    'grok-then-claude-for-codex-installer',
     'claude-refused-for-mechanical-build',
+    'grok-and-claude-for-codex-daemon',
+    'grok-reviews-claude-text-while-codex-out',
+    'claude-built-guard-waits-for-codex',
   ]);
   for (const item of cases) {
     assert.ok(item.prompt && item.expected_output, item.name);
@@ -180,17 +180,17 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.ok(text, 'routing SSOT section is required');
   assert.match(text, /single source of truth for fleet routing/);
   assert.match(text, /\| UX\/UI \| `claude.build` at medium \| Codex \(`codex.implement`\)/);
-  assert.match(text, /\| Security \| `codex.security` at effort `high` \| `claude.judgment` \|.*`codex-security` deep scan per security PR/);
+  assert.match(text, /\| Security \| `codex.security` at effort `high` \| Grok Build, then `claude.judgment` \|.*`codex-security` deep scan per security PR/);
   assert.match(text, /Security effort is `high` on the interim route/); // MF-2: canon-only rule carried into the SSOT
   assert.match(text, /When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair/); // MF-1
   assert.doesNotMatch(text, /Sonnet 5\.5 otherwise/);
   assert.match(text, /\| Holistic\/product work \(.*\| `claude.build` at medium \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Astra \(`codex.implement`\) \|/);
-  assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| `claude.judgment` \|/);
+  assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| Grok Build; on a core path, then `claude.judgment` \|/);
   // Ratchets and TLC/TLA+ specs are Opus-designed and Opus-built unless tiny; this row beats "CI script" above.
   const ratchet = text.split('\n').find(line => line.startsWith('| Ratchets and TLC/TLA+ specs ('));
   assert.ok(ratchet, 'ratchet/TLA+ row is required');
   for (const clause of [/`claude.build` at medium \(Opus\) designs and builds/, /mechanical edit to an existing Opus-designed threshold or row/, /no new runner, attestation, model or invariant design/,
-    /Codex Astra \(`codex.implement`\) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
+    /Codex Astra \(`codex.implement`\) reviews an Opus build; after Grok Build, a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
   assert.doesNotMatch(text, /\| Everything else/);
   assert.doesNotMatch(text, /only Sol reviews a Claude implementation/);
   // RT-3: the reviewer is always the other vendor; no same-vendor review exception survives.
@@ -254,8 +254,8 @@ test('no routing line gives a build to claude.judgment, and the new evals split 
   const evals = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json')).evals;
   const design = evals.find(e => e.name === 'design-task-claude-build');
   assert.match(design?.expected_output ?? '', /^claude\.build .*effort medium and no fastMode/);
-  const review = evals.find(e => e.name === 'codex-built-pr-review-claude-judgment');
-  assert.match(review?.expected_output ?? '', /^A fresh claude\.judgment reviews it/);
+  const review = evals.find(e => e.name === 'codex-built-guard-review-grok-then-claude-judgment');
+  assert.match(review?.expected_output ?? '', /^Grok Build reviews it first, then a fresh claude\.judgment/);
   for (const e of [design, review]) assert.ok(e.assertions.some(a => a.type === 'negative'), e.name);
 });
 
@@ -411,7 +411,8 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
   for (const rule of [
-    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)',
+    // The small-size line itself says that a core path still gets both reviews (owner ruling, 30 Dec 2026).
+    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab) Codex-built work on a core path gets both reviews at every size (§ Grok Build).',
     'Bugbot stays retired.',
     'M: up to 2 rounds',
     'No Neon, Gemini or other Antigravity model is the code reviewer, at any size',
