@@ -67,7 +67,7 @@ Review is sized to risk; the PR's `size:*` label sets the tier.
 - M: up to 2 rounds, and round 2 only for BLOCKING findings (canon #9).
 - Full panel only for L, data or security paths, under the same round cap: a fresh `claude.judgment` reviewer beside the table's other-vendor reviewer. Bugbot stays retired. No Neon, Gemini or other Antigravity model is the code reviewer, at any size, and none counts toward a round or the panel.
 - UI/style PRs: "a Codex worker uses computer use to record the changed states (default, hover, clicked, …), then hands the recording to an Opus reviewer." "That reviewer loads the frontend-design skill (`frontend-design:frontend-design`, the latest Anthropic one) and judges the UX/UI." (Etan 2026-10-18, via orc collab) The recorder resolves `codex.implement` and reports functional defects; proof follows [pr-loop Visual proof](../pr-loop/SKILL.md#visual-proof).
-- UI flow (Etan FRONTEND RULE, 2026-10-28): A Claude-implemented visual slice gets the red-team Claude (taste, BOTH skills) plus the table's Codex reviewer (cross-vendor, canon #1); Codex plumbing gets the red-team Claude, which is already the other vendor. Both reviews cite the Visual proof.
+- UI flow (Etan FRONTEND RULE, 2026-10-28): A Claude-implemented visual slice gets the red-team Claude (taste, BOTH skills) plus the table's Codex reviewer (cross-vendor, canon #1); Codex plumbing gets Grok Build first, then the red-team Claude as the required review. Both reviews cite the Visual proof.
   The red-team Claude is a fresh `claude.judgment`, never the implementer, loading `frontend-design:frontend-design` and `emil-design-eng`; normal size-based round caps and the full panel remain. Who loads which design skill, and in which order: [design-skills](references/design-skills.md).
 
 ### Inner loop (sequential)
@@ -154,7 +154,7 @@ An Antigravity thread has no guard hooks, so every brief says what the child may
 
 **Grok Build reviews all Codex-built work first** (owner ruling, 30 Dec 2026, no end date). It never builds, gathers, verifies or leads.
 
-- Off core paths its review is the required one, and it is enough (size L keeps its full panel).
+- Off core paths its review is the required one, and it is enough (size L keeps its panel; UI: § Review sizing).
 - On a core path (engine or daemon, release, installer, guard, data path, every security PR) a fresh `claude.judgment` reviews next, and that review is the required one. Both must be satisfied: never merge on Grok alone.
 - Unavailable (role, model, options or allowance): the Claude reviewer does it. Report the block.
 - **While Codex is out, Grok Build also reviews Claude-built work off core paths** (owner ruling, 30 Dec 2026), as the required other-vendor review. The lead checks first: Codex refuses for its usage limit, or `usage.json` shows its window at 100% before `resets_at`. When Codex answers again, Claude-built work goes back to it. Claude-built work on a core path always waits for Codex; so does the rest if Grok Build is out too.
