@@ -1088,6 +1088,17 @@ def test_bun_inventory_detects_unlisted_specs(tmp_path):
     assert {path.name for path in bun_test_files(tmp_path)} == names
 
 
+def test_bun_coverage_reports_unlisted_spec(tmp_path):
+    tests = tmp_path / "scripts/tests"
+    tests.mkdir(parents=True)
+    (tmp_path / "scripts/cc").mkdir()
+    for name in ("example.spec.ts", "listed.test.mjs", "other.spec.ts"):
+        (tests / name).touch()
+    actual = {"other": ["bun test ./scripts/tests/other.spec.ts"]}
+    assert unlisted_bun_tests(tmp_path, actual, ["./scripts/tests/listed.test.mjs"]) == [
+        "scripts/tests/example.spec.ts"]
+
+
 def test_bun_lane_coverage():
     expected = json.loads(INVENTORY.read_text())
     actual = command_inventory(workflow())
@@ -1113,11 +1124,15 @@ def test_bun_lane_coverage():
     assert sorted(paths) == sorted(arg for cmd in original for arg in cmd if arg.startswith("./"))
 
     # Freeze the existing exceptions, including tests run by other workflows.
+    assert unlisted_bun_tests(ROOT, actual, paths) == expected["scripts_outside_inventory"]
+
+
+def unlisted_bun_tests(root, actual, paths):
     listed = {arg.removeprefix("./") for row in actual.values() for cmd in row for arg in cmd.split()}
     listed.update(path.removeprefix("./") for path in paths)
-    discovered = {str(path.relative_to(ROOT)) for folder in ("scripts/tests", "scripts/cc")
-                  for path in bun_test_files(ROOT / folder)}
-    assert sorted(discovered - listed) == expected["scripts_outside_inventory"]
+    discovered = {str(path.relative_to(root)) for folder in ("scripts/tests", "scripts/cc")
+                  for path in bun_test_files(root / folder)}
+    return sorted(discovered - listed)
 
 
 def file_overlaps(inventory):
