@@ -8,68 +8,83 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { decideAllRepoActions, decideRepoAction } from "./repo-action.mjs";
 
 const skill = fileURLToPath(new URL("../", import.meta.url));
-const read = (file) => readFileSync(join(skill, file), "utf8");
+const powers = join(skill, "..");
+const exceptions = new Set([
+  "ecosystem-health/evals/evals.json", // context hygiene evaluation cases
+  "never-fabricate/evals/evals.json", // surface sweep grader
+  "never-fabricate/scripts/__tests__/verify-before-relay.test.mjs", // checker regression suite
+  "never-fabricate/hooks/tests/test_stamp_lint.py", // hook regression suite
+  "golem-install/INSTALL_PROMPT.md", // points back to the download instructions
+  "golem-install/work-machine/hooks/sync-guard-shared.mjs", // generator credit in bundled hooks
+]);
 
-function wizardDownloads() {
-  const section = read("INSTALL_PROMPT.md").split("## Wizard Bundle (no clone)")[1].split("\n## ")[0];
-  const [prompt, manual] = section.split("Manual equivalent:");
-  const lists = [...manual.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
-  const files = (source) => lists.filter(([, , from]) => from === source)
-    .flatMap(([, paths]) => paths.trim().split(/\s+/));
-  const local = files("BASE");
-  const root = files("RAW");
-  if (manual.includes('curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"')) local.push("SKILL.md");
-  return { prompt, local, root };
-}
-
-test("the no-clone wizard downloads the skill pages and their runtime files", () => {
-  const { prompt, local, root } = wizardDownloads();
-  const checkoutOnly = new Set([
-    "scripts/ci/check-skill-library.mjs", // repository catalog audit
-    "scripts/release/install.sh", // remote release URL
-    "scripts/sync/sync-config.sh", // runs in an existing checkout
-    "scripts/sync/mcp_policy.py", // used by checkout sync
-    "scripts/hooks/manifest.json", // checkout hook registry
-    "scripts/hooks/install-hooks.sh", // installs from GOLEMS_DIR
-    "scripts/tests/test-cleanup-legacy-commands.bats", // regression suite
-  ]);
-  const pages = ["SKILL.md", ...["references", "workflows"].flatMap((dir) =>
-    readdirSync(join(skill, dir)).map((name) => dir + "/" + name))];
-  const needed = new Set([...pages, "scripts/check-deps.sh"]);
-  for (const page of pages) {
-    for (const [path] of read(page).matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)) {
-      if (!checkoutOnly.has(path)) needed.add(path);
-    }
-  }
-  for (const page of ["work-machine/GUIDE.md", "work-machine/company-reader/PROMPT.md"]) {
-    for (const [, link] of read(page).matchAll(/\]\((?!https?:|#)([^)#]+)/g)) {
-      needed.add(join(page, "..", link));
+function requiredFiles(name, dir) {
+  const files = new Set(readdirSync(dir, { recursive: true }).filter(
+    (path) => statSync(join(dir, path)).isFile() && !exceptions.has(name + "/" + path)
+  ));
+  const needed = new Set(["SKILL.md"]);
+  // Directory links, named agent, and helpers selected indirectly at runtime.
+  if (name === "coach") needed.add("agents/coach-mail.md");
+  if (name === "never-fabricate") needed.add("scripts/probes.sh");
+  if (name === "golem-install") needed.add("scripts/check-deps.sh");
+  if (name === "golem-install") {
+    for (const folder of ["references", "workflows"]) {
+      for (const page of readdirSync(join(dir, folder))) needed.add(folder + "/" + page);
     }
   }
   for (const path of needed) {
-    if (path.startsWith("scripts/")) {
-      for (const [, name] of read(path).matchAll(/(?:from ["']\.\/|\$script_dir\/)([\w-][\w.-]*)/gi)) {
-        needed.add("scripts/" + name);
+    const text = readFileSync(join(dir, path), "utf8");
+    for (const [token] of text.matchAll(/[\w./-]+\.[\w-]+/g)) {
+      const relative = join(path, "..", token.replace(/^script_dir\//i, ""));
+      if (files.has(relative)) needed.add(relative);
+      for (const file of files) {
+        if (token === file || token.endsWith("/" + file)) needed.add(file);
       }
     }
-    if (path.startsWith("work-machine/hooks/")) needed.add(path.replace(/\.mjs$/, ".samples.json"));
+    if (path === "work-machine/GUIDE.md" || path === "work-machine/company-reader/PROMPT.md") {
+      for (const [, link] of text.matchAll(/\]\((?!https?:|#)([^)#]+)/g)) {
+        needed.add(join(path, "..", link));
+      }
+    }
+    if (text.includes("](adapters/)")) {
+      for (const file of files) if (file.startsWith("adapters/")) needed.add(file);
+    }
+    if (path.startsWith("work-machine/hooks/") && path.endsWith(".mjs")) {
+      needed.add(path.replace(/\.mjs$/, ".samples.json"));
+    }
   }
-  expect([...needed].filter((path) => !local.includes(path))).toEqual([]);
-  expect(root).toEqual(expect.arrayContaining([
-    "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
-    "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
-    "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
-  ]));
-  expect(prompt).toContain("Manual equivalent");
-});
+  return [...needed].sort();
+}
 
-test("every file the no-clone wizard downloads exists once in the repository", () => {
-  const { local, root } = wizardDownloads();
-  expect(local.length).toBeGreaterThan(30);
-  expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
-  for (const path of local) expect(statSync(join(skill, path)).isFile()).toBe(true);
-  for (const path of root) expect(statSync(join(skill, "../../..", path)).isFile()).toBe(true);
-});
+for (const name of readdirSync(powers)) {
+  const dir = join(powers, name);
+  if (!statSync(dir).isDirectory() || !readdirSync(dir).includes("INSTALL_PROMPT.md")) continue;
+  test(name + " no-clone guide covers pages and runtime files", () => {
+    const guide = readFileSync(join(dir, "INSTALL_PROMPT.md"), "utf8");
+    expect(guide.match(/curl /g)?.length, name + " needs one shared download list")
+      .toBe(name === "golem-install" ? 2 : 1);
+    expect(guide).toContain("/" + name + "/INSTALL_PROMPT.md");
+    const lists = [...guide.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+(?:mkdir .*?\s+)?curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
+    const paths = (source) => lists.filter(([, , from]) => from === source)
+      .flatMap(([, files]) => files.trim().split(/\s+/));
+    const local = paths("BASE");
+    const root = paths("RAW");
+    const missing = requiredFiles(name, dir).filter((path) => !local.includes(path));
+    expect(missing, name + " missing " + missing.join(", ")).toEqual([]);
+    expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
+    for (const path of local) expect(statSync(join(dir, path)).isFile()).toBe(true);
+    for (const path of root) expect(statSync(join(powers, "../..", path)).isFile()).toBe(true);
+    expect(guide.match(/curl /g)?.length).toBe(lists.length);
+    if (name === "golem-install") {
+      expect(guide).toContain("Manual equivalent");
+      expect(root).toEqual(expect.arrayContaining([
+        "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
+        "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
+        "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
+      ]));
+    }
+  });
+}
 
 const manifest = {
   repositories: {
