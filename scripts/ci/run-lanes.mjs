@@ -42,17 +42,19 @@ export function checkManifest({ units, timeoutSeconds, ownHome, quietLanes = 2 }
 export function stopGroup(pid) {
   try {
     process.kill(-pid, 'SIGKILL');
+    return true;
   } catch (error) {
     // macOS answers EPERM, not success, when the group's last process has
     // ended and is still waiting to be collected.
     if (error.code !== 'ESRCH' && !(error.code === 'EPERM' && process.platform === 'darwin')) throw error;
+    return false;
   }
 }
 
 function stopUnit(name, pid) {
   if (!pid) return;
   try {
-    stopGroup(pid);
+    return stopGroup(pid);
   } catch (error) {
     console.error(`${name}: Failed to stop process group ${pid}: ${error.message}`);
   }
@@ -84,9 +86,11 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active, nodePat
     let outputHeldOpen = false;
     const timer = setTimeout(() => {
       problem = `timed out after ${timeoutSeconds}s`;
-      stopUnit(name, child.pid);
+      // Don't depend on exit to retry a failed stop. Target the owned child
+      // now. Its exit handler still stops helpers and bounds pipe drainage.
+      if (child.pid && !stopUnit(name, child.pid)) child.kill('SIGKILL');
     }, timeoutSeconds * 1000);
-    child.on('error', error => { problem = error.message; });
+    child.on('error', error => { problem ??= error.message; });
     child.on('exit', () => {
       clearTimeout(timer);
       active.delete(child.pid);

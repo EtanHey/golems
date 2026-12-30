@@ -10,7 +10,7 @@ const runner = fileURLToPath(new URL('../ci/run-lanes.mjs', import.meta.url));
 const lanes = Math.min(4, availableParallelism());
 const unit = (name, script) => ({ name, seconds: 2, command: ['sh', '-c', script, name] });
 
-function run(units, args = [], preload = '', quietLanes) {
+function run(units, args = [], preload = '', quietLanes, timeout = 45000) {
   const dir = mkdtempSync(join(tmpdir(), 'lane-test-'));
   after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'manifest.json');
@@ -21,9 +21,21 @@ function run(units, args = [], preload = '', quietLanes) {
     flags.push('--import', join(dir, 'clock.mjs'));
   }
   const result = spawnSync(process.execPath, [...flags, runner, path, ...args], {
-    encoding: 'utf8', timeout: 45000,
+    encoding: 'utf8', timeout, killSignal: 'SIGKILL',
     env: { PATH: process.env.PATH, DIR: dir, TMPDIR: dir, COUNT: String(lanes) },
   });
+  // A runner killed by the outer deadline cannot clean up its detached unit.
+  const group = join(dir, 'fixture-group');
+  if (existsSync(group)) {
+    const pid = Number(readFileSync(group, 'utf8'));
+    assert.ok(Number.isSafeInteger(pid) && pid > 1);
+    try {
+      process.kill(-pid, 'SIGKILL');
+      assert.fail('runner left the fixture group alive');
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+    }
+  }
   assert.ifError(result.error);
   return { ...result, dir };
 }
@@ -86,6 +98,46 @@ for (const phase of ['exit', 'timeout']) {
     assert.match(r.stdout, /checks: units=1/);
   });
 }
+
+test('timeout survives a failed first group stop while the child holds both pipes', () => {
+  const result = run([unit('stuck', `
+    printf '%s\\n' "$TMPDIR" "$HOME" > "$DIR/paths"
+    echo ready
+    exec sleep 30
+  `)], [], `
+    import cp from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = cp.spawn, kill = process.kill, timer = setTimeout;
+    let expire;
+    globalThis.setTimeout = (fn, ms) => {
+      if (ms === 30000) expire = fn;
+      else return timer(fn, ms);
+    };
+    cp.spawn = (...args) => {
+      const child = spawn(...args);
+      writeFileSync(process.env.DIR + '/fixture-group', String(child.pid));
+      child.stdout.once('data', () => {
+        process.kill = (pid, signal) => {
+          if (pid !== -child.pid || signal !== 'SIGKILL') return kill(pid, signal);
+          process.kill = kill;
+          throw new Error('first stop failed');
+        };
+        expire();
+      });
+      return child;
+    };
+    syncBuiltinESMExports();
+  `, undefined, 8000);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /stuck: Failed to stop process group \d+: first stop failed/);
+  assert.match(result.stderr, /FAIL stuck: timed out after 30s/);
+  assert.match(result.stderr, /Failed suites: stuck$/m);
+  assert.match(result.stdout, /checks: units=1/);
+  const paths = readFileSync(join(result.dir, 'paths'), 'utf8').trim().split('\n');
+  assert.equal(paths.length, 2);
+  assert.deepEqual(paths.filter(path => existsSync(path)), []);
+});
 
 test('longest units meet at a barrier, output stays whole and exclusive work runs last', () => {
   const script = `
