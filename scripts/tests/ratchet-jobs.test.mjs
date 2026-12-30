@@ -30,12 +30,14 @@ test('ratchet apt cache restores only packages and installs missing tools once',
     assert.equal(cache.with.key, ['runner.os', 'runner.arch', 'env.APT_IMAGE'].map(expr).join('-') +
       '-apt-ratchet-' + packages.replaceAll(' ', '-') + '-v1');
     for (const [missing, expected] of [['', ''], ['ffprobe sqlite3', job === head ? 'ffmpeg sqlite3' : 'sqlite3'],
+      ['ffmpeg', job === head ? 'ffmpeg' : ''], ['ffprobe', job === head ? 'ffmpeg' : ''],
       ['ffmpeg ffprobe bats lsof sqlite3', packages]]) {
       const result = run(`command() { [[ " $MISSING " != *" $2 "* ]]; }
         sudo() { echo "$*"; }
         ${install.run}`, { MISSING: missing, RUNNER_TEMP: '/tmp' });
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, expected ? 'CI_APT_ARCHIVES_DIR=/tmp/apt-archives bash scripts/ci/apt-install.sh ' + expected + '\n' : '');
+      assert.equal(result.stdout, expected ? 'CI_APT_ARCHIVES_DIR=/tmp/apt-archives bash scripts/ci/apt-install.sh ' + expected + '\n' : '',
+        'missing tools: ' + missing);
     }
   }
 });
