@@ -2,7 +2,7 @@
 """Measure one offline accounting projection. See references/run-cost.md."""
 import json
 import sys
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING, localcontext
 from pathlib import Path
 
 
@@ -80,7 +80,10 @@ def measure(run, allowance):
     complete = (run["complete"] and read["units"] == chunks
                 and read["finds"] == checked == check["checked"] and held <= checked)
     tokens = sum(r["input_tokens"] + r["output_tokens"] for r in (read, check))
-    dollars = Decimal(read["micro_usd"] + check["micro_usd"]) / 1_000_000
+    micros = Decimal(read["micro_usd"] + check["micro_usd"])
+    with localcontext() as ctx:
+        ctx.prec = max(ctx.prec, micros.adjusted() + 1)
+        dollars = micros / 1_000_000
     status = "ok"
     if not complete:
         status = "incomplete"
@@ -92,8 +95,15 @@ def measure(run, allowance):
     def rates(n):
         if status not in ("ok", "bounded_incomplete"):
             return None
+        upper = None
+        if allowance is not None:
+            with localcontext() as ctx:
+                # Include every accepted fractional place and a carry before dividing upward.
+                ctx.prec = max(dollars.adjusted(), allowance.adjusted()) + 102
+                ctx.rounding = ROUND_CEILING
+                upper = format((dollars + allowance) / n, "f")
         return dict(observed_tokens=tokens / n, recorded_usd=format(dollars / n, "f"),
-                    conditional_upper_usd=None if allowance is None else format((dollars + allowance) / n, "f"))
+                    conditional_upper_usd=upper)
 
     return dict(status=status, chunks=chunks, reader=read, checker=check,
                 checked=checked, held=held, distinct=distinct, missing_attempts=missing,

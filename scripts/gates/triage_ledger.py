@@ -407,6 +407,16 @@ def carry(sources, carry_to, ssh_bin, ledger, now, repeat, budget):
         if source in ledger['carry_failed']:
             del ledger['carry_failed'][source]
             changed = True
+        # Rotation can leave an empty file between the two observations needed for delivery.
+        pending = ledger['pending_tail'].get(source)
+        if pending and not text.strip():
+            last = parse_time(pending.get('reported_at'))
+            if last is None or now - last >= repeat:
+                reasons.append('unresolved tail %s from %s, check the archive and restore the complete post'
+                               % (short(pending['id']), label))
+                pending['reported_at'] = now.isoformat()
+                changed = True
+            continue
         complete, tail_changed = complete_blocks(text, source, ledger, now)
         changed = changed or tail_changed
         appended = []

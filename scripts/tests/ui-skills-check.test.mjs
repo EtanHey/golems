@@ -146,6 +146,38 @@ test('any UI path keeps the usual rules at merge and in CI', () => {
   }
 });
 
+const collector = 'Sources/Dashboard/StatsCollector.swift';
+const folderInput = (sides, file = collector) => ({ files: [file], contents: { [file]: sides },
+  body: record + '\n' + section.replace('BrainBarApp.swift', file) });
+
+test('a Swift file that draws nothing on either side of a UI folder change can take the confirmation', async () => {
+  const { needsContent } = await import(CHECKER);
+  assert.deepEqual(needsContent([collector, app]), [collector, app]);
+  assert.deepEqual(needsContent([collector, ...UI]), []);
+  for (const mode of ['--preflight', '--ci']) {
+    const result = background(folderInput([MODEL_SOURCE, MODEL_SOURCE + '// old']), mode);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.equal(background({ ...folderInput([MODEL_SOURCE, MODEL_SOURCE]), comments: [] }).status, 1);
+});
+
+test('a Swift file in a UI folder that draws on either side, lacks a side or is named View keeps the usual rules', () => {
+  const drawing = [SWIFTUI_SOURCE, TOKENS_SOURCE, 'import AppKit\n', '@preconcurrency import QuartzCore\n', 'let row: CGFloat = 8\n',
+    'import BrainKit\nlet tint = Color.red\n', 'let title: Font = .body\n', 'let back = MeshGradient(width: 2)\n',
+    'let statusColor = 3\n', 'let fade = CABasicAnimation()\n', null];
+  for (const mode of ['--preflight', '--ci']) {
+    for (const source of drawing) {
+      for (const sides of [[source, MODEL_SOURCE], [MODEL_SOURCE, source]]) {
+        assert.equal(background(folderInput(sides), mode).status, 1, String(source));
+      }
+    }
+    for (const sides of [undefined, MODEL_SOURCE, [], [MODEL_SOURCE], [MODEL_SOURCE, MODEL_SOURCE, MODEL_SOURCE]]) {
+      assert.equal(background(folderInput(sides), mode).status, 1, JSON.stringify(sides));
+    }
+    assert.equal(background(folderInput([MODEL_SOURCE, MODEL_SOURCE], 'Sources/Dashboard/StatsView.swift'), mode).status, 1);
+  }
+});
+
 test('the section must visibly name every file and explain the change under a readable record', () => {
   for (const body of [section, record + '\n<!--\n' + section + '\n-->', record + '\n~~~\n' + section + '\n~~~',
     record.replace('codex/', 'unknown/') + '\n' + section, record + '\n```\n' + section + '\n```',
