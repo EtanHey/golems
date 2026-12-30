@@ -17,7 +17,7 @@ const repositoryOnly = new Set([
   "golem-install/work-machine/hooks/sync-guard-shared.mjs", // copies that source into the hooks
   "pr-loop/scripts/visual-proof-tables.mjs", // used by the repository's own UI check
 ]);
-// Tests are left out, except these: the coderabbit page tells its reader to run them.
+// Tests and evals run in the repository and are left out, except these: the coderabbit page tells its reader to run them.
 const wantedTests = new Set([
   "coderabbit/checks/fixtures/green-disposition.md",
   "coderabbit/checks/fixtures/red-disposition.md",
@@ -46,7 +46,10 @@ function requiredFiles(name, dir) {
   const pages = files.filter((path) => path === "SKILL.md" || /^(references|workflows)\//.test(path));
   const named = pages.flatMap((page) => [...readFileSync(join(dir, page), "utf8")
     .matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)].map(([path]) => path));
-  return [...new Set([...files, ...named.filter((path) => !checkoutPaths.has(path))])];
+  const linked = ["work-machine/GUIDE.md", "work-machine/company-reader/PROMPT.md"]
+    .flatMap((page) => [...readFileSync(join(dir, page), "utf8").matchAll(/\]\((?!https?:|#)([^)#]+)/g)]
+      .map(([, link]) => join(page, "..", link)));
+  return [...new Set([...files, ...linked, ...named.filter((path) => !checkoutPaths.has(path))])];
 }
 
 const guides = readdirSync(powers).filter((name) => statSync(join(powers, name)).isDirectory()

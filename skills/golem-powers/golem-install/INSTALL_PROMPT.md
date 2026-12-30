@@ -13,8 +13,13 @@
 ## Wizard Bundle (no clone)
 
 For Codex, Cursor or Gemini, change `DEST` to `~/.agents/skills/golem-install`.
-Codex also needs a link: `ln -sf ~/.agents/skills/golem-install ~/.codex/skills/golem-install`.
 The optional work-machine tier installer requires a full checkout.
+For Codex, run this afterwards; it changes nothing when Codex already sees the skill:
+
+```bash
+mkdir -p ~/.codex/skills
+[ -e ~/.codex/skills/golem-install ] || ln -s ~/.agents/skills/golem-install ~/.codex/skills/golem-install
+```
 
 Paste into Claude Code for a standalone install:
 
