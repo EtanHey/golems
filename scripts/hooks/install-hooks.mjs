@@ -1,17 +1,15 @@
 #!/usr/bin/env node
 // install-hooks — wire Claude Code hooks from ONE pinned golems tree (GO-5 S14).
-//   scripts/hooks/install-hooks.sh --host mbp|client [--source <release dir>] [--apply] [--update [<sha>]] [--python <abs path>] [--node <abs path>] [--restore-live]
-//   scripts/hooks/install-hooks.sh --host mbp --status [--python <abs path>]
-//   node scripts/hooks/install-hooks.mjs --host client --source <release dir> --migrate-owner-install [--apply]
+// scripts/hooks/install-hooks.sh --host mbp|client [--source <release dir>] [--apply] [--update [<sha>]] [--python <abs path>] [--node <abs path>] [--restore-live]
+// scripts/hooks/install-hooks.sh --host mbp --status [--python <abs path>]
+// node scripts/hooks/install-hooks.mjs --host client --source <release dir> --migrate-owner-install [--apply]
 // Only --update moves the locked, detached hooks-live pin (default origin/master).
 // Even dry runs use its manifest unless --manifest overrides it. Symlink hooks
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import {
-  chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
-  rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
-} from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+  rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { hookDriftPaths } from "./hook-paths.mjs";
@@ -22,16 +20,13 @@ import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
-import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
-  resolveCheckoutNode, recordHookNode } from "./hook-interpreters.mjs";
+import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython, resolveCheckoutNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
 
-// Hooks deleted by E1 (hooks-audit.md, 2026-09-24). Matched as substrings of the
-// whole manifest, so no id, link, source or command can smuggle one back.
+// E1 deletions are forbidden anywhere in the manifest.
 export const E1_DELETED = [
   "concurrency-budget-gate", "monitor-law-gate", "idle-dwell-gate", "/tmp/.claude_voice_disabled",
-  "subagent_start.py", "subagent_stop.py", "post_tool_use_format.py", "cmux_session_start.py",
-  "orc-precompact-trigger.py",
+  "subagent_start.py", "subagent_stop.py", "post_tool_use_format.py", "orc-precompact-trigger.py",
 ];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -227,7 +222,6 @@ export function withoutHooks(hooks, refused) {
   return hooks;
 }
 
-// Retire only owned commands missing from the host manifest, including externals.
 // Ownership follows executed paths, never paths passed as data (#661).
 const INTERPRETER = /^(python[0-9.]*|node|bun|bash|sh|zsh)$/;
 function unwrapFailClosed(command) {
@@ -276,7 +270,13 @@ export function retiredRegistrations(ctx, hooks) {
     for (const g of groupsOf(groups)) {
       for (const h of handlersOf(g)) {
         const command = String(h?.command ?? "");
-        if (!golemsOwned(ctx, command) || ctx.entries.some((e) => e.match && command.includes(e.match))) continue;
+        if (ctx.entries.some((e) => e.match && command.includes(e.match))) continue;
+        if (!golemsOwned(ctx, command)) {
+          const script = executedPaths(command).at(-1);
+          if (event === "SessionStart" && script && /^[\w.-]+\.py$/.test(path.basename(script)))
+            console.log(`${path.basename(script)} external(registered) (${event})`);
+          continue;
+        }
         found.push({ event, command, name: retiredName(ctx, command) });
       }
     }

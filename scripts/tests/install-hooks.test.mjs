@@ -2599,6 +2599,17 @@ function retiredFixture() {
   return { fx, hooksDir, retired, foreign };
 }
 
+test("removed external SessionStart registration stays visible and untouched", () => {
+  const { fx, foreign } = retiredFixture();
+  for (const args of [[], ["--apply"], ["--status"]]) {
+    const result = run(fx, ...args);
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("cmux-self-register.py external(registered) (SessionStart)");
+    expect(JSON.parse(readFileSync(fx.settingsPath, "utf8")).hooks.SessionStart)
+      .toEqual([{ hooks: [EXTERNAL, foreign] }]);
+  }
+});
+
 test("retired golems hooks: dry-run and --status name them; --apply removes the registration and dangling link only; idempotent", () => {
   const { fx, hooksDir, foreign } = retiredFixture();
   const link = path.join(hooksDir, "precompact-checkpoint.py");
