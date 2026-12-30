@@ -10,6 +10,7 @@ import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, ou
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
+import { retiredHookNames, retiredList } from './retired-hooks.mjs';
 import { firecrawlDown, managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 // Older release payloads predate publication hooks. A missing declared file
@@ -65,6 +66,7 @@ function releaseContext(o, { E1_DELETED, failClosedCommand, permissionGuardComma
   };
   for (const root of ['scripts/hooks', 'skills/golem-powers']) walk(root);
   if (!files.has('scripts/hooks/manifest.json')) throw new Error('release integrity: hook manifest missing');
+  const retiredHooks = retiredHookNames(files.has(retiredList) ? readFileSync(path.join(source, retiredList), 'utf8') : null);
   const text = readFileSync(path.join(source, 'scripts/hooks/manifest.json'), 'utf8');
   if (E1_DELETED.some(name => text.includes(name))) throw new Error('E1-deleted hook in release manifest');
   const manifest = JSON.parse(text), listed = manifest.hosts?.client;
@@ -96,7 +98,7 @@ function releaseContext(o, { E1_DELETED, failClosedCommand, permissionGuardComma
   if (!codex || !codex.enabled || !codex.source) throw new Error('client Codex hooks disabled or adapter absent');
   const wrapper = path.join(source, 'scripts/hooks/fail-open.py');
   if (!/^FAIL_CLOSED_PROTOCOL = 2\b/m.test(readFileSync(wrapper, 'utf8'))) throw new Error('release launcher lacks fail-closed protocol');
-  return { source, release, entries, skipped, skippedCodex, golems, hooksDir, live: source, codex, hookPython, home, firecrawl, expand, wrapper, settingsPath: path.join(home, '.claude/settings.json') };
+  return { source, release, retiredHooks, entries, skipped, skippedCodex, golems, hooksDir, live: source, codex, hookPython, home, firecrawl, expand, wrapper, settingsPath: path.join(home, '.claude/settings.json') };
 }
 
 function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistrations }) {
@@ -113,8 +115,9 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
     if (!ok) drift++;
     console.log(`${e.id} ${ok ? 'ok' : 'drifted'}`);
   }
-  const retired = retiredRegistrations(ctx, hooks).length;
-  drift += retired; settingsDrift += retired;
+  const retired = retiredRegistrations(ctx, hooks);
+  for (const r of retired) if (ctx.retiredHooks.has(r.name)) console.log(`retired-registered: ${r.name} (${r.event})`);
+  drift += retired.length; settingsDrift += retired.length;
   for (const e of ctx.skipped.filter(e => e.kind === 'golems')) if ((hooks[e.event] ?? []).some(g => (g.hooks ?? []).some(h => String(h.command ?? '').includes(e.match)))) { drift++; settingsDrift++; }
   if (!ctx.codex.registered) settingsDrift++;
   // Missing approvals alone stay report-only on a client; any skipped hook is drift.
@@ -151,7 +154,10 @@ export function runReleaseHooks(o, helpers) {
     if (!o.apply) console.log(ctx.codex.model === 'drifted' ? 'codex config.toml: would set model to ' + ctx.codex.modelTarget : 'codex model=' + ctx.codex.model);
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
-    const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';
+    const retired = retiredRegistrations(ctx, settings.json.hooks);
+    const verb = o.apply ? 'removing' : 'would remove';
+    for (const r of retired) if (ctx.retiredHooks.has(r.name)) console.log(`${verb} retired registration: ${r.name} (${r.event})`);
+    const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retired), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';
     if (!o.apply) { console.log('dry-run: nothing written (pass --apply); public hook self-tests run on apply'); return 0; }
     checkReleaseHooks({ ...ctx, python: ctx.hookPython.python });
     // Re-check all hashes after executing public specimens, before any host write.

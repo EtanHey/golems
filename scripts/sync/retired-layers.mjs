@@ -8,6 +8,7 @@
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { retiredScript } from '../hooks/retired-hooks.mjs';
 
 const INSTALLER_ROOTS = ['.claude/skills', '.agents/skills', '.codex/skills'];
 const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.gemini/config/skills', '.golems/skills', '.golems/skills/golem-powers'];
@@ -37,6 +38,22 @@ function onMac(layers, home, system) {
     : `link to ${readlinkSync(path)}; ${INSTALLER_ROOTS.includes(root)
       ? 'the golems install removes it if that is a golems checkout or release, else delete the link if you do not want it'
       : 'delete the link if you do not want it'}`;
+  const dir = join(home, '.claude/hooks'), settings = join(home, '.claude/settings.json');
+  const names = new Set(layers.flatMap(layer => layer.hooks ?? []));
+  for (const name of names) look('hook file', dir, name, () => 'move it to the Trash');
+  if (entry(settings)) {
+    try {
+      const { hooks } = JSON.parse(readFileSync(settings, 'utf8'));
+      for (const groups of Object.values(hooks ?? {})) for (const group of groups) {
+        for (const handler of group.hooks) {
+          const name = retiredScript(handler.command, dir, names);
+          if (name) left.push(`hook registration ${settings}: run the hook installer with --apply to remove ${name}`);
+        }
+      }
+    } catch {
+      left.push(`settings ${settings}: cannot read or parse hook settings; check permissions and JSON`);
+    }
+  }
   for (const layer of layers) {
     for (const root of SKILL_ROOTS) for (const name of layer.skills) look('skill', join(home, root), name, linkAdvice(root));
     for (const root of AGENT_ROOTS) for (const name of layer.agents) for (const type of ['.md', '.toml']) {
@@ -44,11 +61,11 @@ function onMac(layers, home, system) {
     }
     for (const root of [...HOME_PROGRAMS.map(dir => join(home, dir)), ...SYSTEM_PROGRAMS.map(dir => join(system, dir))]) {
       for (const name of layer.programs) look('program', root, name, (path, found) =>
-        found.isSymbolicLink() && readlinkSync(path).includes('/Cellar/') ? 'goes with its Homebrew formula' : 'delete the file');
+        found.isSymbolicLink() && readlinkSync(path).includes('/Cellar/') ? 'goes with its Homebrew formula' : 'move it to the Trash');
     }
     for (const root of [join(home, 'Library/LaunchAgents'), join(system, 'Library/LaunchAgents'), join(system, 'Library/LaunchDaemons')]) {
       for (const name of layer.launchJobs) look('launch job', root, `${name}.plist`, path =>
-        `run launchctl bootout ${path.includes('LaunchDaemons') ? 'system' : 'gui/$(id -u)'}/${name}, then delete the file`);
+        `run launchctl bootout ${path.includes('LaunchDaemons') ? 'system' : 'gui/$(id -u)'}/${name}, then move it to the Trash`);
     }
     for (const root of [join(system, 'Applications'), join(home, 'Applications')]) {
       for (const name of layer.apps) look('app', root, name, () => 'quit it, then move it to the Trash');

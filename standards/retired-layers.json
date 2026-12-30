@@ -5,6 +5,7 @@
       "name": "cmux",
       "skills": ["cmux", "cmux-agents"],
       "agents": ["orc-helper"],
+      "hooks": ["cmux-self-register.py", "cmux_session_start.py"],
       "toolWords": [
         "cmux",
         "cmuxlayer doctor",

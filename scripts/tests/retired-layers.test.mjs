@@ -13,6 +13,10 @@ const file = (path, text = '') => { mkdirSync(dirname(path), { recursive: true }
 const link = (target, path) => { mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path); };
 const check = (flag, dir, at = script) => spawnSync('node', [at, flag, dir], { encoding: 'utf8' });
 const lines = result => result.stdout.trimEnd().split('\n');
+function copyMatcher(tree) {
+  const relative = 'scripts/hooks/retired-hooks.mjs';
+  file(join(tree, relative), readFileSync(join(repo, relative)));
+}
 
 test('names everything of the layer that is left, with its path and what to do, and removes nothing', () => {
   const home = folder(), at = path => join(home, path);
@@ -35,11 +39,39 @@ test('names everything of the layer that is left, with its path and what to do, 
     ['.claude/skills/cmux', 'link to '], ['.agents/skills/cmux-agents', 'link to '],
     ['.cursor/skills/cmux', 'not a link'], ['.gemini/skills/cmux', 'not a link'],
     ['.gemini/config/skills/cmux', 'delete the link'], ['.golems/skills/golem-powers/cmux', 'not a link'],
-    ['bin/cmux', 'delete the file'], ['opt/homebrew/bin/cmuxlayer', 'goes with its Homebrew formula'],
+    ['bin/cmux', 'move it to the Trash'], ['opt/homebrew/bin/cmuxlayer', 'goes with its Homebrew formula'],
     ['Library/LaunchAgents/com.cmuxlayer.resource-guard.plist', 'run launchctl bootout gui/'],
     ['Applications/cmux.app', 'quit it'], ['opt/homebrew/Cellar/cmuxlayer', 'run brew uninstall cmuxlayer'],
   ].map(([path, advice]) => [at(path), expect.stringContaining(advice)]));
   expect(check('--home', home).stdout).toBe(result.stdout);
+});
+test('reports a retired hook file and registration independently', () => {
+  const home = folder(), script = join(home, '.claude/hooks/cmux_session_start.py');
+  const settings = join(home, '.claude/settings.json');
+  const save = command => file(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] } }));
+  save(`python3 -B "${script}" private-argument`);
+  const registered = check('--home', home);
+  expect(registered.status).toBe(1);
+  expect(registered.stdout).toContain(settings);
+  expect(registered.stdout).toContain('cmux_session_start.py');
+  expect(registered.stdout).not.toContain('private-argument');
+  save(`echo ${script}`);
+  expect(check('--home', home).status).toBe(0);
+  file(script, 'untouched');
+  expect(check('--home', home).stdout).toContain(`${script}: move it to the Trash`);
+  expect(readFileSync(script, 'utf8')).toBe('untouched');
+});
+test('settings errors are visible without quoting settings', () => {
+  for (const malformed of [true, false]) {
+    const home = folder();
+    const settings = join(home, '.claude/settings.json');
+    if (malformed) file(settings, 'private-value');
+    else mkdirSync(settings, { recursive: true });
+    const result = check('--home', home);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain(settings);
+    expect(result.stdout + result.stderr).not.toContain('private-value');
+  }
 });
 test('exits 0 on a home without the layer', () => {
   const home = folder(); file(join(home, '.claude/skills/pr-loop/SKILL.md'));
@@ -51,6 +83,7 @@ test('a layer retires by its entry in the list alone, agent definitions included
   file(list, JSON.stringify({ schema: 1, layers: [{ name: 'demo', skills: ['demo'], agents: ['demo-helper'],
     programs: [], launchJobs: [], apps: [], formulae: [] }] }));
   const copy = join(tree, 'scripts/sync/retired-layers.mjs'); file(copy); copyFileSync(script, copy);
+  copyMatcher(tree);
   file(join(home, '.claude/agents/demo-helper.md')); file(join(home, '.claude/skills/cmux/SKILL.md'));
   expect(lines(check('--home', home, copy))).toEqual([expect.stringContaining(join(home, '.claude/agents/demo-helper.md'))]);
 });
@@ -102,6 +135,7 @@ test('broken copy: a check that forgets the agents root misses a link', () => {
   const broken = text.replace("'.agents/skills', ", '');
   expect(broken).not.toBe(text);
   file(copy, broken); file(join(tree, 'standards/retired-layers.json'), readFileSync(join(repo, 'standards/retired-layers.json'), 'utf8'));
+  copyMatcher(tree);
   expect(check('--home', home, copy).status).toBe(0);
 });
 test('a folder that does not exist, or a file, is an error and never "nothing left"', () => {
