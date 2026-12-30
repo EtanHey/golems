@@ -203,9 +203,7 @@ allowed AND logged. It is location-scoped only; it never unlocks the temp class
 
 **This is the backstop, not the only fix.** It sees `git worktree add` issued
 as a *Bash tool call*. Generators that create worktrees in-process never reach
-it — `cmuxlayer/src/worktree.ts:240` builds `join(homeGitsDir, ` `${repo}.wt`
-`, spec.name)`, which is where the 18 dirs actually came from, and is fixed in
-the cmuxlayer/golems lanes. Likewise a worktree add nested in a quoted payload
+it. Likewise a worktree add nested in a quoted payload
 (`bash -c "git worktree add …"`, an agent-spawn prompt string) is one token to
 this parser and is not caught.
 

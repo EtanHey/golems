@@ -117,7 +117,7 @@ for (const name of ["voice_ask", "voice_speak", "brain_search", "brain_recall", 
 }
 
 for (const name of ["Bash", "Edit", "Write", "NotebookEdit", "MultiEdit", "apply_patch", "Agent", "Task", "shell", "exec_command",
-  "mcp__github__create_pull_request", "mcp__git__git_push", "mcp__brainlayer__brain_store", "mcp__cmuxlayer__read_screen",
+  "mcp__github__create_pull_request", "mcp__git__git_push", "mcp__brainlayer__brain_store", "mcp__t3_code__t3_thread_read",
   "mcp__unknown__voice_ask", "mcp__unknown__brain_search", "voice_ask_extra"]) {
   test(`unknown or operational tool ${name} prevents conversational exemption`, () => {
     const result = detectFalseGreen({ seat: "coachClaude", events: [tools(["voice_ask", name]), { role: "assistant", text: "✅ deployed." }] });

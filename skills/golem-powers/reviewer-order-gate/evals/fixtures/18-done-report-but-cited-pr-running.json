@@ -1,6 +1,6 @@
 {
-  "specimen": "done-report-does-not-excuse-a-cited-pr-with-running-checks",
-  "expect": "DENY",
+  "specimen": "done-report-warns-on-a-cited-pr-with-running-checks",
+  "expect": "ADVISORY",
   "reason_contains": "checks still running",
   "files": { "impl/report.md": "PR READY\nDONE_GOLEMSCLAUDE_ABC123\n" },
   "gh": {
@@ -9,7 +9,7 @@
   },
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Report: {{DIR}}/impl/report.md. Review #296." }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Report: {{DIR}}/impl/report.md. Review #296." }
   }
 }

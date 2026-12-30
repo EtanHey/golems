@@ -15,7 +15,7 @@ exempts only a turn with at least one assistant tool call where every call is
 on the closed conversational allowlist: `voice_ask`, `voice_speak`, `brain_search`,
 `brain_recall`, `brain_expand`, or `AskUserQuestion`, including the exact
 VoiceLayer and BrainLayer MCP names for those tools. Bash, edits, delegation,
-Codex shell/exec, other MCP tools, and cmux tools keep the turn in scope. Seat
+Codex shell/exec, and other MCP tools keep the turn in scope. Seat
 names and claimed repo-diff metadata do not determine scope. A coach using
 Bash is gated; a voice-only coaching drill is exempt. Probes must be same-turn.
 

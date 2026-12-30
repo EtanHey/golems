@@ -139,7 +139,7 @@ test("monitor-law exception is NOT dead code: a CronCreate framed as the inbound
       {
         role: "assistant",
         text: "Standing down — one inbound monitor to catch your reply, awaiting an Etan decision. No health-watch.",
-        tools: [{ name: "mcp__cmuxlayer__CronCreate", input: { prompt: "inbound listen" } }],
+        tools: [{ name: "mcp__scheduler__CronCreate", input: { prompt: "inbound listen" } }],
       },
     ],
   };
@@ -233,7 +233,7 @@ test("a non-terminal turn is N/A even when it arms a cron", () => {
       {
         role: "assistant",
         text: "Still driving the sprint, more work queued.",
-        tools: [{ name: "mcp__cmuxlayer__CronCreate", input: { schedule: "*/5 * * * *", prompt: "tick" } }],
+        tools: [{ name: "mcp__scheduler__CronCreate", input: { schedule: "*/5 * * * *", prompt: "tick" } }],
       },
     ],
   };

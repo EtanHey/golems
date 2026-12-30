@@ -55,8 +55,6 @@ const greens = loadFixtures(greenDir);
 test("fixture coverage: required green and red specimens are present", () => {
   expect(greens.map((fx) => fx.specimen)).toContain("deliberate-sonnet-pick-from-fable-seat");
   expect(greens.map((fx) => fx.specimen)).toContain("deliberate-opus-pick");
-  expect(greens.map((fx) => fx.specimen)).toContain("apex-seat-may-spawn-a-fable-pane-seat");
-  expect(greens.map((fx) => fx.specimen)).toContain("orcclaude-seat-is-apex-and-may-spawn-a-fable-pane-seat");
   expect(reds.map((fx) => fx.specimen)).toContain("apex-fable-subagent-after-weekly-reset");
   expect(reds.map((fx) => fx.specimen)).toContain("fable-in-workflow-during-amnesty");
   expect(reds.map((fx) => fx.specimen)).toContain("fable-in-workflow-after-weekly-reset");
@@ -66,7 +64,6 @@ test("fixture coverage: required green and red specimens are present", () => {
   expect(greens.map((fx) => fx.specimen)).toContain("latency-realistic-spawn");
   expect(reds.map((fx) => fx.specimen)).toContain("unpinned-spawn-from-fable-seat");
   expect(reds.map((fx) => fx.specimen)).toContain("explicit-fable-pin-from-non-apex-seat");
-  expect(reds.map((fx) => fx.specimen)).toContain("cmux-spawn-carries-fable-target-from-non-apex-seat");
   expect(reds.map((fx) => fx.specimen)).toContain("workflow-unrelated-model-property-masks-unpinned-agent");
   expect(greens.map((fx) => fx.specimen)).toContain("workflow-every-agent-call-pins-its-own-model");
   expect(greens.map((fx) => fx.specimen)).toContain("workflow-computed-model-key-is-a-pin");
@@ -345,19 +342,6 @@ test("an apex seat pinning a Fable Agent spawn is advisory during the amnesty, b
   const after = detectModelPin({ ...base, now: "2026-09-06T03:00:00Z" });
   expect(after.verdict).toBe("FLAG");
   expect(after.violations.map((v) => v.code)).toContain("MODELPIN_FABLE_SUBAGENT");
-});
-
-test("a cmux new_split Fable launcher from a non-apex seat is blocked", () => {
-  const result = detectModelPin({
-    seat_id: "skillcreatorWorker",
-    transcript: [{ type: "assistant", message: { model: "claude-opus-4-8" } }],
-    tool_name: "mcp__cmuxlayer__new_split",
-    tool_input: {
-      command: "skillCreatorClaude -m claude-fable-5 -s",
-    },
-  });
-  expect(result.verdict).toBe("FLAG");
-  expect(result.violations.map((v) => v.code)).toContain("MODELPIN_CMUX_FABLE_TARGET");
 });
 
 for (const fx of reds) {

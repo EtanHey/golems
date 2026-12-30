@@ -120,10 +120,10 @@ _golem_register_wrappers() {
 
     # Hyphen-aware verbatim aliases (P10): when registry key strips hyphens
     # (skillcreator) but directory keeps them (skill-creator), users naturally
-    # type the dir name. cmux spawn_agent also passes the dir name. Emit
+    # type the dir name. Emit
     # {dir-name}{Cli} → dispatch wrappers when basename(path) (with _→-) is
     # hyphenated AND differs from the registry name. Skips when registry key
-    # already matches dir (cmux-fork), when no hyphen present (golems), and
+    # already matches dir (example-fork), when no hyphen present (golems), and
     # when the result isn't a valid zsh function name (etanheyman.com).
     if [[ -n "$path_field" ]]; then
       local _dir_name="${path_field:t}"

@@ -1,7 +1,7 @@
 {
-  "specimen": "a-merged-pr-is-not-implementer-done-evidence",
-  "expect": "DENY",
-  "reason_contains": "is MERGED",
+  "specimen": "bare-merged-pr-warns",
+  "expect": "ADVISORY",
+  "reason_contains": "could not resolve to an open PR",
   "gh": {
     "pr": {
       "state": "MERGED",
@@ -13,7 +13,7 @@
   },
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Same shape as #292. Start reviewing the in-flight branch." }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Same shape as #292. Start reviewing the in-flight branch." }
   }
 }

@@ -11,8 +11,7 @@ disable-model-invocation: true
 ## What It Is
 
 `model-pin-gate` is a Claude Code **PreToolUse** hook for `Task|Agent|Workflow`
-and, with the prepared settings matcher, cmux `spawn_agent`, `dispatch_to_agent`,
-legacy repoGolem pane launches, and T3 `delegate_task`, `t3_thread_launch` and `create_threads`
+and T3 `delegate_task`, `t3_thread_launch` and `create_threads`
 (both `t3-code` and `t3_code` MCP names). `t3_thread_send` is a follow-up, not a spawn, and is not matched.
 It reads the current session's recent assistant model from `transcript_path` with
 a bounded tail read. It also honors explicit apex-seat identifiers
@@ -33,8 +32,7 @@ The hook enforces Etan's fleet model policy:
 | a transcript that cannot be read | the Fable-seat rules are skipped with an advisory; every other rule still runs and can refuse |
 | a model the latest `standards/evidence/t3-catalogs-*.json` lists on that instance with no effort option on any Mac | PASS without an effort option |
 | `Agent`, `Task`, or `Workflow` explicitly targeting Fable from a non-apex seat | BLOCK: `MODELPIN_FABLE_BELOW_APEX` |
-| cmux `spawn_agent`, `dispatch_to_agent`, or `new_split` targeting Fable from a non-apex seat | BLOCK: `MODELPIN_CMUX_FABLE_TARGET` |
-| explicit Fable target from `orchestrator`, `orc`, or `skillcreatorLead` | PASS for separate seats |
+| explicit Fable target from `orchestrator`, `orc`, or `skillcreatorLead` | PASS for a separate T3 child when Etan asks |
 | explicit non-Fable model (`opus`, `sonnet`, `haiku`, or another explicit non-Fable model) | PASS |
 | `Workflow` script with `agent(` calls and fewer `model:` pins than `agent(` calls | ADVISORY: `MODELPIN_WORKFLOW_AGENT_MODEL_ADVISORY` |
 | `Workflow` script with unpinned `agent(` calls, after `WEEKLY_RESET_AT` (2026-09-06T02:05Z = ~05:05 IDT, Etan 8A) | FLAG: `MODELPIN_WORKFLOW_AGENT_UNPINNED` |
@@ -173,5 +171,5 @@ signals alone cannot distinguish it from that lead at an apex root. A real
 nested CLI started with entrypoint `t3-code` retained that value in its
 SessionStart hook. CLAUDE_CODE_ENTRYPOINT therefore does not distinguish that
 nested CLI from the parent, and is not used as an authority check. A nested CLI
-at an apex root may still gain the parent's cmux seat privilege; the same-user
+at an apex root may still gain the parent's apex privilege; the same-user
 policy limitation remains.

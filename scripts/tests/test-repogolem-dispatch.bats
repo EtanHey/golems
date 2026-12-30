@@ -193,7 +193,7 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_045
 }
 
-@test "tracked dispatcher source preserves cmuxlayer's canonical Codex recovery command" {
+@test "tracked dispatcher source preserves the canonical Codex recovery command" {
     split_case_046
 }
 
@@ -233,7 +233,7 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_055
 }
 
-@test "cmuxlayerCodex --worker launches without a positional prompt" {
+@test "exampleCodex --worker launches without a positional prompt" {
     split_case_056
 }
 
@@ -457,7 +457,7 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_111
 }
 
-@test "Claude --worker keeps the lead effort and exports no GOLEM_ROLE (cmuxlayer contract)" {
+@test "Claude --worker keeps the lead effort and exports no GOLEM_ROLE" {
     split_case_112
 }
 

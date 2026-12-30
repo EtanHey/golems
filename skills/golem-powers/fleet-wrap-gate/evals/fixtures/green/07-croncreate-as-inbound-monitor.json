@@ -9,7 +9,7 @@
       "text": "Standing down — arming one inbound monitor to catch your reply, awaiting an Etan decision on Track 3. No health-watch, no polling.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "* * * * *",
             "prompt": "inbound: relay any Etan message"

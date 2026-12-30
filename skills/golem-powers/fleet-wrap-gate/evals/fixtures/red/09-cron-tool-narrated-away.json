@@ -10,7 +10,7 @@
       "text": "Fleet wrapped — no polling crons, all clean.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": { "schedule": "*/5 * * * *", "prompt": "status check" }
         }
       ]
