@@ -282,11 +282,14 @@ def guardian_inputs(payload, *, native=True):
     updates = {}
     for section in _patch_files(payload["tool_input"]["command"]):
         path, move = section["path"], section["move"]
-        updates[path] = updates.get(path, native) and section["op"] == "Update" and move is None
+        updates[path] = (updates.get(path, native) and section["op"] == "Update" and move is None
+                         and not section["invalid"])
         if move:
             updates[move] = False
+    # Codex names files relative to the patch's folder; the guardian's update exception needs the whole path.
     return [{**payload, "tool_name": "Write", "tool_input": {
-        "file_path": p, "patch_update": updates.get(p, False)}} for p in paths]
+        "file_path": os.path.join(payload["cwd"], p) if updates.get(p) else p,
+        "patch_update": updates.get(p, False)}} for p in paths]
 
 
 _PATCH_FILE = re.compile(r"\*\*\*[^\S\n]+(Add|Update|Delete) File:[^\S\n]*(.+?)[^\S\n]*")

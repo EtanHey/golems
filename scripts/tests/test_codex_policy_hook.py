@@ -213,6 +213,7 @@ class CodexPolicyHookTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
             script = root / "skills/golem-powers/coderabbit/scripts/secrets.sh"
+            named = "skills/golem-powers/coderabbit/scripts/secrets.sh"
             secret = root / "config/secrets.yaml"
             env = {"PATH": os.defpath, "HOME": scratch, "GIT_CONFIG_NOSYSTEM": "1"}
             subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
@@ -228,6 +229,11 @@ class CodexPolicyHookTests(unittest.TestCase):
                 (f"*** Update File: {script}\n@@\n-old\n+new\n*** Delete File: {script}", True),
                 (f"*** Update File: {script}\n*** Move to: other", True),
                 (f"*** Update File: other\n*** Move to: {script}", True),
+                (f"*** Update File: {named}\n@@\n-old\n+new", False),
+                ("*** Update File: config/secrets.yaml\n@@\n-old\n+new", True),
+                (f"*** Update File: config/../{named}\n@@\n-old\n+new", True),
+                (f"*** Update File: {named}\n@@\n-old\n+new\n*** Delete File: {script}", True),
+                (f"*** Update File: {script}\n@@\n-old\n+new\n*** Move to: other", True),
             ]:
                 with self.subTest(body=body):
                     event = payload(f"*** Begin Patch\n{body}\n*** End Patch\n", "apply_patch")
