@@ -16,10 +16,12 @@ set -e
 BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit
 DEST=~/.claude/skills/coderabbit
 for f in SKILL.md checks/disposition_lint.py checks/disposition_lint_cli.py \
-         scripts/review-output.sh scripts/review.sh references/blue-team-prompt.md \
-         references/red-team-prompt.md scripts/accessibility.sh scripts/pr-ready.sh scripts/secrets.sh \
-         scripts/security.sh workflows/accessibility.md workflows/blue-team.md \
-         workflows/pr-ready.md workflows/red-team.md workflows/review.md workflows/secrets.md \
+         checks/fixtures/green-disposition.md checks/fixtures/red-disposition.md \
+         checks/tests/test_disposition_lint.py references/blue-team-prompt.md \
+         references/red-team-prompt.md scripts/accessibility.sh scripts/pr-ready.sh \
+         scripts/review-output.sh scripts/review.sh scripts/secrets.sh scripts/security.sh \
+         workflows/accessibility.md workflows/blue-team.md workflows/pr-ready.md \
+         workflows/red-team.md workflows/review.md workflows/secrets.md \
          workflows/security.md workflows/verify.md; do
   mkdir -p "$(dirname "$DEST/$f")"
   curl -fsSL "$BASE/$f" -o "$DEST/$f"

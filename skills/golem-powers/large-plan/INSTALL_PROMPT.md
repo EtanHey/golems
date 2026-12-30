@@ -15,9 +15,10 @@ Manual equivalent:
 set -e
 BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/large-plan
 DEST=~/.claude/skills/large-plan
-for f in SKILL.md scripts/scaffold-plan.sh workflows/collab.md workflows/execute-phase.md \
-         workflows/implementer.md workflows/phase-evaluator.md workflows/reviewer.md \
-         workflows/scaffold.md workflows/ux-ui.md; do
+for f in SKILL.md adapters/capabilities.yaml adapters/claude.md adapters/codex.md \
+         adapters/cursor.md scripts/scaffold-plan.sh workflows/collab.md \
+         workflows/execute-phase.md workflows/implementer.md workflows/phase-evaluator.md \
+         workflows/reviewer.md workflows/scaffold.md workflows/ux-ui.md; do
   mkdir -p "$(dirname "$DEST/$f")"
   curl -fsSL "$BASE/$f" -o "$DEST/$f"
   case "$f" in *.sh) chmod +x "$DEST/$f" ;; esac

@@ -15,9 +15,11 @@ Manual equivalent:
 set -e
 BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coach
 DEST=~/.claude/skills/coach
-for f in SKILL.md agents/coach-mail.md references/handoff-template.md \
+for f in SKILL.md adapters/capabilities.yaml adapters/claude.md adapters/codex.md \
+         agents/coach-mail.md references/handoff-template.md references/hebrew-style.md \
          references/israel-business.md references/scheduling-rules.md workflows/admin.md \
-         workflows/freelance.md workflows/handoff.md workflows/health.md workflows/recruit.md; do
+         workflows/freelance.md workflows/handoff.md workflows/health.md \
+         workflows/recruit.md; do
   mkdir -p "$(dirname "$DEST/$f")"
   curl -fsSL "$BASE/$f" -o "$DEST/$f"
 done
