@@ -140,7 +140,7 @@ instead of re-deriving the rules as prose:
 
 #501 denies recursive `rm` (with or without force) of `~/Gits`, ancestors
 of the active checkout, direct child directories of `$HOME`, and directory entries at the first level of
-`~/.claude`, `~/.codex`, `~/.cmux`, `~/.config`, `~/.ssh` and `~/Library`.
+`~/.claude`, `~/.codex`, the retired terminal’s configuration root, `~/.config`, `~/.ssh` and `~/Library`.
 Existing paths use filesystem identity (including case and volume aliases);
 unavailable identity falls back to case-folded physical spelling. Known regular
 files remain eligible for cleanup and atomic moves. Inside `~/Gits`, targets outside a checkout

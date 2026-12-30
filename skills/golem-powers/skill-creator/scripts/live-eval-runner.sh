@@ -9,7 +9,7 @@ set -euo pipefail
 #   3. Store and compare captured outputs
 #   4. Generate scoring templates
 #
-# Agent spawning uses cmux MCP tools (called by the skill-creator agent, not this script).
+# Agents are dispatched with delegate_task (called by the skill-creator agent, not this script).
 #
 # Usage:
 #   live-eval-runner.sh extract --skill <name> --eval-id <N>
@@ -330,7 +330,7 @@ case "${1:-help}" in
     echo "  report   --skill <name> --eval-id <N>           Generate scoring template"
     echo "  score    --skill <name> --eval-id <N>           Create results JSON"
     echo ""
-    echo "Agent spawning is done via cmux MCP tools by the skill-creator agent."
+    echo "The skill-creator agent dispatches the test agents with delegate_task."
     echo "This script handles data extraction, worktrees, and result storage."
     ;;
   *)

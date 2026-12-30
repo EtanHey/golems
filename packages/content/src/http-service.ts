@@ -120,6 +120,11 @@ async function handleComfyStatus(): Promise<Response> {
 async function handleRemotionRender(
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const format = body.format ?? "mp4";
+  if (format === "png") return handleRemotionStill(body);
+  if (format !== "mp4" && format !== "gif") {
+    return Response.json({ error: "Choose mp4, gif or png for Remotion" }, { status: 400 });
+  }
   // Dynamic import to avoid loading Remotion deps if not needed
   try {
     const { renderVideo } = await import("./render/index");
@@ -134,6 +139,7 @@ async function handleRemotionRender(
 
     const job = await renderVideo({
       compositionId,
+      format,
       inputProps: (body.inputProps as Record<string, unknown>) ?? {},
       outputPath: body.outputPath as string | undefined,
     });
@@ -242,20 +248,11 @@ async function handlePipelineExecute(
     project: body.project as string | undefined,
     serviceUrl: `http://localhost:${PORT}`,
   });
-  const missing = result.outputs.find(output =>
-    !output.outputPath?.trim() && !output.outputBase64?.trim());
-  if (result.success && missing) {
-    const error = `${missing.pipelineId} returned no file or data`;
-    return Response.json({
-      routing: plan,
-      execution: { ...result, success: false, error },
-    }, { status: 502 });
-  }
 
   return Response.json({
     routing: plan,
     execution: result,
-  });
+  }, { status: result.success ? 200 : plan.success ? 502 : 422 });
 }
 
 async function handleDataVizRender(

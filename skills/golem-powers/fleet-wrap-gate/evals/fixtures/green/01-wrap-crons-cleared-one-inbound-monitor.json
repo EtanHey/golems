@@ -9,10 +9,10 @@
       "text": "Fleet wrapped — all crons cleared (cron-count=0). Keeping one inbound collab monitor armed so I catch your next message, then going silent.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronDelete",
+          "name": "mcp__scheduler__CronDelete",
           "input": { "id": "fleet-health-watch" }
         },
-        { "name": "mcp__cmuxlayer__CronDelete", "input": { "id": "pr-review-poll" } }
+        { "name": "mcp__scheduler__CronDelete", "input": { "id": "pr-review-poll" } }
       ]
     }
   ]

@@ -107,7 +107,7 @@ function runHook({ payload, files = {}, gh, env = {} }, stdinOverride) {
 test("fixture coverage: every brief-required specimen is present", () => {
   const specimens = fixtures.map((fx) => fx.specimen);
   for (const s of [
-    "reviewer-with-no-evidence-is-denied",
+    "review-without-pr-is-untouched",
     "reviewer-citing-report-whose-last-line-is-done-is-allowed",
     "report-whose-done-marker-is-not-the-last-line-is-denied",
     "reviewer-citing-pr-with-pending-checks-is-denied",
@@ -115,21 +115,20 @@ test("fixture coverage: every brief-required specimen is present", () => {
     "cloud-branch-pr-whose-head-is-under-ten-minutes-old-is-denied",
     "cloud-branch-pr-with-stable-head-and-finished-checks-is-allowed",
     "implementor-spawn-is-untouched",
-    "boot-prompt-path-brief-is-read-for-evidence",
     "gh-missing-fails-open-with-advisory",
     "gh-timeout-fails-open-with-advisory",
-    "every-cited-pr-must-be-finished-context-first",
-    "every-cited-pr-must-be-finished-target-first",
-    "done-report-does-not-excuse-a-cited-pr-with-running-checks",
+    "finished-pr-warns-on-pending-context-first",
+    "finished-pr-warns-on-pending-target-first",
+    "done-report-warns-on-a-cited-pr-with-running-checks",
     "gh-that-ignores-sigterm-is-still-bounded-and-fails-open",
-    "role-matching-is-exact-reviewer-only",
-    "merged-cited-pr-with-pending-checks-denies",
-    "closed-cited-pr-with-pending-checks-denies",
-    "observed-pending-denies-despite-later-bad-json-lookup",
-    "observed-pending-denies-despite-later-hang-lookup",
-    "observed-pending-denies-despite-earlier-bad-json-lookup",
-    "observed-pending-denies-despite-later-object-rollup",
-    "observed-pending-denies-despite-later-null-check-in-rollup",
+    "role-matching-is-exact-review-only",
+    "merged-cited-pr-with-pending-checks-warns",
+    "closed-cited-pr-with-pending-checks-warns",
+    "observed-pending-warns-on-later-bad-json-lookup",
+    "observed-pending-warns-on-later-hang-lookup",
+    "observed-pending-warns-on-earlier-bad-json-lookup",
+    "observed-pending-warns-on-later-object-rollup",
+    "observed-pending-warns-on-later-null-check-in-rollup",
     "malformed-rollup-alone-fails-open",
   ]) expect(specimens).toContain(s);
 });
@@ -161,8 +160,8 @@ for (const fx of fixtures) {
 
 const reviewerPr = {
   hook_event_name: "PreToolUse",
-  tool_name: "mcp__cmuxlayer__spawn_agent",
-  tool_input: { role: "reviewer", prompt: "Review golems #293." },
+  tool_name: "mcp__t3_code__delegate_task",
+  tool_input: { role: "review", task: "Review example/widget#293." },
 };
 
 const t3Delegates = ["t3_code", "t3-code", "t3_code_direct", "t3-code-direct", "t3code"]
@@ -227,7 +226,7 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
     }
   });
 
-  test(`T3 ${tool_name}: cmux-only fields cannot supply evidence for task`, () => {
+  test(`T3 ${tool_name}: non-task fields cannot supply evidence for task`, () => {
     const input = payload("Review https://github.com/EtanHey/golems/pull/293.");
     input.tool_input.prompt = "Review per {{DIR}}/report.md";
     input.tool_input.boot_prompt_path = "{{DIR}}/report.md";
@@ -313,13 +312,13 @@ for (const tool_name of ["mcp__t3_code__delegate_task", "mcp__t3-code__delegate_
   });
 }
 
-test("T3 reviewer-order manifest matchers retain cmux and include delegate_task on both hosts", () => {
+test("T3 reviewer-order manifest matchers include delegate_task on both hosts", () => {
   const manifest = JSON.parse(readFileSync(path.join(here, "../../../../scripts/hooks/manifest.json"), "utf8"));
   for (const host of ["mbp", "client"]) {
     const entry = manifest.hosts[host].find((hook) => hook.id === "reviewer-order-gate");
     const matcher = new RegExp(`^(?:${entry.matcher})$`);
     expect(entry.event).toBe("PreToolUse");
-    for (const tool of ["mcp__cmux__spawn_agent", "mcp__cmuxlayer__spawn_agent", ...t3Delegates]) {
+    for (const tool of t3Delegates) {
       expect(matcher.test(tool)).toBe(true);
     }
     expect(matcher.test("mcp__t3_code__t3_thread_read")).toBe(false);
@@ -346,9 +345,9 @@ test("malformed stdin fails open with an advisory", () => {
   expect(stdout.hookSpecificOutput?.additionalContext).toContain("REVIEWER-ORDER-GATE advisory");
 });
 
-test("unreadable boot_prompt_path fails open with an advisory", () => {
+test("unreadable file-backed task fails open with an advisory", () => {
   const { stdout } = runHook({
-    payload: { ...reviewerPr, tool_input: { role: "reviewer", boot_prompt_path: "{{DIR}}/nope.md" } },
+    payload: { ...reviewerPr, tool_input: { role: "review", task: "Read and follow {{DIR}}/nope.md" } },
   });
   expect(stdout.hookSpecificOutput?.additionalContext).toContain("REVIEWER-ORDER-GATE advisory");
 });
@@ -367,23 +366,25 @@ test("a report whose tail read starts mid-line is not taken as DONE", () => {
   // The only line is NOT_DONE_WORKER + padding; a naive 256 KiB tail starts at "DONE_WORKER".
   const body = "NOT_DONE_WORKER" + " ".repeat(262144 - "DONE_WORKER".length);
   const { stdout } = runHook({
-    payload: { ...reviewerPr, tool_input: { role: "reviewer", prompt: "Review per {{DIR}}/impl/report.md" } },
+    payload: { ...reviewerPr, tool_input: { role: "review", task: "Review example/widget#7 per {{DIR}}/impl/report.md" } },
+    gh: "echo not found >&2; exit 1",
     files: { "impl/report.md": body },
   });
   expect(stdout.hookSpecificOutput?.permissionDecision).toBe("deny");
 });
 
-test("a long boot brief keeps the report path at its start", () => {
+test("a long file-backed task keeps the report path at its start", () => {
   const { stdout } = runHook({
-    payload: { ...reviewerPr, tool_input: { role: "reviewer", boot_prompt_path: "{{DIR}}/brief.md" } },
-    files: { "impl/report.md": "ok\nDONE_WORKER\n", "brief.md": `Report: {{DIR}}/impl/report.md\n${"x".repeat(300_000)}\n` },
+    payload: { ...reviewerPr, tool_input: { role: "review", task: "Read and follow {{DIR}}/brief.md" } },
+    gh: "echo not found >&2; exit 1",
+    files: { "impl/report.md": "ok\nDONE_WORKER\n", "brief.md": `Review example/widget#7. Report: {{DIR}}/impl/report.md\n${"x".repeat(300_000)}\n` },
   });
   expect(stdout).toEqual({});
 });
 
-test("a boot brief over the brief cap fails open instead of claiming no evidence", () => {
+test("a file-backed task over the brief cap fails open instead of claiming no evidence", () => {
   const { stdout } = runHook({
-    payload: { ...reviewerPr, tool_input: { role: "reviewer", boot_prompt_path: "{{DIR}}/brief.md" } },
+    payload: { ...reviewerPr, tool_input: { role: "review", task: "Read and follow {{DIR}}/brief.md" } },
     files: { "brief.md": `Report: nowhere\n${"x".repeat(1_100_000)}\n` },
   });
   expect(stdout.hookSpecificOutput?.permissionDecision).toBeUndefined();
@@ -398,10 +399,10 @@ test("lastNonEmptyLine ignores trailing blank lines and CRLF", () => {
 
 test("extractPrRefs finds URLs, owner/repo#N and bare #N once each", () => {
   expect(gate).not.toBeNull();
-  const refs = gate.extractPrRefs("See https://github.com/EtanHey/golems/pull/12 and EtanHey/cmuxlayer#7, then #12 and (#9).");
+  const refs = gate.extractPrRefs("See https://github.com/EtanHey/golems/pull/12 and example/widget#7, then #12 and (#9).");
   expect(refs).toEqual([
     { label: "https://github.com/EtanHey/golems/pull/12", args: ["https://github.com/EtanHey/golems/pull/12"] },
-    { label: "EtanHey/cmuxlayer#7", args: ["7", "--repo", "EtanHey/cmuxlayer"] },
+    { label: "example/widget#7", args: ["7", "--repo", "example/widget"] },
     { label: "#12", args: ["12"] },
     { label: "#9", args: ["9"] },
   ]);

@@ -297,6 +297,54 @@ def test_t3_state_earns_a_receipt_and_saves_the_scripts_own_read(tmp_path):
     assert ledger['verified_reads'] == 1 and ledger['windows'][0]['status'] == 'verified'
 
 
+def test_finalize_publishes_own_ledger(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, current_thread
+
+    monkeypatch.setattr(receipt.policy, 'image_dimensions', lambda source: ('png', 1, 1))
+    monkeypatch.setattr(receipt.policy, 'read_cost', lambda *_: ({}, 'route unknown'))
+    record(tmp_path, fixture(tmp_path))
+    ledger = tmp_path/'visual/verified-reads.json'
+    replace = Path.replace
+    successful = current_thread()
+    competing, published = Event(), Event()
+
+    class Unavailable(FakeT3):
+        def thread(self, thread_id):
+            raise ValueError('transient fixture failure')
+
+    def compete():
+        try:
+            check(tmp_path, Unavailable(tmp_path))
+        except (ValueError, FileNotFoundError) as error:
+            return str(error)
+        finally:
+            competing.set()
+
+    def interleave(path, target):
+        if target != ledger:
+            return replace(path, target)
+        if current_thread() is successful:
+            # A staged one read. Let B stage zero or refuse the busy run.
+            attempts.append(pool.submit(compete))
+            try:
+                assert competing.wait(5)
+                return replace(path, target)
+            finally:
+                published.set()
+        competing.set()
+        assert published.wait(5)
+        return replace(path, target)
+
+    attempts = []
+    monkeypatch.setattr(Path, 'replace', interleave)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = check(tmp_path)
+    assert result['verified_reads'] == 1
+    assert json.loads(ledger.read_text()) == result, 'successful finalize published another ledger'
+    assert 'retry' in attempts[0].result()
+
+
 @pytest.mark.parametrize('stale', [False, True])
 def test_finalize_requires_ledger_replacement(tmp_path, monkeypatch, stale):
     record(tmp_path, fixture(tmp_path))

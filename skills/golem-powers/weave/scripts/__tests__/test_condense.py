@@ -460,6 +460,33 @@ class CondenseCLI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source changed"):
             self.census_with_change(lambda path, prefix, extra: os.utime(path, (1, 1)))
 
+    def test_second_pass_invalid_json(self):
+        source = self.write(self.claude, "rewrite.jsonl", [claude("user", "first"), claude("user", "last")])
+        original = source.read_bytes()
+        spec = importlib.util.spec_from_file_location("condense_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        scan = module.scan
+
+        def rewrite(*args):
+            result = scan(*args)
+            with source.open("r+b") as stream:
+                stream.seek(original.index(b"\n") + 1)
+                stream.write(b"!")
+            return result
+
+        args = argparse.Namespace(mode="all", mac="fixture", output_dir=self.out,
+            claude_root=[self.claude], codex_root=[], max_record_bytes=32*1024*1024, text_bytes=4000)
+        with patch.object(module, "scan", rewrite):
+            self.assertEqual(module.run(args), 1)
+        self.assertFalse(json.loads((self.out / "done.json").read_text())["complete"])
+        self.assertEqual(self.rows("outcomes.jsonl")[-1]["outcome"], "invalid_json")
+        self.assertEqual(len(self.rows("owner.jsonl")), 1)
+        source.write_bytes(original)
+        self.assertEqual(module.run(args), 0)
+        self.assertTrue(json.loads((self.out / "done.json").read_text())["complete"])
+        self.assertEqual(len(self.rows("owner.jsonl")), 2)
+
     def test_second_pass_short_read(self):
         source = self.write(self.claude, "short.jsonl", [claude("user", "first"), claude("user", "last")])
         spec = importlib.util.spec_from_file_location("condense_under_test", SCRIPT)
@@ -692,10 +719,9 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
 
     def assert_linear_redaction(self, make_body, sizes):
-        import statistics
         import time
         module = self.module()
-        medians = []
+        fastest = []
         for size in sizes:
             body = make_body(size)
             samples = []
@@ -704,9 +730,10 @@ class CondenseCLI(unittest.TestCase):
                 result = module.redact(body, Counter())
                 samples.append(time.perf_counter() - start)
                 self.assertEqual(result, body)
-            medians.append(statistics.median(samples))
-        self.assertLess(medians[1], 0.020)
-        self.assertLess(medians[1], 8 * medians[0])
+            # A busy machine can only add time, so the fastest run is the measure.
+            fastest.append(min(samples))
+        self.assertLess(fastest[1], 0.020)
+        self.assertLess(fastest[1], 8 * fastest[0])
 
     def test_r1_long_uppercase_runs_redact_in_linear_time(self):
         import time

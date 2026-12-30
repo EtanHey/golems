@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -25,12 +25,14 @@ import {
 } from "./reconcile-to-mac-lib.mjs";
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
+const remoteTimeout = 15 * 60_000;
+const maxBuffer = 20 * 1024 * 1024;
 
 function execute(program, args, options = {}) {
   const result = spawnSync(program, args, {
     cwd: options.cwd,
     encoding: "utf8",
-    maxBuffer: 20 * 1024 * 1024,
+    maxBuffer,
     timeout: options.timeout,
     killSignal: "SIGKILL",
   });
@@ -47,7 +49,42 @@ function execute(program, args, options = {}) {
 
 function runRemote(sshHost, command) {
   // Allow sequential doctor probes and cold provisioning to finish.
-  return execute("ssh", [sshHost, command], { timeout: 15 * 60_000 });
+  return execute("ssh", [sshHost, command], { timeout: remoteTimeout });
+}
+
+function transferArchive(pipeline) {
+  return new Promise((resolve) => {
+    // Give git, ssh and their descendants a private POSIX process group.
+    const child = spawn("sh", ["-c", pipeline], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let failure;
+    const output = { stdout: "", stderr: "" };
+    function stop(reason) {
+      if (failure) return;
+      failure = reason;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (error) {
+        // The last process can exit just before the deadline callback runs.
+        if (error.code !== "ESRCH") failure += ` (could not stop transfer: ${error.message})`;
+      }
+    }
+    const timer = setTimeout(() => stop("Archive transfer timed out. Check the connection and retry."), remoteTimeout);
+    for (const stream of ["stdout", "stderr"]) {
+      let bytes = 0;
+      child[stream].setEncoding("utf8").on("data", (chunk) => {
+        if (failure) return;
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBuffer) return stop("Archive transfer output exceeded the limit. Check the remote command.");
+        output[stream] += chunk;
+      });
+    }
+    child.on("error", (error) => { failure = error.message; });
+    // 'exit' can precede a descendant closing its inherited output pipe.
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ ok: !failure && code === 0, ...output, stderr: failure || output.stderr });
+    });
+  });
 }
 
 function buildCommittedManifest(sourceRef, skillPath, keyFiles) {
@@ -151,7 +188,7 @@ function auditStandaloneSkill(target, sourceRef, sourceCommit, standalone, skill
   };
 }
 
-function reconcileStandaloneSkill(target, sourceRef, sourceCommit, standalone, skillName, fix) {
+async function reconcileStandaloneSkill(target, sourceRef, sourceCommit, standalone, skillName, fix) {
   let result = auditStandaloneSkill(target, sourceRef, sourceCommit, standalone, skillName);
   if (result.status !== "drift" || !fix) return result;
   const commands = buildStandaloneSkillInstallCommands({
@@ -161,7 +198,7 @@ function reconcileStandaloneSkill(target, sourceRef, sourceCommit, standalone, s
     linkRoot: standalone.linkRoot,
     skillPath: `${standalone.sourceRoot}/${skillName}`,
   });
-  const pushed = execute("sh", ["-c", commands.pipeline]);
+  const pushed = await transferArchive(commands.pipeline);
   if (!pushed.ok) return { ...result, status: "failed", error: (pushed.stderr || pushed.stdout).trim() };
   const verified = auditStandaloneSkill(target, sourceRef, sourceCommit, standalone, skillName);
   return { ...verified, status: verified.status === "ok" ? "synced" : "failed" };
@@ -187,15 +224,20 @@ function plannedStandalonePhase(target, sourceRef, sourceCommit) {
   };
 }
 
-function reconcileStandalonePhase(target, sourceRef, sourceCommit, fix) {
+async function reconcileStandalonePhase(target, sourceRef, sourceCommit, fix, priorSkills = []) {
   const standalone = target.standaloneSkills;
   if (!standalone) return null;
   const names = listStandaloneSkillNames(sourceRef, standalone);
-  const skills = names.map((name) => reconcileStandaloneSkill(target, sourceRef, sourceCommit, standalone, name, fix));
+  const skills = [];
+  for (const name of names) {
+    // A read-only recheck after provisioning cannot undo a failed transfer.
+    const failed = priorSkills.find((skill) => skill.name === name && skill.error !== undefined);
+    skills.push(failed ?? await reconcileStandaloneSkill(target, sourceRef, sourceCommit, standalone, name, fix));
+  }
   const healthySkill = (skill) => ["ok", "synced"].includes(skill.status);
   let cleanup = { ok: true, stdout: "", stderr: "" };
   if (fix && skills.every(healthySkill)) cleanup = runRemote(target.sshHost, staleCheckoutLinksCommand(standalone, true));
-  else if (fix) cleanup = { ok: false, stdout: "", stderr: "stale-link cleanup withheld because a canonical skill install failed" };
+  else if (fix || skills.some((skill) => skill.error !== undefined)) cleanup = { ok: false, stdout: "", stderr: "stale-link cleanup withheld because a canonical skill install failed" };
   const noCheckoutLinks = runRemote(target.sshHost, staleCheckoutLinksCommand(standalone, false));
   const verifies = standalone.verifyCommands.map((command) => runRemote(target.sshHost, command));
   const green = skills.every(healthySkill) && cleanup.ok && noCheckoutLinks.ok && verifies.every((result) => result.ok);
@@ -288,11 +330,11 @@ function auditSkill(target, sourceRef, skill) {
   };
 }
 
-function reconcileSkill(target, sourceRef, skill, fix) {
+async function reconcileSkill(target, sourceRef, skill, fix) {
   let result = auditSkill(target, sourceRef, skill);
   if (result.status !== "drift" || !fix) return result;
 
-  const pushed = execute("sh", ["-c", result.commands.pipeline]);
+  const pushed = await transferArchive(result.commands.pipeline);
   if (!pushed.ok) {
     return { ...result, status: "failed", error: (pushed.stderr || pushed.stdout).trim() };
   }
@@ -457,15 +499,16 @@ function dryRunReceipt(targetName, target, sourceRef, sourceCommit) {
   };
 }
 
-function applyReceipt(targetName, target, sourceRef, sourceCommit, fix) {
-  const skills = target.skills.map((skill) => reconcileSkill(target, sourceRef, skill, fix));
-  let skillsInstall = reconcileStandalonePhase(target, sourceRef, sourceCommit, fix);
+async function applyReceipt(targetName, target, sourceRef, sourceCommit, fix) {
+  const skills = [];
+  for (const skill of target.skills) skills.push(await reconcileSkill(target, sourceRef, skill, fix));
+  let skillsInstall = await reconcileStandalonePhase(target, sourceRef, sourceCommit, fix);
   const ralphtools = reconcileManagedPhase(target, target.ralphtools, fix);
   const rewires = (target.rewires ?? []).map((phase) => reconcileManagedPhase(target, phase, fix));
   const hostEnv = target.hostEnvCheckers.map((checker) => reconcileHostChecker(target, checker, fix));
   const runtime = target.runtimeChecks.map((check) => checkRuntime(target, check));
   if (needsStandaloneRecheck({ fix, status: skillsInstall?.status })) {
-    skillsInstall = reconcileStandalonePhase(target, sourceRef, sourceCommit, false);
+    skillsInstall = await reconcileStandalonePhase(target, sourceRef, sourceCommit, false, skillsInstall.skills);
   }
   const phaseStatuses = Object.fromEntries([
     skillsInstall && [skillsInstall.id, skillsInstall.status],
@@ -499,7 +542,7 @@ function applyReceipt(targetName, target, sourceRef, sourceCommit, fix) {
   };
 }
 
-function main() {
+async function main() {
   const options = parseArgs(process.argv.slice(2));
   const profilePath = resolve(options.profile ?? join(scriptDir, "reconcile-profile.json"));
   const profile = validateProfile(JSON.parse(readFileSync(profilePath, "utf8")));
@@ -509,14 +552,14 @@ function main() {
   const sourceRef = profile.defaults.sourceRef;
   const sourceCommit = resolveSourceCommit(sourceRef);
   const receipt = options.apply
-    ? applyReceipt(targetName, target, sourceRef, sourceCommit, options.fix)
+    ? await applyReceipt(targetName, target, sourceRef, sourceCommit, options.fix)
     : dryRunReceipt(targetName, target, sourceRef, sourceCommit);
   console.log(JSON.stringify(receipt, null, 2));
   if (options.apply && receipt.drift.status !== "clean") process.exitCode = 1;
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(JSON.stringify({ error: error.message }, null, 2));
   process.exitCode = 1;

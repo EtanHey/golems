@@ -9,7 +9,7 @@
       "text": "Kicking off the next phase — cleared the old crons from the last run, more work is queued. Arming the fleet driver to keep going.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/5 * * * *",
             "prompt": "FLEET TICK: drive the next queued task"

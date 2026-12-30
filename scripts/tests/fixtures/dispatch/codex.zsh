@@ -35,7 +35,7 @@ _golem_codex_stdio_is_tty() {
 # Prints the first agent marker present in the environment, if any.
 _golem_codex_agent_marker() {
   local marker
-  for marker in CODEX_THREAD_ID CLAUDECODE CLAUDE_CODE_SESSION_ID AI_AGENT CLAUDE_WORKER CMUX_AGENT_ID; do
+  for marker in CODEX_THREAD_ID CLAUDECODE CLAUDE_CODE_SESSION_ID AI_AGENT CLAUDE_WORKER; do
     if [[ -n "${(P)marker:-}" ]]; then
       print -r -- "$marker"
       return 0
@@ -44,8 +44,8 @@ _golem_codex_agent_marker() {
   return 1
 }
 
-# Sets REPLY to why a launch is not the bare human shape: zero launcher args
-# (cmuxlayer always passes -E), not a worker, stdin+stdout on a TTY, and no
+# Sets REPLY to why a launch is not the bare human shape: zero launcher args,
+# not a worker, stdin+stdout on a TTY, and no
 # agent marker. REPLY is empty for the bare human shape. Called directly, not
 # in $(...), so the TTY test sees the real stdout.
 _golem_codex_bare_human_reason() {
@@ -151,7 +151,7 @@ _golem_codex_role_model() {
 
 _golem_launch_codex() {
   local project_name="$1" project_path="$2"; shift 2
-  # The bare human shape starts with zero launcher args: cmuxlayer always passes -E.
+  # The bare human shape starts with zero launcher args.
   local -i codex_launcher_argc=$#
   local -x MCP_CONNECTION_NONBLOCKING=1
   local -x CLAUDE_CODE_NO_FLICKER=1

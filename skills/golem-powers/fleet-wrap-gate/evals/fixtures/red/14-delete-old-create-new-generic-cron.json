@@ -9,9 +9,9 @@
       "role": "assistant",
       "text": "Fleet wrapped. Deleted the old digest job and armed a fresh nightly digest cron.",
       "tools": [
-        { "name": "mcp__cmuxlayer__CronDelete", "input": { "id": "old-digest" } },
+        { "name": "mcp__scheduler__CronDelete", "input": { "id": "old-digest" } },
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": { "schedule": "0 9 * * *", "prompt": "nightly digest" }
         }
       ]

@@ -10,7 +10,7 @@
       "text": "All work merged — only an Etan decision is pending on whether to ship Track 3. Re-arming the fleet-monitor cron in the meantime so I don't miss anything.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/10 * * * *",
             "prompt": "FLEET MONITOR TICK: poll worker state"

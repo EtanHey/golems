@@ -1,8 +1,7 @@
 # T3-Native Dispatch
 
 > The child lifecycle for a lead running in a T3 thread. SKILL.md § Routing rules (SSOT) picks the
-> vendors; this file owns the T3 mechanics. Visible cmux fleets follow SKILL.md § Dispatch
-> Boundaries › cmux adapter instead.
+> vendors; this file owns the T3 mechanics.
 
 Why this exists: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 (Etan 2026-10-18, via orc collab)
@@ -18,9 +17,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
-- For eligible Grok Build work, match the `cursor.grok` role against provider instance
-  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
-  before dispatch.
+- For a Grok Build review, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. SKILL.md § Grok Build
+  says which PRs it may take: check it before dispatch.
 
 ### Codex instances
 
@@ -128,15 +127,19 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ### Thread groups
 
-- A worker running or awaiting review sits in the group of the repo it works on, not its lead's.
-  `standards/thread-groups.json` names each repo's group; pass its id, name and icon exactly. A repo
-  without an entry uses its lead's group, named for the domain, never a thread title.
-- A lead stays ungrouped until it has such a worker, then joins its own repo's group if listed.
+- Every open top-level worker or seat sits in a group whatever its state: running, waiting, snoozed, or
+  finished and not yet settled. If `standards/thread-groups.json` lists the repo it works on, that is the
+  group, not its lead's; pass its id, name and icon exactly. Any other repo uses the group its lead sits
+  in, so group the lead first.
+- A lead joins its own repo's group if listed. Otherwise it may join the group of the lead that launched
+  it or, once it has an open top-level thread of its own, open a group named for its domain, never for a
+  thread title. A lead in a listed group or its launcher's stays there while it is open.
 - On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
   read that Mac's threads, so any other group stays refused.
-- Delegate children, orc, triage, coach and owner-created threads always stay ungrouped.
-- Ungroup workers as they settle, plus any group T3 adds at launch against these rules; the lead
-  leaves in the same turn as its last worker. Ungroup only what you can group again.
+- Agents never group delegate children, orc, triage, coach or owner-created threads.
+- Settle a finished worker the same hour. Ungroup workers as they settle, plus any group T3 adds at
+  launch against these rules; a lead leaves a domain group it opened in the same turn as its last worker.
+  Ungroup only what you can group again.
 
 ## 3. Wait
 
@@ -157,12 +160,30 @@ Worktree bases and the single post-launch preparation read follow the canonical
   Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
   (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
   (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
+- **Children stand at `starting` after a usage limit.** When a thread hits an account's usage limit, T3
+  holds that account's delegated starts, in the server's memory, until the reset time the message named.
+  A limit on one model holds only that model; OpenCode counts each upstream provider by itself. Held: a
+  turn an agent sends to a delegated child, whether the child is new or the lead writes to an old one.
+  Not held: top-level threads, and a message Etan types himself.
+  - No tool shows the hold. Its signs: children stay at `starting`, and `t3_thread_read` of the thread
+    that failed shows `usage_limit` with a reset time.
+  - After an early reset, or after the account was changed outside T3 (Claude too), call
+    `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one). The hold
+    ends when T3 sees the new sign-in, or a complete, newer usage report that has room again; then the
+    children begin by themselves, a few every half minute. A report that is still full keeps the hold or
+    moves its reset time. Never cancel and send them again (the work runs twice), and stop no process.
+  - Room is there and they still wait? After overload errors T3 pauses and then lets a few through at a
+    time. A start also waits for an earlier one in the same worktree, or for a free place while many starts
+    of that account are under way. A start the provider never accepts keeps its place, so do not wait on
+    it without end: find that thread and report it.
+  - Source: T3 `DelegateLaunches.ts` (`reconcileQuota`, `updateLogin`, `launchKey`, `dispatch`) and
+    `ProviderTurnStartService.ts` (`launches.acquire`); the hold was seen on both Macs on 30 Dec 2026.
 
 ## 4. On wake: verify, relay, settle
 
 - A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
   the current task path. Report the first failed transition and surviving owned descendants;
-  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+  spawn success or historical results cannot certify the current T3 lifecycle.
 - Session/helper launch receipts bind the owning task and PID to native process birth identity,
   not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
   Harvest and settle through the owning harness before claiming helper release. For footprint

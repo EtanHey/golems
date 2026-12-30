@@ -82,7 +82,7 @@ def _literal_prefix_class(
 ):
     """Return `repo`/`temp`/`outside` when a literal prefix proves a class.
 
-    golems#676 says never block blind. The 2026-08-12 cmuxlayer loop proved
+    golems#676 says never block blind. The 2026-08-12 worktree loop proved
     Rule 2's `.worktrees/$wt` prefix, and the 2026-08-13 live Rule 1 specimen
     (`$D/logs/post-rerun-$(date +%s).log`) proves the same fact for a durable
     repo redirect. A dynamic suffix could theoretically contain `..`; the

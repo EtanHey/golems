@@ -191,6 +191,12 @@ export function antigravityModels(config = loadConfig()) {
   };
 }
 
+/** The vendor behind a candidate, for the other-vendor review rule: 'claude', 'codex' or undefined. */
+function vendorOf(candidate, ag) {
+  if (VENDOR_INSTANCES.codex.includes(candidate.provider)) return 'codex';
+  if (candidate.provider === 'claudeAgent' || (candidate.provider === 'antigravity' && ag.claude.includes(candidate.model))) return 'claude';
+}
+
 /** A candidate that needs `use` before it can be checked: Cursor, or anything on Antigravity outside its Claude pool. */
 function needsUse(candidate, ag) {
   if (candidate.provider === 'cursor') return true;
@@ -198,6 +204,10 @@ function needsUse(candidate, ag) {
 }
 
 function ineligibleReason(candidate, use, atMs, grok, ag) {
+  const builder = /^(claude|codex)-(.+-)?pr-(first-)?review(-|$)/.exec(use ?? '')?.[1];
+  if (builder && builder === vendorOf(candidate, ag)) {
+    return `${use} needs another vendor: ${candidate.provider} would review its own vendor's work`;
+  }
   if (NEON_ONLY_USES.includes(use) && candidate.provider !== 'antigravity') {
     return `${use} is Gemini 4 Neon's alone (gemini.judgment on antigravity): ${candidate.provider} may not take it`;
   }
@@ -222,8 +232,8 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
-    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: allowed uses are ${grok.use_only.join(', ')}`;
-    if (isModelRoleExpired(grok, atMs)) return `Grok Build routing window expired at ${grok.expires_at}`;
+    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: its only uses are ${grok.use_only.join(', ')}`;
+    if (isModelRoleExpired(grok, atMs)) return `the cursor.grok role expired at ${grok.expires_at}`;
   }
 }
 
@@ -234,7 +244,10 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
  * `opts.use` names the work. Cursor candidates and Antigravity Gemini (or unknown) candidates require
  * it; every candidate is checked for eligibility before usage. A Claude model on Antigravity needs no
  * use (normal Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
- * Cursor also requires the configured Grok model and an active window.
+ * Cursor also requires the configured Grok model, and refuses it past an expires_at if the role carries one.
+ * For claude-non-core-pr-review-codex-out it does not look at Codex's usage: the lead checks that Codex is out.
+ * A use that names a PR's builder (claude-…-pr-review, codex-…-pr-review) refuses that builder's own vendor.
+ * `opts.config` replaces standards/model-roles.json for that role (tests).
  * None usable -> { ok: false, refusal, retry_after }.
  */
 export function pickScheduleProvider(usage, candidates, at, opts = {}) {
@@ -254,7 +267,7 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
     }
     throw new Error('a cursor candidate needs a use (--use)');
   }
-  const grok = candidates.some(c => c.provider === 'cursor') ? loadConfig().roles['cursor.grok'] : undefined;
+  const grok = candidates.some(c => c.provider === 'cursor') ? (opts.config ?? loadConfig()).roles['cursor.grok'] : undefined;
   const neonModels = NEON_ONLY_USES.includes(use) ? ag.neon : undefined;
   const usable = [];
   const skipped = [];

@@ -115,7 +115,7 @@ class Snapshots(unittest.TestCase):
         for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             with self.subTest(signal=sig), tempfile.TemporaryDirectory(dir=scratch) as directory:
                 pidfile = Path(directory) / 'child.pid'
-                code = 'import os,time,pathlib,sys,signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)'
+                code = 'import os,time,pathlib,sys,signal; signal.signal(signal.SIGTERM,signal.SIG_IGN); new=pathlib.Path(sys.argv[1]+".new"); new.write_text(str(os.getpid())); new.rename(sys.argv[1]); time.sleep(30)'
                 wrapper = subprocess.Popen(['python3', str(LIB / 'worktree-gc-remote.py'), '30',
                                             'python3', '-c', code, str(pidfile)],
                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

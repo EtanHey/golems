@@ -125,6 +125,43 @@ def test_setup_stops_at_batch_deadline_before_probe_cap(tmp_path):
     assert summary['sheets'][0]['attempts'] == 0
 
 
+@pytest.mark.parametrize('spent', [.05, .15])
+def test_setup_probe_uses_remaining_budget(tmp_path, monkeypatch, spent):
+    args = run_args(tmp_path)
+    args.helper = SCRIPT.with_name('visual-gather.py')
+    args.model = None
+    args.budget_seconds = .15
+    image = tmp_path/'sheet.png'
+    image.write_bytes(PNG)
+    now = 0.
+    probes = []
+
+    def tier():
+        nonlocal now
+        now = spent
+        return 'fixture'
+
+    def probe(command, *, timeout, **kwargs):
+        nonlocal now
+        probes.append(timeout)
+        now += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(batch, 'time', clock)
+    monkeypatch.setattr(batch.visual, 'time', clock)
+    monkeypatch.setattr(batch.visual.policy, 'image_dimensions', lambda source: ('png', 1, 1))
+    monkeypatch.setattr(batch.visual, 'visual_tier', tier)
+    monkeypatch.setattr(batch.visual.subprocess, 'check_output', probe)
+    monkeypatch.setattr(batch, 'read_sheet', lambda *a, **kw: pytest.fail('unexpected reader'))
+    assert batch.run(args, [str(image)]) == 2
+    expected = [.1] if spent < args.budget_seconds else []
+    assert probes == pytest.approx(expected), 'wrong setup probe budget'
+    summary = json.loads((tmp_path/'visual/summary.json').read_text())
+    assert summary['status'] == 'BUDGET_EXCEEDED'
+    assert summary['sheets'][0]['attempts'] == 0
+
+
 @pytest.mark.parametrize('stream', ['stdout', 'stderr'])
 def test_stream_limit_stops_live_writer(tmp_path, stream):
     helper = tmp_path/'writer.py'

@@ -3,7 +3,7 @@
   "expect": "UNTOUCHED",
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__send_to",
-    "tool_input": { "role": "reviewer", "message": "review #293 now" }
+    "tool_name": "mcp__t3_code__t3_thread_send",
+    "tool_input": { "role": "review", "message": "review #293 now" }
   }
 }

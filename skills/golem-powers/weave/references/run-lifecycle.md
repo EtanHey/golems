@@ -8,35 +8,27 @@ A multi-way deep-mining fan-out next to the live Opus fleet = OOM + token
 contention. The weave fires ONLY at convergence. **All four must be true:**
 
 1. **0 open PRs** across golems + brainlayer + voicelayer.
-2. **All workers idle and settled** — cmux panes idle, and/or every T3 worker
-   thread settled.
-3. **No in-flight Codex** — no busy cmux Codex pane, and/or no T3 delegate
-   still working (Codex delegates are T3 threads too).
+2. **All workers idle and settled** — every T3 worker thread settled.
+3. **No in-flight Codex** — no T3 delegate still working (Codex delegates are
+   T3 threads too).
 4. **Etan has SEEN + APPROVED the demo.**
 
 Plus a **RAM gate** (same lesson as content-demo's `ram-gate.sh` — quiesce first).
 
-Conditions 2–3 depend on how the fleet runs. `--fleet` (or `WEAVE_FLEET`) picks
-the check:
-
-| `--fleet` | Section [2/3] checks |
-|---|---|
-| `t3` | The T3 snapshot only (§1.1). No cmux check, no cmux failure. |
-| `cmux` | `cmux list-status` + the `pgrep codex` warning only (§1.2). |
-| `both` | Both; each must pass. |
-| `auto` (default) | `t3` when `--t3-state` is given or the gate runs inside T3 (`T3CODE_CLI_PATH` set); `cmux` when the cmux CLI is on PATH; both when both (inside T3 with `cmux` on PATH that means both, so pass `--fleet t3` for a T3-only fleet). **Nothing detectable = BLOCKED, never a pass.** |
+Conditions 2–3 are judged from the T3 snapshot (§1.1). Without `--fleet t3`, the gate
+looks for `--t3-state` or a T3 session (`T3CODE_CLI_PATH` set). **Nothing detectable =
+BLOCKED, never a pass.**
 
 ```bash
 P="$FLEET_PROJECT_IDS"   # space-separated T3 projectIds the fleet runs in
 bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P"            # #4 still needs the ack
 bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P" --ack-demo # operator asserts demo approval → can PASS
-bash scripts/convergence-gate.sh --fleet cmux --ack-demo                                     # cmux fleet
 ```
 
 Condition #4 is **not script-checkable** — the gate stays BLOCKED until the
 operator passes `--ack-demo` (or `WEAVE_DEMO_ACK=1`). Human/orchestrator in the
 loop; never auto-fire. `"weave now"` is the only path that skips the gate. The
-open-PR gate, the RAM gate and the demo gate run the same way in every fleet mode.
+open-PR gate, the RAM gate and the demo gate always run.
 
 > **Convergence signal (2026-07-10):** the gate may key on the orchestrator's
 > **SENTINEL** (an explicit quiescence marker orc emits) rather than a raw
@@ -186,14 +178,6 @@ settled row is safe, and every unsettled worker already blocks. A missing count
 never produces a PASS: the judge never assumes 0 for a thread it would let
 through (the `interrupted` user conversation above). When a row does carry a
 count above 0, decline the approval in the T3 app, then settle.
-
-### 1.2 cmux fleet — pane idleness
-
-With `--fleet cmux` (or `auto` with the cmux CLI on PATH), section [2/3] reads
-`cmux list-status`: any surface `working`/`busy`/`running`/`active` blocks, and a
-failed or empty `list-status` blocks (fail-safe). Without the cmux CLI the cmux
-check blocks. A `pgrep codex` match is a warning only: confirm by hand that no
-in-flight worker is behind it.
 
 ### 1.4 verify-before-alarming — read the bytes before you publish a finding
 
@@ -528,10 +512,10 @@ Briefs that point workers at skill files MUST use the real path: skills live at
 `$HOME/.golems/skills/golem-powers/` (registered via `~/.claude/skills/` symlinks);
 `$HOME/Gits/golem-powers` does not exist — a brief pointing there strands the worker.
 
-**Pointer-brief law (2026-07-02 fleet standing contract):** pane sends are
+**Pointer-brief law (2026-07-02 fleet standing contract):** worker messages are
 **one line** ("Read and follow `<file>`") — the payload lives in the brief/collab
 file on disk with report path + DONE marker + green criteria. Boot prompts >1
-paragraph get CHUNKED on idle panes and wedge them. The discharge harness stays
+paragraph go in that file. The discharge harness stays
 **engine-agnostic** (briefs on disk + one-line pointers) so Codex workers swap in
 minutes. [g1:99-100 → 2026-06-06-evening.md:47-48,53-55; g2:22,31]
 
@@ -583,7 +567,7 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Lineage, not no-spawn.** Etan (verbatim): "I dont hate that it spawned a codex sol for something, I just wish skillcreator lead would have known its its grandchild." Headless workers inherit the control-plane MCP and CAN spawn. Every worker brief requires `artifacts/children.json` (`{agent_id, surface, cli, model, title, purpose, state_at_exit}`) and names children in its report. The §3 miner skeleton now carries the `children.json` line; `weave-run.py status` must emit and check it too (the Cursor CLI runner was retired) — owed (golems FOLLOW-UP, cause_layer: code), as is a `children` field in the codex-workflows manifest — registry R-046.
 - **Local concurrency is an operator-facing cost.** ~40 local codex workers + BrainLayer daemons pushed load avg to 47.85 and stalled Etan's typing; ~27 workers with daemons stopped was ruled fine. Probe `uptime` before each wave; cap local workers ≈25; run queues with an atomic claim (`mkdir lock-<id>`), never a sequential loop that has to be killed to re-shape.
 - **Worker `gh` fails inside the codex-workflows sandbox on first call.** Six miners recovered on an escalated retry; five shipped "unavailable" and lost signal. Brief: escalate on the first `api.github.com` error. Lead: pull merged-PR lists itself (`gh pr list -R <owner/repo> --state merged --search "merged:>=<window>" --limit 500 --json number,title,mergedAt` — `gh` defaults to 30 items; set `--limit` above the window's count or paginate, and assert `count < limit`) as the free evidence upgrade.
-- **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a `send_to` delivery receipt (live 9-tool surface; the pre-cut send tools count the same) in a lead session targeting that pane, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
+- **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a delivery receipt (`t3_thread_send`, or an older terminal send) in a lead session targeting that seat, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
 - **V1 citation checks.** For carve-out (1), use `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. For a literal search use `--find="$quote"` in place of `--line N`. This follows all primaries for `range_manifest` items. Exit 1 means no match. Exit 2 leaves the citation unverified.
 - **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. Of all tool results, only the operator’s reply to `voice_ask` or `AskUserQuestion` counts.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
@@ -764,7 +748,7 @@ Emit followups and new_questions arrays, and boolean verified on load-bearing cl
 Copy the exact
 user_messages value from that context file's header into
 the item's denominator path with session/model/user_messages even when the findings file
-is empty. Never recount or estimate it. If you spawn ANY child agent (cmux spawn_agent, t3layer,
+is empty. Never recount or estimate it. If you spawn ANY child agent (T3 delegate_task,
 sub-agent), write the item's children path — a list of
 {agent_id, surface, cli, model, title, purpose, state_at_exit} — and name each child in your reply;
 write an empty list if you spawned none. Files only — no brain_store.

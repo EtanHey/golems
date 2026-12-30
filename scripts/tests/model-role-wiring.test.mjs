@@ -4,10 +4,19 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync, execSync } from 'node:child_process';
 import { lint } from '../ci/check-model-role-drift.mjs';
+import { parseDocument } from '../lib/vendor/actions-yaml.generated.mjs'; // This CI job installs no packages.
 const root = new URL('../../', import.meta.url).pathname;
 const read = p => readFileSync(join(root, p), 'utf8');
 const config = JSON.parse(read('standards/model-roles.json'));
 const roles = ['codex.implement', 'claude.judgment', 'claude.subagent.cheap', 'claude.subagent.mechanical', 'gemini.gather.text', 'gemini.gather.visual'];
+
+test('the large-plan capability file parses, with plan mode beside monitor cleanup', () => {
+  const file = parseDocument(read('skills/golem-powers/large-plan/adapters/capabilities.yaml'));
+  assert.deepEqual(file.errors, []);
+  const { platform_features: features } = file.toJS();
+  assert.ok(features.plan_mode?.claude_code);
+  assert.ok(features.monitor_cleanup?.t3);
+});
 
 test('agent-routing evals cover cheap recall, judgment deletion and visual gathering', () => {
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
@@ -105,23 +114,24 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
   assert.match(topology, /\*\*Concurrency:\*\* at most four Codex builders at once per lead, and up to eight Codex children while the others only read/);
   assert.doesNotMatch(topology, /as many Codex children as the work and the Mac can carry/);
-  // Rules that lived only in the window section, moved into § Grok Build: what counts as core (outside the Grok
-  // review route whoever built it), and the resolver/selector cutoff on cursor.grok.expires_at (still enforced).
+  // Owner ruling, 30 Dec 2026: Grok Build reviews all Codex-built work first; a Claude reviewer is added on core paths.
   const grok = text.split('### Grok Build')[1]?.split('\n### ')[0];
   assert.ok(grok, '§ Grok Build is required');
-  assert.match(grok, /Every core-path PR \(daemon, engine, release, installer and guards\) is outside the Grok review route, whoever built it/);
-  assert.match(grok, /A non-core PR is docs, tests or small tools/);
-  // While cursor.grok.expires_at is in the past, § Grok Build opens by saying the role has expired and nothing goes
-  // to Grok now (the removed window section was the only place that said so; #1682 eval case 138 showed answers
-  // treating Grok as usable). Its eligibility is stated once, there, and nowhere else.
-  if (Date.now() >= Date.parse(config.roles['cursor.grok'].expires_at)) {
-    const opening = grok.trim().split('\n\n')[0];
-    assert.match(opening, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/s, '§ Grok Build must open with the expiry');
-    assert.match(opening, /apply only if the owner renews the role/);
-    assert.match(grok, /It reviews non-core PRs only, and only when a review is really needed; it never builds, gathers, verifies or leads/);
-    assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section makes Grok a reviewer');
-  }
-  assert.match(grok, /The role resolver and the scheduled selector enforce that cutoff/);
+  assert.match(grok.trim().split('\n\n')[0], /^\*\*Grok Build reviews all Codex-built work first\*\* \(owner ruling, 30 Dec 2026, no end date\)\. It never builds, gathers, verifies or leads\.$/);
+  assert.match(grok, /Off core paths its review is the required one, and it is enough/);
+  assert.match(grok, /On a core path \(engine or daemon, release, installer, guard, data path, every security PR\) a fresh `claude\.judgment` reviews next, and that review is the required one\. Both must be satisfied: never merge on Grok alone\./);
+  assert.match(grok, /Unavailable \(role, model, options or allowance\): the Claude reviewer does it\. Report the block\./);
+  assert.match(grok, /Two reviews count as one round\. The Loop-record names the required reviewer, and the last `Review-verdict:` comment must be that reviewer's\./);
+  assert.match(grok, /T3 `delegate_task` child: provider instance `cursor`, the resolved `cursor\.grok` model, `target\.options: \{fastMode:false, reasoning_effort:"high"\}`\. Its brief is read-only/);
+  assert.match(grok, /Other Cursor models, the Cursor CLI, the Cursor diff pass and Bugbot stay retired\./);
+  // The text and the role agree on the end date: neither has one.
+  assert.equal(config.roles['cursor.grok'].expires_at, undefined);
+  assert.doesNotMatch(text, /role expired|apply only if the owner renews/, 'no text says the role is expired');
+  // Claude-built work goes to Codex; the one exception (owner ruling, 30 Dec 2026) is stated in § Grok Build only.
+  assert.match(grok, /\*\*While Codex is out, Grok Build also reviews Claude-built work off core paths\*\* \(owner ruling, 30 Dec 2026\), as the required other-vendor review\. The lead checks first: Codex refuses for its usage limit, or `usage\.json` shows its window at 100% before `resets_at`\. When Codex answers again, Claude-built work goes back to it\./);
+  assert.match(grok, /Claude-built work on a core path always waits for Codex/);
+  assert.match(text, /\*\*A Claude-built PR waits for an eligible other-vendor reviewer\*\*, which is Codex \(one exception: § Grok Build\)\. Neon and Gemini never fill that place, even when Codex is out\./);
+  assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section widens the Grok route');
   assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(t3, /go through each Mac's heavy slot/);
   assert.doesNotMatch(t3, /M1 Pro runs one heavy step/);
@@ -138,23 +148,22 @@ test('Grok Build is scoped to T3 children and has separate docs and core review 
   assert.match(workflow, /delegate_task/);
   assert.match(workflow, /fastMode:false/);
   assert.doesNotMatch(workflow, /Refuse Cursor dispatch|No Cursor in the fleet/);
-  // While cursor.grok.expires_at is in the past, the skill points at the expiry and sends no work to Grok:
-  // no authorized window, and no recon, gather or edit route (review only, and only if the owner renews it).
-  const roles = JSON.parse(read('standards/model-roles.json'));
-  if (Date.now() >= Date.parse(roles.roles['cursor.grok'].expires_at)) {
-    assert.match(workflow, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/, 'cursor-workflows must say the role expired');
-    assert.match(workflow, /`\/agent-routing` § Grok Build/);
-    assert.match(workflow, /If the owner renews the role, Grok Build is review-only/);
-    assert.doesNotMatch(workflow, /authorized window|during its .*window/i);
-    assert.doesNotMatch(workflow, /It covers recon|bounded mechanical edits|worktree isolation for edits|brief for gathers/i);
-  }
+  // The skill keeps Grok to reviews and leaves which PRs it takes to /agent-routing.
+  assert.match(workflow, /Grok Build is review-only: never recon, gathering or edits/);
+  assert.match(workflow, /`\/agent-routing` § Grok Build/);
+  assert.match(workflow, /read-only brief/);
+  assert.doesNotMatch(workflow, /role expired|if the owner renews|authorized window|during its .*window/i);
+  assert.doesNotMatch(workflow, /It covers recon|bounded mechanical edits|worktree isolation for edits|brief for gathers/i);
 
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
   const cases = suite.evals.filter(item => item.category === 'grok-routing-window');
   assert.deepEqual(cases.map(item => item.name), [
     'grok-reviews-codex-docs',
-    'grok-refused-for-codex-installer',
+    'grok-then-claude-for-codex-installer',
     'claude-refused-for-mechanical-build',
+    'grok-and-claude-for-codex-daemon',
+    'grok-reviews-claude-text-while-codex-out',
+    'claude-built-guard-waits-for-codex',
   ]);
   for (const item of cases) {
     assert.ok(item.prompt && item.expected_output, item.name);
@@ -171,17 +180,17 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.ok(text, 'routing SSOT section is required');
   assert.match(text, /single source of truth for fleet routing/);
   assert.match(text, /\| UX\/UI \| `claude.build` at medium \| Codex \(`codex.implement`\)/);
-  assert.match(text, /\| Security \| `codex.security` at effort `high` \| `claude.judgment` \|.*`codex-security` deep scan per security PR/);
+  assert.match(text, /\| Security \| `codex.security` at effort `high` \| Grok Build, then `claude.judgment` \|.*`codex-security` deep scan per security PR/);
   assert.match(text, /Security effort is `high` on the interim route/); // MF-2: canon-only rule carried into the SSOT
   assert.match(text, /When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair/); // MF-1
   assert.doesNotMatch(text, /Sonnet 5\.5 otherwise/);
   assert.match(text, /\| Holistic\/product work \(.*\| `claude.build` at medium \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Astra \(`codex.implement`\) \|/);
-  assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| `claude.judgment` \|/);
+  assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| Grok Build; on a core path, then `claude.judgment` \|/);
   // Ratchets and TLC/TLA+ specs are Opus-designed and Opus-built unless tiny; this row beats "CI script" above.
   const ratchet = text.split('\n').find(line => line.startsWith('| Ratchets and TLC/TLA+ specs ('));
   assert.ok(ratchet, 'ratchet/TLA+ row is required');
   for (const clause of [/`claude.build` at medium \(Opus\) designs and builds/, /mechanical edit to an existing Opus-designed threshold or row/, /no new runner, attestation, model or invariant design/,
-    /Codex Astra \(`codex.implement`\) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
+    /Codex Astra \(`codex.implement`\) reviews an Opus build; after Grok Build, a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
   assert.doesNotMatch(text, /\| Everything else/);
   assert.doesNotMatch(text, /only Sol reviews a Claude implementation/);
   // RT-3: the reviewer is always the other vendor; no same-vendor review exception survives.
@@ -194,7 +203,7 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.match(text, /worker never starts its own/i);
   assert.match(text, /escalation path, not a gate/);
   assert.match(text, /`\/pr-loop` bot and PR reviewers are separate/);
-  assert.match(text, /`\/collab-monitor`/);
+  assert.match(skill, /`\/collab-monitor`/);
   assert.match(text, /Grok Build/);
   assert.doesNotMatch(skill, /No Cursor in the fleet|Cursor is Auto-only/);
   assert.match(text, /Every Agent\/Workflow\/Task spawn pins its model explicitly/);
@@ -245,8 +254,8 @@ test('no routing line gives a build to claude.judgment, and the new evals split 
   const evals = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json')).evals;
   const design = evals.find(e => e.name === 'design-task-claude-build');
   assert.match(design?.expected_output ?? '', /^claude\.build .*effort medium and no fastMode/);
-  const review = evals.find(e => e.name === 'codex-built-pr-review-claude-judgment');
-  assert.match(review?.expected_output ?? '', /^A fresh claude\.judgment reviews it/);
+  const review = evals.find(e => e.name === 'codex-built-guard-review-grok-then-claude-judgment');
+  assert.match(review?.expected_output ?? '', /^Grok Build reviews it first, then a fresh claude\.judgment/);
   for (const e of [design, review]) assert.ok(e.assertions.some(a => a.type === 'negative'), e.name);
 });
 
@@ -292,11 +301,7 @@ test('large-plan generated phases and authored templates retain config-driven st
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('packaged helper role matches config and caller-selected brain-worker stays unpinned', () => {
-  const helper = read('skills/golem-powers/orc/agents/orc-helper.md').split('---')[1];
-  assert.match(helper, /role: claude.subagent.cheap/);
-  assert.ok(helper.includes(`model: ${config.roles['claude.subagent.cheap'].alias}`));
-  assert.match(helper, /^effort: medium$/m); // benched agent-level override
+test('packaged deploy role matches config and caller-selected brain-worker stays unpinned', () => {
   const deploy = read('skills/golem-powers/orc/agents/deploy-local-prod.md').split('---')[1];
   assert.match(deploy, /^role: claude.subagent.cheap$/m);
   assert.ok(deploy.includes(`model: ${config.roles['claude.subagent.cheap'].alias}`));
@@ -406,7 +411,8 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
   for (const rule of [
-    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)',
+    // The small-size line itself says that a core path still gets both reviews (owner ruling, 30 Dec 2026).
+    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab) Codex-built work on a core path gets both reviews at every size (§ Grok Build).',
     'Bugbot stays retired.',
     'M: up to 2 rounds',
     'No Neon, Gemini or other Antigravity model is the code reviewer, at any size',
@@ -422,7 +428,7 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   // The frontend flow adds taste review while preserving cross-vendor review.
   const uiLine = sizing.split('\n').find(l => l.startsWith('- UI flow (Etan FRONTEND RULE'));
   assert.ok(uiLine, 'frontend UI flow line is required');
-  for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'already the other vendor', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
+  for (const rule of ['2026-10-28', 'red-team Claude', 'BOTH skills', "the table's Codex reviewer (cross-vendor, canon #1)", 'Codex plumbing', 'Grok Build', 'the required review', 'Both reviews cite the Visual proof']) assert.ok(uiLine.includes(rule), rule);
   for (const rule of ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng', 'round caps', 'full panel']) assert.ok(sizing.includes(rule), rule);
   const matrix = skill.split('## Role Matrix')[1].split('### Evidence')[0];
   // Decision rules 1, 3 and 5 name the standing routes as the only rule (the temporary window ended 4 Dec 2026).
@@ -507,11 +513,11 @@ test('short plans use the same skeleton and multi-PR plans declare invariant tes
   assert.match(text, /### Choosing effort per phase\n[^]*scaffold\.md#5-fill-in-phase-readmes/);
 });
 
-test('large-plan defaults to T3-native execution and keeps cmux monitors as an adapter', () => {
+test('large-plan runs on T3-native execution alone', () => {
   const dir = 'skills/golem-powers/large-plan';
   const skill = read(`${dir}/SKILL.md`);
-  const t3 = skill.split('### T3-native execution (default in T3)')[1]?.split('\n### cmux adapter: parallel rounds')[0];
-  assert.ok(t3, 'T3-native execution section precedes the cmux adapter');
+  const t3 = skill.split('### T3-native execution (default in T3)')[1]?.split('\n## ')[0];
+  assert.ok(t3, 'T3-native execution section is required');
   for (const rule of [
     'agent-routing/references/t3-native.md', '`delegate_task`', '`taskId`', 'completion notification is the liveness guard',
     'one name waiter also watches it', 'no second collab monitor', `Don't relay worker updates into chat`, 'then end your task.', 'for awareness only', 'never from a waiter-woken turn', '`ScheduleWakeup`', '`CronCreate`', 'end the turn', 'verify the artifact',
@@ -519,26 +525,22 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     'No routine list or rearm', 'child for PR waiting', 'outside T3 only',
     '`task_cancel`', '`unwatch_pull_request`',
   ]) assert.ok(t3.includes(rule), rule);
-  assert.ok(skill.split('### cmux adapter: parallel rounds')[1].split('\n## ')[0].includes('(adapters/cmux.md)'), 'the skill points at the cmux adapter file');
-  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/, 'the monitor procedure lives only in the cmux adapter');
-  const cmux = read(`${dir}/adapters/cmux.md`);
-  assert.ok(cmux.includes('Arm the addressed monitor **before dispatching any worker**'), 'round monitor procedure lives in the cmux adapter');
-  assert.match(cmux, /\| Feature \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
-  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
+  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/);
+  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
     const text = read(path);
     assert.doesNotMatch(text, /Codex uses packaged|Codex seats use (its|the) packaged|collab-monitor\.sh (start|follow)/, `${path}: Codex seats run no collab monitor`);
   }
   assert.ok(read(`${dir}/adapters/codex.md`).includes('Codex seats must not poll collabs; T3 delegate completions already wake you.'));
   const arm = read(`${dir}/workflows/collab.md`).split('### 4. Arm addressed watches')[1].split('### 5.')[0];
-  assert.ok(arm.includes('**T3 (default in T3):**') && arm.includes('**cmux adapter:**'), 'collab step 4 branches T3 vs cmux');
+  assert.ok(arm.includes('**T3 (default in T3):** arm nothing'), 'collab step 4 arms nothing per dispatch');
   const suite = JSON.parse(read(`${dir}/evals/evals.json`));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
-  for (const [id, name] of [[30, 't3-next-batch-delegate-no-guards'], [31, 't3-ci-watch-parent-native-only'], [32, 'codex-lead-refuses-collab-monitor'], [33, 'cmux-fleet-keeps-monitor-adapter']]) {
+  for (const [id, name] of [[30, 't3-next-batch-delegate-no-guards'], [31, 't3-ci-watch-parent-native-only'], [32, 'codex-lead-refuses-collab-monitor']]) {
     const e = suite.evals.find(e => e.id === id);
     assert.equal(e?.name, name);
     assert.ok(e.prompt && e.expected_output && e.assertions.length >= 2, name);
   }
-  // Review round 1: generated collab/kickoff instructions carry no polling cadence; cmux cadence is labelled.
+  // Review round 1: generated collab/kickoff instructions carry no polling cadence.
   const collab = read(`${dir}/workflows/collab.md`);
   const scaffoldDoc = read(`${dir}/workflows/scaffold.md`);
   const header = collab.split('## Collab File Structure (MANDATORY)')[1].split('## References')[0];
@@ -554,22 +556,21 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     for (const [where, text] of [['collab header', header], ['kickoff prompt', kickoff], ['scaffold header rule', scaffoldDoc.split('**Mandatory sections to fill at scaffold time')[1].split('**Additional sections')[0]], ...generated.map((t, i) => [`generated phase-${i + 1}`, t])]) {
       assert.doesNotMatch(text, polling, `${where}: no polling cadence in generated instructions`);
     }
-    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/codex.md`]) {
+    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/codex.md`]) {
       for (const para of read(path).split(/\n\s*\n/).filter(p => polling.test(p) || /30\+ min|30-minute expiry|keep polling/i.test(p))) {
-        assert.match(para, /cmux adapter|never|Does not|Do not poll|No polling|must not poll/i, `${path}: cadence must be labelled cmux adapter: ${para}`);
+        assert.match(para, /never|Does not|Do not poll|No polling|must not poll/i, `${path}: a cadence may only be named to forbid it: ${para}`);
       }
     }
   } finally { rmSync(scaffoldDir, { recursive: true, force: true }); }
-  // Old evals 4-5 distinguish T3 completion notifications from the cmux adapter; none reward /loop or CronCreate.
+  // Old evals 4-5 rest on T3 completion notifications; none reward /loop or CronCreate.
   for (const id of [4, 5]) {
     const e = suite.evals.find(e => e.id === id);
-    assert.ok(e.expected_output.includes('completion notification') && e.expected_output.includes('cmux adapter'), `eval ${id} expected_output branches T3 vs cmux adapter`);
+    assert.ok(e.expected_output.includes('completion notification'), `eval ${id} expected_output names the completion notification`);
     assert.doesNotMatch(e.expected_output, /\/loop|CronCreate/, `eval ${id} expected_output does not reward /loop or CronCreate`);
     for (const a of e.assertions) {
       if (/\/loop|CronCreate|ScheduleWakeup/.test(a.description)) assert.match(a.name, /-negative$/, `eval ${id} ${a.name}: polling only as a negative`);
     }
     assert.ok(e.assertions.some(a => a.description.includes('completion notification')), `eval ${id} asserts the T3 completion notification`);
-    assert.ok(e.assertions.some(a => a.description.includes('cmux adapter')), `eval ${id} asserts the cmux adapter branch`);
   }
   // Watcher recipe resolves through the PR10 contract, not a self-declared authorisation.
   for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`]) {
@@ -599,22 +600,19 @@ test('large-plan install scope includes short work', () => {
   assert.doesNotMatch(text, /NOT for: single-file changes/);
 });
 
-test('agent-routing has a first-class T3-native child lifecycle and keeps cmux as an adapter', () => {
+test('agent-routing has a first-class T3-native child lifecycle', () => {
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const fanOut = skill.split('## Fan-out engine')[1].split('\n## ')[0];
   assert.match(fanOut, /\| .*T3 `delegate_task`.*\|/);
-  assert.doesNotMatch(fanOut, /\| Visible, multi-vendor, long-running, human-watchable workers \| cmux fleet/);
   const t3 = skill.split('## T3-native dispatch')[1]?.split('\n## ')[0];
   assert.ok(t3, 'T3-native dispatch section is required');
   assert.ok(t3.trim().split('\n').length <= 20, 'T3-native dispatch section stays <=20 lines');
   assert.match(t3, /references\/t3-native\.md/);
   assert.match(skill.split('## Read Map')[1].split('\n## ')[0], /references\/t3-native\.md/);
   const boundaries = skill.split('## Dispatch Boundaries')[1].split('## Lead Topology')[0];
-  const cmux = boundaries.split('### cmux adapter')[1];
-  assert.ok(cmux, 'cmux adapter sub-heading is required');
-  for (const kept of ['cmux fleet (`/cmux-agents`)', 'Visible-worker launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(cmux.includes(kept), kept);
+  for (const kept of ['Launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(boundaries.includes(kept), kept);
   const owners = skill.split('## Cross-Skill Ownership')[1];
-  assert.match(owners, /`\/collab-monitor`: cmux\/collab-mail only.*T3 children.*completion notifications/);
+  assert.match(owners, /`\/collab-monitor`: .*T3 children.*completion notifications/);
 
   const ref = read('skills/golem-powers/agent-routing/references/t3-native.md');
   for (const rule of [
@@ -634,19 +632,13 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
   for (const rule of ['`workState`', '`result_available`', '`waiting_for_children`', '`summary`', 'stable', '`hasPendingChildRuns`', 'does not reopen', '`task_cancel`']) assert.ok(onWake.includes(rule), rule);
   assert.match(onWake, /`hasPendingChildRuns`[^\n]*(?:\n[^\n]+)*not a reason to (?:delay|wait)/);
 
-  // Review r1 BLOCKING: delegation-operations monitor loop + no-worktree are the cmux adapter; T3 readers go to t3-native.md.
+  // Review r1 BLOCKING: delegation-operations teaches no monitor loop; dispatch, wait and isolation are in t3-native.md.
   const readMap = skill.split('## Read Map')[1].split('\n## ')[0];
-  const opsLine = readMap.split('\n').find(l => l.includes('references/delegation-operations.md'));
-  assert.match(opsLine, /cmux/);
   const t3Line = readMap.split('\n').find(l => l.includes('references/t3-native.md'));
   assert.match(t3Line, /owns the T3 (?:child )?lifecycle/);
   assert.match(t3Line, /not delegation-operations\.md|instead of .*delegation-operations\.md/);
   const ops = read('skills/golem-powers/agent-routing/references/delegation-operations.md');
-  assert.match(ops, /\*\*Adapter scope\.\*\*[^\n]*cmux[^\n]*references\/t3-native\.md|\*\*Adapter scope\.\*\*[\s\S]{0,400}t3-native\.md/);
-  const monitorLine = ops.split('\n').find(l => l.includes('own monitor loop'));
-  assert.match(monitorLine, /cmux/);
-  const seqRow = ops.split('\n').find(l => l.startsWith('| Sequential specialist'));
-  assert.match(seqRow, /cmux/);
+  assert.match(ops, /isolation and settle mechanics: \[t3-native\.md\]\(t3-native\.md\)[\s\S]{0,80}\(no monitor loop\)/);
   assert.match(ops, /\| T3 child[^\n]*`isolation: "worktree"`/);
 
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
@@ -797,6 +789,8 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
     'Exactly one fresh claude.judgment reviewer; no second Codex reviewer.',
     'A Codex reviewer only in the L/data/security full panel.',
   ]) assert.throws(() => assertVisualEval({ ...byId(96), expected_output: output }));
+  // Codex plumbing without Grok Build's first review is refused (owner ruling, 30 Dec 2026).
+  assert.throws(() => assertVisualEval({ ...byId(46), expected_output: byId(46).expected_output.replace('Grok Build reviews first, then ', '') }), /Grok Build/);
   // Eval 14: Spark is no longer allowed for internal children.
   assert.doesNotMatch(JSON.stringify(byId(14)), /Allows Spark/);
   // Codex-implements answers for "everything else" are explicitly dated after the trial.
@@ -822,7 +816,7 @@ test('legacy agent-routing evals agree with the SSOT: allowed Codex models, risk
 
 function assertVisualEval(evaluation) {
   const output = evaluation.expected_output;
-  for (const required of ['fresh claude.judgment', 'never the implementer', 'Codex plumbing', 'already the other vendor', 'frontend-design:frontend-design', 'emil-design-eng',
+  for (const required of ['fresh claude.judgment', 'never the implementer', 'Codex plumbing', 'Grok Build', 'the required review', 'frontend-design:frontend-design', 'emil-design-eng',
     'PLUS the Codex reviewer', 'Both reviews cite the Visual proof', '1 round for XS/S',
     'up to 2 rounds for M', 'full panel', 'only after the implementer reports DONE'])
     assert.ok(output.includes(required), `eval ${evaluation.id}: ${required}`);

@@ -40,6 +40,11 @@ test('live receipts require boolean success and numeric row counts', () => {
   expect(check([receipt({ real_pass: 1, real_total: 1 })], { expectedReal: 1 }).ok).toBe(true);
 });
 
+test('manual recovery asks for the lease PR unless its number was supplied', () => {
+  expect(recoveryCommand(42)).toContain('--lease-pr <your open PR> --lease-repo');
+  expect(recoveryCommand(42, 77)).toContain('--lease-pr 77 --lease-repo');
+});
+
 test('failure supplies the one-command recovery', () => {
   expect(postMergeCommand(42)).toBe('scripts/ratchet/post-merge-live.sh --merged-pr 42 --lease-pr <your open PR>');
 });

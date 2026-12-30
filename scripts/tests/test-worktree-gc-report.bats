@@ -93,17 +93,23 @@ PYTEST
   mv "$(make_fixture_repo first)" "$HOME/Gits/a"
   mv "$(make_fixture_repo last)" "$HOME/Gits/b"
   tree="$(add_branch_worktree "$HOME/Gits/a" held)"
+  hold_fixture_cwd "$tree"
+  mkdir "$TEST_ROOT/blind"
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_ROOT/blind/ps"
+  chmod +x "$TEST_ROOT/blind/ps"
+  probe_path="$TEST_ROOT/blind:$PATH"
   python3 "$GC_FIXTURE_AGE" "$TEST_ROOT"
   for deadline in 1 9999999999 9999999999; do
-    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
-      WORKTREE_GC_DEADLINE="$deadline" WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/missing" \
+    run env -i PATH="$probe_path" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_DEADLINE="$deadline" \
       WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
       WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" "$GC_SOURCE" --apply --idle-hours 0
     report="$WORKTREE_GC_REPORT_DIR/latest.md"
     if [[ "$deadline" == 1 ]]; then
       [ "$status" -eq 4 ]
       grep -F "$tree" "$report" | grep -F KEEP-undetermined
-      touch "$TEST_ROOT/missing"
+      release_fixture_cwd
+      probe_path="$PATH"
     elif [[ -d "$tree" ]]; then
       [ "$status" -eq 0 ]
       grep -F 'Resuming budgeted cycle' <<< "$output"

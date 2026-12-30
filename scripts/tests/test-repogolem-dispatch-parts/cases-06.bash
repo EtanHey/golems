@@ -263,7 +263,7 @@ function split_case_104() {
 
 # ── --worker is the one worker signal: it owns GOLEM_ROLE ──────────
 #
-# cmuxlayer's spawn_agent used to type GOLEM_ROLE=worker in front of non-Claude
+# Callers used to type GOLEM_ROLE=worker in front of non-Claude
 # worker launchers. The dispatcher owns it now: --worker sets it for the call.
 #
 # The launched stub reports GOLEM_ROLE twice: as the launcher's shell sees it,
@@ -384,7 +384,7 @@ function split_case_111() {
     grep -F -q -- "--worker" <<< "$output"
 }
 
-# cmuxlayer passes --worker to EVERY worker, Claude included, and deliberately
+# The caller passes --worker to EVERY worker, Claude included, and deliberately
 # keeps GOLEM_ROLE away from Claude: GOLEM_ROLE=worker drops Claude to medium
 # effort. So --worker must leave Claude's effort and environment alone, while a
 # caller who sets GOLEM_ROLE=worker explicitly keeps today's medium.

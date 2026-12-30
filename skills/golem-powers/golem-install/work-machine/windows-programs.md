@@ -48,7 +48,6 @@ Press **Win+V** to open Windows clipboard history. Turn it on if company policy 
 
 - **VoiceLayer.** Hex covers dictation and local transcript history. VoiceLayer's agent voice I/O and workflows have no direct replacement here.
 - **BrainLayer and BrainBar.** No supported Windows build. Use no agent memory store in week one and keep company data on the work machine. Leave connections to personal memory services off.
-- **cmux.** Use Windows Terminal for terminal tabs and T3 Code for agent threads. cmux's integrated workspace controls have no direct replacement here.
 - **AlDente and Karabiner-Elements.** Battery charge limits depend on the PC vendor and model. PowerToys Keyboard Manager covers basic key and shortcut remapping.
 
 ## Verification

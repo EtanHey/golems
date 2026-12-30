@@ -77,7 +77,7 @@ gh pr comment <N> --body "@codex review"
 [the bots table](#what-each-bot-does-after-the-flip). One pass per bot; answer a duplicate finding once and link the others to it. Bots stay advisory, and the routed
 other-vendor reviewer stays required.
 
-No Cursor in the fleet. Never dispatch a Cursor diff pass or request Bugbot, at any size, and nothing replaces them.
+No Cursor diff pass and no Bugbot, at any size, and nothing replaces them. This is not about Grok Build: see `/agent-routing` § Grok Build.
 
 Sign bot-invocation comments like any other comment.
 
@@ -291,17 +291,14 @@ before re-arming at expiry or after compaction. Never raise `timeout_ms` past 50
 Claude seat: a wake past the ~60-min cache window re-reads the whole context uncached (cache audit
 2026-10-19). Each re-arm costs one model turn. If the wait will
 need more than one, move it to the T3 watch or a bounded mechanical child instead. READY remains a CI
-fact; read the review that covers this head before an authorized merge. Never route Codex's output through a
-cmuxlayer file watch.
+fact; read the review that covers this head before an authorized merge.
 
-#### cmux adapter (fallback: cmux fleets without T3)
+#### Review handoffs outside T3
 
-Still the right tool where a cmux fleet has no T3 thread to wake. For addressed review handoffs, a
-seat with native `Monitor` uses it; otherwise it uses `/collab-monitor`'s packaged fallback with an
-attached consumer. Codex seats never arm it ("No collab-monitor wakes in Codex"):
-their lead delivers the handoff into the pane. Query slim state/activity counts, then fetch full
-review bodies once when they change. The bans above still apply: no ScheduleWakeup or CronCreate
-polling turns for CI or reviews.
+A seat with native `Monitor` uses it, with `/collab-monitor`'s filter, for addressed review handoffs.
+Codex seats never arm it ("No collab-monitor wakes in Codex"). Query slim state/activity counts, then
+fetch full review bodies once when they change. The bans above still apply: no ScheduleWakeup or
+CronCreate polling turns for CI or reviews.
 
 ```bash
 # Fetch after a review handoff or activity-count change
@@ -315,7 +312,7 @@ On golems, put exactly one verdict on the first line of an owner or collaborator
 
 `Review-verdict: <APPROVE|CHANGES|LEAD-CHECK> head=<40 hex> reviewer=<vendor/model> round=<n>`
 
-Use the recorded other-vendor reviewer and inner round (1 or 2). Only after round 2 CHANGES may the lead post
+Use the recorded other-vendor reviewer and inner round (1 or 2). When two reviewers are routed, the last verdict must be from the one the Loop-record names. Only after round 2 CHANGES may the lead post
 LEAD-CHECK for the final fixes. An approval survives a clean merge of master. Post the verdict, then edit the PR body
 (update the Loop-record line) to rerun CI: a comment alone does not trigger it. The check names any missing, stale,
 same-vendor or wrong-round verdict, but it cannot prove who wrote the comment.

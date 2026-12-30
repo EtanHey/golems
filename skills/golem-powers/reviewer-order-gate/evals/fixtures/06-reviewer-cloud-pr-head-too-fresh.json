@@ -15,7 +15,7 @@
   },
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmux__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Cloud session opened EtanHey/golems#289 - review it." }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Cloud session opened EtanHey/golems#289 - review it." }
   }
 }

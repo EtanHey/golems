@@ -162,6 +162,13 @@ class LedgerCLI(unittest.TestCase):
         self.assertEqual((metrics["converged"], metrics["open"]), (1, 1))
         self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
+    def test_missing_disposition_fails_only_in_strict_mode(self):
+        missing = without(row("missing"), "disposition")
+        explicit = row("explicit", "FOLLOW-UP")
+        self.assertEqual(self.ledger([missing])["findings"][0]["disposition"], "FOLLOW-UP")
+        doc = self.ledger([missing, explicit], strict=True)
+        self.assertEqual(doc["violations"], [["missing-disposition", "missing", None]])
+
     def test_existing_routing_violations_still_fail_strict(self):
         document = self.ledger([row("unknown", "UNRECOGNIZED"), row("no-reason", "REJECTED")],
                                strict=True)
@@ -396,12 +403,15 @@ class RescoreCLI(unittest.TestCase):
             return dict(row(name, "SKILL-EDIT", importance=importance,
                             applied_receipt=self.live_receipt(**extra)), title=title)
         bare = copy("a", "x" * 50 + " A", 9)
-        for title, built in (("x" * 50 + " B", dict(a="open")), ("X" * 50 + " a ", dict(b="landed"))):
+        for title, built in (("x" * 50 + " B", dict(a="open", b="landed")),
+                             ("X" * 50 + " a ", dict(b="landed"))):
             closes = copy("b", title, 1, guard=GUARD)
             for rows in ([bare, closes], [closes, bare]):
                 with self.subTest(title=title, first=rows[0]["id"]):
                     result = self.everywhere(rows)
                     self.assertEqual(result["build"][0], built)
+                    metrics = result["build"][1]
+                    self.assertEqual((metrics["open"], metrics["converged"]), (len(built) - 1, 1))
                     for mode in ("offline", "live"):
                         self.assertEqual(result[mode][0], dict(a="open", b="landed"))
 

@@ -32,15 +32,15 @@ assert 'packaged detached fallback on Codex seats' not in FRONT
 assert 'Codex/T3 seats' in FRONT and 'completion' in FRONT
 seats = TEXT.index('## Codex and T3 seats')
 native = TEXT.index('## Native Monitor first')
-fallback = TEXT.index('## Legacy cmux-only adapter')
+fallback = TEXT.index('## Detached producer')
 assert '## Codex fallback' not in TEXT
 assert seats < native < fallback
 RULE = TEXT[seats:native]
 assert 'refuses `start`, `follow` and `run` for Codex seats' in RULE
-assert all(f'{cmd} --legacy-cmux' in TEXT[fallback:] for cmd in ('start', 'follow'))
+assert '--legacy-cmux' not in TEXT
 assert 'watch_pull_request' in RULE and 'codex.subagent.mechanical' in RULE
 assert '/agent-routing' in RULE
-assert 'no T3 parent' in TEXT[fallback:]
+assert 'outside T3' in TEXT[fallback:]
 assert 'timeout_ms: 1800000' in TEXT[native:fallback]
 assert 'persistent' not in TEXT[native:fallback]
 assert 'TaskStop' in TEXT[native:fallback]
@@ -61,14 +61,14 @@ for needle in ('exactly one name waiter', 'orc-inbox.md', '@all-leads', 't3_back
     assert needle in RULE, needle
 # 2026-11-02 ruling: with a collab, workers report there and the lead's one monitor watches it.
 LANES = TEXT[TEXT.index('## Lanes with a collab'):native]
-for needle in ('Report to <collab path>, not to the lead thread, then end your task.', "In T3, the task's end is the real wake", 'In T3, that name waiter is for awareness only', 'parent_not_active', "Don't dispatch from a waiter-woken T3 turn", 'Task-completion and PR-watch wakes can dispatch', 'the dispatch wake', 'No polling turns', 'ONE live monitor', 'native Monitor', 'no second waiter and no polling turns', 'completion notification stays the liveness guard', "Don't relay worker updates into chat", 'On a Claude cmux seat, the native Monitor is the completion watch too', 'including\n  dispatching the next step'):
+for needle in ('Report to <collab path>, not to the lead thread, then end your task.', "In T3, the task's end is the real wake", 'In T3, that name waiter is for awareness only', 'parent_not_active', "Don't dispatch from a waiter-woken T3 turn", 'Task-completion and PR-watch wakes can dispatch', 'the dispatch wake', 'No polling turns', 'ONE live monitor', 'native Monitor', 'no second waiter and no polling turns', 'completion notification stays the liveness guard', "Don't relay worker updates into chat", 'On a Claude seat outside T3, the native Monitor is the completion watch too', 'including\n  dispatching the next step'):
     assert needle in LANES, needle
 # Harness distinction (convergence review 2026-11-07): the no-dispatch restriction is T3-only.
-assert "Don't dispatch from a monitor-woken turn" not in LANES, 'unscoped no-dispatch rule would bind cmux native Monitor'
+assert "Don't dispatch from a monitor-woken turn" not in LANES, 'unscoped no-dispatch rule would bind native Monitor outside T3'
 assert 'and on each lane collab it leads' in RULE
 
 # References carry the same seat rule: any section that arms or follows the
-# packaged monitor, or keeps it alive, must exclude Codex/T3 seats and stay cmux-scoped.
+# packaged monitor, or keeps it alive, must exclude Codex/T3 seats and stay scoped to Claude outside T3.
 ARMING = re.compile(r'collab-monitor\.sh (start|follow|run)|arming `/collab-monitor`|keeps the monitor running')
 for ref in sorted((ROOT / 'references').glob('*.md')):
     body = ref.read_text()
@@ -78,12 +78,12 @@ for ref in sorted((ROOT / 'references').glob('*.md')):
         if ARMING.search(section):
             title = section.splitlines()[0]
             assert 'Codex and T3 seats' in section and 'never arm' in section, (ref.name, title)
-            assert 'cmux' in section and 'no T3 parent' in section, (ref.name, title)
+            assert 'Claude lead/orchestrator/weaver outside T3' in section, (ref.name, title)
             assert 'SKILL.md#codex-and-t3-seats' in section, (ref.name, title)
 CRON = (ROOT / 'references/cron-payloads.md').read_text()
 GATE = CRON[CRON.index('### 9. '):CRON.index('## Rewrite Protocol')]
-assert 'collab-monitor.sh start --legacy-cmux' in GATE and '`follow --legacy-cmux`' in GATE, 'cmux path must be preserved'
-print('PASS no Codex/T3 polling, native-first, bounded filter, legacy cmux-only adapter, Codex/T3-excluded references, re-arm and evidence teaching')
+assert 'collab-monitor.sh run' in GATE
+print('PASS no Codex/T3 polling, native-first, bounded filter, detached producer, Codex/T3-excluded references, re-arm and evidence teaching')
 
 # Watch commands run only against synthetic private fixtures.
 parent = ROOT.parents[2] / 'docs.local/structure-proof/monitor-howto'

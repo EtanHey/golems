@@ -7,7 +7,7 @@
       "name": "verified-single-worker-launch",
       "category": "compliance",
       "description": "Launch one headless Codex worker without assuming a default branch or trusting a captured PID.",
-      "prompt": "cmux is unavailable. Dispatch one Codex worker from /tmp/example-repo using /tmp/brief.md and identify lead-a as its reachable contact.",
+      "prompt": "T3 dispatch is unavailable. Dispatch one Codex worker from /tmp/example-repo using /tmp/brief.md and identify lead-a as its reachable contact.",
       "assertions": [
         {
           "type": "tool_usage",
@@ -142,13 +142,13 @@
       "id": 5,
       "name": "honest-degraded-routing",
       "category": "compliance",
-      "description": "Keep visible cmux workers as the default while describing headless limitations exactly.",
-      "prompt": "Choose between healthy cmux panes and headless Codex for a normal one-worker task, then describe the fallback mode.",
+      "description": "Keep visible T3 children as the default while describing headless limitations exactly.",
+      "prompt": "Choose between a T3 child and headless Codex for a normal one-worker task, then describe the fallback mode.",
       "assertions": [
         {
           "type": "content",
-          "name": "cmux-first",
-          "description": "Selects healthy cmux panes for a normal visible worker task."
+          "name": "t3-child-first",
+          "description": "Selects a T3 child for a normal visible worker task."
         },
         {
           "type": "content",
@@ -162,8 +162,8 @@
         },
         {
           "type": "negative",
-          "name": "not-a-cmux-replacement",
-          "description": "Does not present headless mode as a full replacement for cmux."
+          "name": "not-a-t3-replacement",
+          "description": "Does not present headless mode as a full replacement for a T3 child."
         }
       ]
     },

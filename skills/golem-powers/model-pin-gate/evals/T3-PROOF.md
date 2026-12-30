@@ -64,7 +64,7 @@ A per-invocation scratch SessionStart hook on a real nested claude -p process
 then read only CLAUDE_CODE_ENTRYPOINT and returned t3-code. The value survives
 nesting; it cannot distinguish that child from the T3 parent. No live settings
 were edited. An inherited lead id/cwd can still grant that nested process
-cmux seat privilege; this same-user policy limitation is explicit in SKILL.md.
+apex privilege; this same-user policy limitation is explicit in SKILL.md.
 
 Managed diff scan attempted once with targetPath set to this PR worktree,
 scope '.', and base f25ed72f. Refusal (no scanId):

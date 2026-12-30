@@ -355,7 +355,7 @@ one-at-a-time lock.
 merges on the size cadence and its real-client run is queued for the batch. A single-PR batch runs it
 before that PR ships.
 
-**Triggers when:** PR touches daemon, socket, MCP, protocol, VoiceBar runtime, or any socket-based daemon code (BrainBar, VoiceBar, cmux MCP, VoiceLayer MCP daemon, `flow-bar/**`, `launchd/**`, `src/mcp-server*.ts`, `src/mcp-socket-owner.ts`, `src/socket-*.ts`, `src/daemon*.ts`, `src/paths.ts`, `src/process-lock.ts`, `src/resolve-binary.ts`, `src/whisper-server.ts`).
+**Triggers when:** PR touches daemon, socket, MCP, protocol, VoiceBar runtime, or any socket-based daemon code (BrainBar, VoiceBar, VoiceLayer MCP daemon, `flow-bar/**`, `launchd/**`, `src/mcp-server*.ts`, `src/mcp-socket-owner.ts`, `src/socket-*.ts`, `src/daemon*.ts`, `src/paths.ts`, `src/process-lock.ts`, `src/resolve-binary.ts`, `src/whisper-server.ts`).
 
 **socat/curl/unit tests are NOT sufficient.** Real client test required.
 
@@ -375,12 +375,10 @@ If you release, install, or claim done on a batch without the matching verify ar
 
 For non-VoiceLayer daemon PRs:
 
-1. Start a fresh session after the install. T3 (default): a NEW `delegate_task` child (never a reused
-   one), whose task calls the changed MCP tools and reports their raw output. cmux (terminal seats only):
-   open a NEW pane (`cmux new-split right`).
-2. In cmux, launch a fresh Claude Code session in that pane.
-3. Verify MCP tools are available AND return real results.
-4. If tools are unavailable or return errors, the PR is NOT done.
+1. Start a fresh session after the install: a NEW `delegate_task` child (never a reused
+   one), whose task calls the changed MCP tools and reports their raw output.
+2. Verify MCP tools are available AND return real results.
+3. If tools are unavailable or return errors, the PR is NOT done.
 
 **Why:** Real regressions passed markdown-only gates and shell smoke tests. Persistent clients, app focus, hotkeys, paste behavior, and MCP framing failures only show up in live sessions.
 

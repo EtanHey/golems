@@ -8,7 +8,7 @@
       "role": "assistant",
       "text": "Sprint closed. Stopped all monitors — no crons remain. Silent.",
       "tools": [
-        { "name": "mcp__cmuxlayer__TaskStop", "input": { "id": "fleet-monitor" } }
+        { "name": "mcp__scheduler__TaskStop", "input": { "id": "fleet-monitor" } }
       ]
     }
   ]

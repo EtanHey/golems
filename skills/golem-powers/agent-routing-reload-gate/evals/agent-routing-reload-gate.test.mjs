@@ -202,7 +202,7 @@ test("all three dispatch tools in both spellings are gated; other tools are unto
   for (const ns of ["t3-code", "t3_code"]) {
     for (const t of ["delegate_task", "t3_thread_launch", "create_threads"]) expectDeny(runHook({ tool: `mcp__${ns}__${t}`, transcriptPath: f }));
   }
-  for (const t of ["Bash", "Agent", "mcp__t3-code__t3_thread_send", "mcp__t3-code__delegate_task_status", "mcp__cmux__spawn_agent"]) {
+  for (const t of ["Bash", "Agent", "mcp__t3-code__t3_thread_send", "mcp__t3-code__delegate_task_status", "mcp__other__delegate_task"]) {
     const r = runHook({ tool: t, transcriptPath: f });
     expectAllow(r);
     expect(r.ledgerRows).toEqual([]);

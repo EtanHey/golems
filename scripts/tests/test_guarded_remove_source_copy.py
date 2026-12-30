@@ -1,0 +1,534 @@
+"""guarded-remove kind source-copy: a folder of files unpacked from known commits.
+
+Fixture-only: every repository is synthetic and lives under a temporary home. Git is real. GUARDED_REMOVE_SCRIPT runs
+the same cases against another copy of the remover (the base copy for fail-first, broken copies for the mutation run).
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+import zlib
+
+if __package__:
+    from . import test_guarded_remove as fixtures
+else:
+    import test_guarded_remove as fixtures
+
+# Each deny list has a tracked name here.
+LISTED = {'src/token_store.py': 'secret', 'src/backup_daily.py': 'backup', 'data/seed.db': 'database',
+          'models/tiny.onnx': 'model', 'models/head.bin': 'model', 'secrets/readme.txt': 'secret'}
+FIRST = {'.gitignore': '/.build.noindex/\n', 'src/app.py': 'one\n', 'src/Upper.py': 'upper\n', 'README.md': 'first\n',
+         **dict.fromkeys(LISTED, 'tracked\n')}
+
+
+@unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+ (fd-bound removal)')
+class SourceCopyTests(unittest.TestCase):
+    stub = fixtures.GuardedRemoveTests.stub
+    child_env = fixtures.GuardedRemoveTests.child_env
+    command_row = staticmethod(fixtures.GuardedRemoveTests.command_row)
+    run_tool = fixtures.GuardedRemoveTests.run_tool
+    apply_with = fixtures.GuardedRemoveTests.apply_with
+    preview_id = fixtures.GuardedRemoveTests.preview_id
+    verdicts = fixtures.GuardedRemoveTests.verdicts
+    receipts_path = fixtures.GuardedRemoveTests.receipts_path
+    receipts = fixtures.GuardedRemoveTests.receipts
+    unused_hook = fixtures.GuardedRemoveTests.unused_hook
+    tearDown = fixtures.GuardedRemoveTests.tearDown
+
+    def setUp(self):
+        fixtures.GuardedRemoveTests.setUp(self)
+        self.repo = self.home / 'work/project'
+        self.repo.mkdir(parents=True)
+        self.git('init', '-q')
+        self.put(self.repo, FIRST)
+        (self.repo / 'latest').symlink_to('src/app.py')
+        self.first = self.commit()
+        self.put(self.repo, {'src/app.py': 'two\n', 'src/new.py': 'new\n'})
+        self.second = self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', self.second)
+        self.copy = self.unpack('run/old', self.first)
+
+    def git(self, *args):
+        done = subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
+                               *map(str, args)], check=True, capture_output=True, env=self.module.git_env())
+        return done.stdout
+
+    def commit(self):
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'fixture')
+        return self.git('rev-parse', 'HEAD').decode().strip()
+
+    @staticmethod
+    def put(root, files):
+        for rel, text in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+    def unpack(self, name, commit):
+        """What `git archive <commit> | tar -x` leaves."""
+        folder = self.repo / '.build.noindex' / name
+        folder.mkdir(parents=True)
+        subprocess.run(['tar', '-xf', '-', '-C', str(folder)], input=self.git('archive', commit), check=True,
+                       env=self.module.git_env())
+        return folder
+
+    def row(self, *commits, path=None, **extra):
+        return dict(kind='source-copy', path=str(path or self.copy), commits=list(commits or (self.first,)),
+                    reason='fixture', authority='test ruling', **extra)
+
+    def saved(self):
+        # Real temporary roots must refuse, so the saved copies get a durable parent (as in the released-clone tests).
+        local = fixtures.SCRIPT.parents[1] / 'docs.local'
+        local.mkdir(exist_ok=True)
+        folder = tempfile.TemporaryDirectory(prefix='source-copy-saved-', dir=local)
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name).resolve()
+
+    def refused(self, needle, row=None):
+        result = self.run_tool([row or self.row()])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn(needle, result.stdout)
+        return result.stdout
+
+    def removed(self, row=None):
+        row = row or self.row()
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(os.path.lexists(row['path']))
+
+    def stopped_apply(self, needle, row=None, **options):
+        result = self.apply_with([row or self.row()], **options)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(needle, result.stderr)
+
+    # ------------------------------------------------------------ accepted
+    def test_one_commit(self):
+        beside = self.unpack('run/new', self.second)
+        self.removed()
+        self.assertTrue((beside / 'src/app.py').is_file())
+        self.assertEqual((self.repo / 'src/app.py').read_text(), 'two\n')
+        done = self.receipts()[-1]
+        self.assertEqual((done['verdict'], done['commits'], done['saved_to']), ('REMOVED', [self.first], None))
+        self.git('fsck', '--full')
+
+    def test_mix_of_two_commits(self):
+        shutil.copy(self.repo / 'src/app.py', self.copy / 'src/app.py')
+        shutil.copy(self.repo / 'src/new.py', self.copy / 'src/new.py')
+        self.refused('2 files fit no listed commit and no copy under saved_to: src/app.py, src/new.py')
+        self.removed(self.row(self.first, self.second))
+
+    def test_partly_gone_and_empty(self):
+        shutil.rmtree(self.copy / 'src')
+        (self.copy / 'README.md').unlink()
+        self.removed()
+        self.copy.mkdir()
+        self.removed()
+
+    def test_commit_reached_by_a_tag_only(self):
+        self.git('update-ref', '-d', 'refs/remotes/origin/main')
+        self.git('tag', 'v1', self.first)
+        self.removed()
+
+    # ------------------------------------------------------------ rule 1: the place
+    def test_wrong_place(self):
+        inside = self.unpack('run/other', self.first)
+        cases = {self.repo / 'src': 'name the top folder of one copy below',
+                 self.repo / '.build.noindex': 'name the top folder of one copy below'}
+        for path, needle in cases.items():
+            with self.subTest(path=path.name):
+                self.refused(needle, self.row(path=path))
+        for top in (self.home / 'work', self.repo / 'sub'):  # outside a checkout, and not at its top
+            path = top / '.build.noindex/copy'
+            shutil.copytree(inside, path, symlinks=True)
+            with self.subTest(top=top.name):
+                self.refused('name one copy below .build.noindex at the top', self.row(path=path))
+
+    def test_not_ignored(self):
+        (self.repo / '.gitignore').write_text('')
+        self.refused('holds files Git does not ignore')
+
+    def test_tracked_inside(self):
+        self.git('add', '-f', self.copy / 'README.md')
+        self.refused('Git tracks content here')
+
+    def test_git_metadata_inside(self):
+        for number, (name, make) in enumerate((('.git', Path.mkdir), ('src/.git', Path.touch), ('src/.GIT', Path.mkdir))):
+            with self.subTest(name=name):
+                make(self.copy / name)
+                self.refused('path is a Git repository root' if name == '.git' else f'contains Git metadata ({name})')
+                (self.copy / name).rename(self.base / f'gone-{number}')
+
+    def other_owner(self, needle, root_uid):
+        """Everything belongs to root_uid's neighbour, as this process sees it, except the copy's own folder."""
+        with self.module.check_path(self.copy, self.home, source_copy=True) as bound:
+            fields = {name: getattr(bound.info, name) for name in dir(bound.info) if name.startswith('st_')}
+            bound.info = types.SimpleNamespace(**dict(fields, st_uid=root_uid))
+            with mock.patch.object(self.module.os, 'getuid', lambda uid=os.getuid(): uid + 1), \
+                    self.assertRaisesRegex(self.module.Refused, needle):
+                self.module.source_copy_proof(bound, self.home, self.row(), [], {})
+
+    def test_other_owner(self):
+        self.other_owner(r"\.gitignore is .* another user's", os.getuid() + 1)
+
+    def test_other_owner_of_an_empty_copy(self):
+        shutil.rmtree(self.copy)
+        self.copy.mkdir()
+        self.other_owner("own folder is another user's", os.getuid())
+
+    # ------------------------------------------------------------ rule 2: the bytes
+    def test_commit_must_be_reached(self):
+        self.put(self.repo, {'local.py': 'local\n'})
+        local = self.commit()
+        output = self.refused(f'no tag or remote-tracking branch reaches commit {local}', self.row(self.first, local))
+        self.assertNotIn('push', output.lower())
+
+    def test_blobs_must_be_readable(self):
+        """The commit and its trees are there, but Git cannot give one file's bytes back."""
+        blob = self.git('rev-parse', f'{self.first}:README.md').decode().strip()
+        stored = self.repo / '.git/objects' / blob[:2] / blob[2:]
+        stored.chmod(0o644)
+        cases = {'other bytes': zlib.compress(b'blob 6\0other\n'), 'damaged': b'damaged', 'missing': None}
+        for name, data in cases.items():
+            with self.subTest(blob=name):
+                if data is None:
+                    stored.unlink()
+                else:
+                    stored.write_bytes(data)
+                self.refused('Git cannot read README.md back from the listed commits')
+        self.assertEqual((self.copy / 'README.md').read_text(), 'first\n')
+
+    def test_commit_must_exist_here(self):
+        blob = self.git('rev-parse', f'{self.first}:README.md').decode().strip()
+        for oid in ('0' * 40, blob):
+            with self.subTest(oid=oid):
+                self.refused(f'{oid} is not a commit in this checkout', self.row(oid))
+
+    def test_commits_field(self):
+        for commits in (None, [], 'x', [self.first[:12]], [self.first.upper() + 'A'], [7], [self.first] * 6):
+            with self.subTest(commits=commits):
+                self.refused('commits must list one to five full 40-hex commit ids', dict(self.row(), commits=commits))
+
+    def test_same_size_and_time_but_other_bytes(self):
+        path = self.copy / 'src/app.py'
+        before = path.stat()
+        path.write_text('0ne\n')
+        os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        self.refused('1 file fits no listed commit and no copy under saved_to: src/app.py')
+
+    def test_bytes_at_another_path(self):
+        shutil.copy(self.copy / 'README.md', self.copy / 'src/README.md')
+        self.refused('saved_to: src/README.md')
+
+    def test_symlink(self):
+        link = self.copy / 'latest'
+        self.assertTrue(link.is_symlink())
+        link.unlink()
+        link.symlink_to('README.md')
+        self.refused('1 link is in no listed commit: latest. List its commit or move it out')
+        link.unlink()
+        link.write_text('src/app.py')  # the blob's bytes, but in a regular file
+        self.refused('saved_to: latest')
+
+    def test_symlink_is_never_followed(self):
+        outside = self.home / 'work/kept'
+        outside.mkdir()
+        (outside / 'file').write_text('mine')
+        (self.repo / 'out').symlink_to(outside)
+        tip = self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', tip)
+        self.removed(self.row(tip, path=self.unpack('run/link', tip)))
+        self.assertEqual((outside / 'file').read_text(), 'mine')
+
+    def test_git_filters_do_not_run(self):
+        """With autocrlf Git itself calls this file unchanged. Its bytes are not the commit's."""
+        self.git('config', 'core.autocrlf', 'true')
+        (self.copy / 'README.md').write_bytes(b'first\r\n')
+        self.refused('saved_to: README.md')
+
+    # ------------------------------------------------------------ rule 3: files in no commit
+    def test_bytecode(self):
+        self.put(self.copy, {'src/__pycache__/app.cpython-314.pyc': 'code',
+                             'src/__pycache__/app.cpython-314-pytest-9.0.pyc': 'code'})
+        self.removed()
+
+    def test_bytecode_without_its_source(self):
+        cases = ('src/__pycache__/gone.cpython-314.pyc', 'src/app.cpython-314.pyc', 'src/__pycache__/app.txt',
+                 '__pycache__/app.cpython-314.pyc')
+        for rel in cases:
+            with self.subTest(rel=rel):
+                self.put(self.copy, {rel: 'code'})
+                self.refused(f'saved_to: {rel}')
+                (self.copy / rel).unlink()
+        self.put(self.copy, {'src/app.py': 'edited\n', 'src/__pycache__/app.cpython-314.pyc': 'code'})
+        self.refused('2 files fit')
+
+    def test_bytecode_name_is_exact(self):
+        for name in ('app.pyc', 'app.draft.pyc', 'app.draft.cpython-314.pyc', 'app.draft-2.pyc', 'app.cpython-314.opt-3.pyc',
+                     'app.cpython-314-pytest-9.0.2.opt-1.pyc', 'app.cpython-314-pytest-draft.pyc'):
+            with self.subTest(name=name):
+                self.put(self.copy, {f'src/__pycache__/{name}': 'mine'})
+                self.refused(f'saved_to: src/__pycache__/{name}')
+                (self.copy / 'src/__pycache__' / name).unlink()
+
+    def test_bytecode_is_a_regular_file(self):
+        for name in ('app.cpython-314.pyc', 'backup_daily.cpython-314.pyc'):
+            path = self.copy / 'src/__pycache__' / name
+            path.mkdir(parents=True)
+            with self.subTest(folder=name):
+                self.refused(f'(src/__pycache__/{name})')
+            path.rmdir()
+            path.symlink_to('../app.py')
+            with self.subTest(link=name):
+                self.refused(f'1 link is in no listed commit: src/__pycache__/{name}')
+            path.unlink()
+
+    def test_hand_edited_file(self):
+        self.put(self.copy, {'src/app.py': 'edited\n'})
+        self.refused('saved_to: src/app.py')
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        self.refused('saved_to: src/app.py', row)
+        self.put(saved, {'src/app.py': 'edited!\n'})
+        self.refused('saved_to: src/app.py', row)
+        self.put(saved, {'src/app.py': 'edited\n'})
+        self.removed(row)
+        self.assertEqual((saved / 'src/app.py').read_text(), 'edited\n')
+
+    def test_saved_copy_changed_after_preview(self):
+        self.put(self.copy, {'notes.md': 'mine\n'})
+        saved = self.saved()
+        self.put(saved, {'notes.md': 'mine\n'})
+        row = self.row(saved_to=str(saved))
+        preview = self.run_tool([row])
+        self.put(saved, {'notes.md': 'other\n'})
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('notes.md', result.stderr)
+        self.put(saved, {'notes.md': 'mine\n'})
+        self.stopped_apply('saved copy changed during verification (notes.md)', row,
+                           patches=(self.unused_hook(2, lambda: (saved / 'notes.md').unlink()),))
+        self.assertEqual((self.copy / 'notes.md').read_text(), 'mine\n')
+
+    def test_saved_copy_is_read_again_before_its_original_goes(self):
+        """The saved copy goes or changes while an earlier entry is being removed."""
+        saved, real = self.saved(), os.unlink
+        row = self.row(saved_to=str(saved))
+        for change in ('gone', 'changed'):
+            for root in (self.copy, saved):
+                self.put(root, {'src/zz-notes.md': 'mine\n'})
+
+            def unlink(name, **kwargs):
+                real(name, **kwargs)
+                if name == 'app.py':
+                    if change == 'gone':
+                        real(saved / 'src/zz-notes.md')
+                    else:
+                        (saved / 'src/zz-notes.md').write_text('ours\n')
+
+            self.put(self.copy, {'src/app.py': 'one\n'})
+            with self.subTest(saved=change):
+                self.stopped_apply('the saved copy of src/zz-notes.md is gone or changed. Save the file again, then '
+                                   'preview again.', row, patches=(mock.patch.object(os, 'unlink', unlink),))
+                self.assertFalse((self.copy / 'src/app.py').exists())
+                self.assertEqual((self.copy / 'src/zz-notes.md').read_text(), 'mine\n')
+        self.put(saved, {'src/zz-notes.md': 'mine\n'})
+        self.removed(row)
+        self.assertEqual((saved / 'src/zz-notes.md').read_text(), 'mine\n')
+
+    def test_original_changed_while_its_saved_copy_is_read(self):
+        saved = self.saved()
+        for root in (self.copy, saved):
+            self.put(root, {'notes.md': 'mine\n'})
+        real = self.module.blob_id
+
+        def reading(fd, name, info):
+            done = real(fd, name, info)
+            if name == 'notes.md' and not (self.copy / '.gitignore').exists():  # the removal has begun
+                (self.copy / 'notes.md').write_text('newer\n')
+            return done
+
+        self.stopped_apply('notes.md is not the entry that was checked', self.row(saved_to=str(saved)),
+                           patches=(mock.patch.object(self.module, 'blob_id', reading),))
+        self.assertEqual((self.copy / 'notes.md').read_text(), 'newer\n')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'needs macOS xattr')
+    def test_forks_and_attributes(self):
+        """The bytes of a resource fork or an attribute are in no commit, so the copy may hold the only ones."""
+        xattr = '/usr/bin/xattr'
+        for name, rel in (('com.apple.ResourceFork', 'README.md'), ('com.example.note', '.'),
+                          ('com.example.note', 'src'), ('com.example.note', 'latest')):
+            path = str(self.copy / rel)
+            with self.subTest(rel=rel):
+                subprocess.run([xattr, '-s', '-w', name, 'mine', path], check=True, capture_output=True)
+                self.refused(f"source-copy: extended attribute '{name}' ({rel})")
+                subprocess.run([xattr, '-s', '-d', name, path], check=True, capture_output=True)
+        subprocess.run([xattr, '-w', 'com.apple.quarantine', '0081;0;fixture;', str(self.copy / 'README.md')], check=True)
+        self.removed()
+
+    def test_saved_to_place(self):
+        self.put(self.copy, {'notes.md': 'mine\n'})
+        temporary = self.base / 'saved'
+        self.put(temporary, {'notes.md': 'mine\n'})
+        for folder, needle in ((self.copy, 'saved_to'), (temporary, 'saved_to is in a temporary folder'),
+                               ('relative', 'source-copy: saved_to must be an absolute')):
+            with self.subTest(folder=str(folder)):
+                self.refused(needle, self.row(saved_to=str(folder)))
+        # Only the copy itself holds the file, so its own folder can never be the proof, temporary or not.
+        with self.assertRaisesRegex(self.module.Refused, 'overlaps a manifest target'), \
+                mock.patch.object(self.module, 'overlaps_by_identity', lambda *_: False):
+            self.module.saved_folder(str(self.copy / 'src'), [self.row()])
+
+    def test_refusal_names_five_paths_and_the_count(self):
+        self.put(self.copy, {f'extra-{number}': 'x' for number in range(7)})
+        self.refused('7 files fit no listed commit and no copy under saved_to: '
+                     'extra-0, extra-1, extra-2, extra-3, extra-4 (+2 more). Name the commit or save the files')
+
+    # ------------------------------------------------------------ rule 4: the name lists
+    def test_listed_names(self):
+        for rel in LISTED:
+            self.assertTrue((self.copy / rel).is_file())
+        self.removed()
+
+    def test_listed_names_unproven(self):
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        self.assertEqual(self.run_tool([row]).returncode, 0)
+        for rel, label in LISTED.items():
+            if rel.startswith('secrets/'):
+                continue  # the folder has the listed name, not the file
+            with self.subTest(rel=rel):
+                for root in (self.copy, saved):
+                    self.put(root, {rel: 'edited\n'})
+                self.refused(f'contains {label} ({rel})', row)
+                self.put(self.copy, {rel: 'tracked\n'})
+
+    def test_listed_bytecode_of_a_proven_source(self):
+        self.put(self.copy, {f'src/__pycache__/backup_daily.{tag}.pyc': 'code' for tag in (
+            'cpython-314', 'cpython-314.opt-1', 'cpython-314.opt-2', 'cpython-314-pytest-9.0.2')})
+        self.removed()
+
+    def test_listed_bytecode_without_a_proven_source(self):
+        """A saved copy proves the bytecode itself, so only the name list is left to refuse it."""
+        rel, saved = 'src/__pycache__/backup_daily.cpython-314.pyc', self.saved()
+        for root in (self.copy, saved):
+            self.put(root, {rel: 'code', 'src/backup_daily.py': 'edited\n'})
+        row = self.row(saved_to=str(saved))
+        with self.subTest(source='edited'):
+            self.refused(f'contains backup ({rel})', row)
+        (self.copy / 'src/backup_daily.py').unlink()
+        with self.subTest(source='missing'):
+            self.refused(f'contains backup ({rel})', row)
+
+    def test_listed_bytecode_with_another_name(self):
+        """Saved copies prove the files themselves, so only the name list is left to refuse them."""
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        for name in ('backup_daily.pyc', 'backup_daily.cpython-314.opt-9.pyc', 'backup_daily.draft-2.pyc'):
+            rel = f'src/__pycache__/{name}'
+            with self.subTest(name=name):
+                for root in (self.copy, saved):
+                    self.put(root, {rel: 'mine'})
+                self.refused(f'contains backup ({rel})', row)
+                (self.copy / rel).unlink()
+
+    def test_listed_folder_in_no_commit(self):
+        (self.copy / 'src/backups').mkdir()
+        self.refused('contains backup (src/backups)')
+
+    def test_session_history_is_never_lifted(self):
+        self.put(self.repo, {'sessions/log.jsonl': '{}\n'})
+        tip = self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', tip)
+        self.refused('contains session history (sessions/log.jsonl)',
+                     self.row(tip, path=self.unpack('run/history', tip)))
+
+    # ------------------------------------------------------------ rule 5: use and change
+    def test_hard_link(self):
+        os.link(self.copy / 'README.md', self.home / 'work/second')
+        self.refused('README.md has a second hard link')
+
+    def test_special_file(self):
+        os.mkfifo(self.copy / 'pipe')
+        self.refused('pipe is a special file')
+
+    def test_open_file(self):
+        self.stub('lsof', 'echo reader; exit 0')
+        self.refused('busy: a process has a file open')
+
+    def test_program_names_the_copy(self):
+        self.ps.communicate.return_value = (self.command_row(81, 1, f'tool {self.copy}/src'), None)
+        self.refused('source-copy: process 81 names the target')
+
+    def test_changed_between_preview_and_apply(self):
+        path = self.copy / 'src/app.py'
+        for text in ('0ne\n', 'one\n'):  # other bytes, then the same bytes written again
+            with self.subTest(text=text):
+                path.write_text('one\n')
+                preview = self.run_tool([self.row()])
+                self.assertEqual(preview.returncode, 0, preview.stdout)
+                before = path.stat()
+                path.write_text(text)
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([self.row()], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('changed since', result.stderr)
+                self.assertTrue(path.is_file())
+
+    def test_changed_during_the_final_checks(self):
+        path = self.copy / 'src/app.py'
+        self.stopped_apply('source-copy: changed during the checks',
+                           patches=(self.unused_hook(2, lambda: path.write_text('0ne\n')),))
+        self.assertEqual(path.read_text(), '0ne\n')
+        self.assertTrue((self.copy / 'README.md').is_file())
+
+    def test_tracked_during_the_final_checks(self):
+        def track():
+            self.git('add', '-f', self.copy / 'README.md')
+        self.stopped_apply('Git tracks content here', patches=(self.unused_hook(2, track),))
+        self.assertTrue((self.copy / 'README.md').is_file())
+
+    # ------------------------------------------------------------ rule 6: a stop
+    def test_finish_after_a_stop(self):
+        """Upper.py sorts before __pycache__: were it to go first, its bytecode would be left unproven."""
+        for call, name in (('unlink', 'README.md'), ('unlink', 'Upper.py'), ('unlink', 'app.py'), ('unlink', 'latest'),
+                           ('rmdir', '__pycache__'), ('rmdir', 'src'), ('rmdir', 'stop')):
+            with self.subTest(stop=name):
+                copy = self.unpack(f'{call}-{name}/stop', self.first)
+                self.put(copy, {'src/__pycache__/Upper.cpython-314.pyc': 'code',
+                                'src/__pycache__/app.cpython-314.pyc': 'code'})
+                row, real = self.row(path=copy), getattr(os, call)
+
+                def stop(path, **kwargs):
+                    if path == name:
+                        raise OSError('fixture stop')
+                    real(path, **kwargs)
+
+                self.stopped_apply('fixture stop', row, patches=(mock.patch.object(os, call, stop),))
+                self.assertTrue(copy.is_dir())
+                self.removed(row)
+
+    def test_stop_right_after_a_source_went(self):
+        copy = self.unpack('late/stop', self.first)
+        self.put(copy, {'src/__pycache__/Upper.cpython-314.pyc': 'code'})
+        real = os.unlink
+
+        def stop(path, **kwargs):
+            real(path, **kwargs)
+            if path == 'Upper.py':
+                raise OSError('fixture stop')
+
+        row = self.row(path=copy)
+        self.stopped_apply('fixture stop', row, patches=(mock.patch.object(os, 'unlink', stop),))
+        self.assertFalse((copy / 'src/Upper.py').exists())
+        self.removed(row)
+
+
+if __name__ == '__main__':
+    unittest.main()

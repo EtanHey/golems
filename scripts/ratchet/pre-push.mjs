@@ -87,7 +87,7 @@ function measure(cwd, head, base, pr) {
   console.log('ratchet: local CI gate PASS (live-tier-freshness informational)');
 }
 
-function mac(cwd, head, pr) {
+function mac(cwd, head, pr, why) {
   if (process.env.GOLEMS_PREPUSH_RATCHET === '0') {
     console.error('ratchet: WARNING GOLEMS_PREPUSH_RATCHET=0 skips Mac rows ONLY (CI rows still required)');
     // Use the existing tmp-block hook bypass ledger and its record shape; never silently skip.
@@ -98,7 +98,7 @@ function mac(cwd, head, pr) {
     hint('explicit logged bypass'); return;
   }
   if (machineHost() !== 'mbp') { hint('not the M4 receipt host'); return; }
-  if (!pr) { hint('no open PR or gh unavailable'); return; }
+  if (!pr) { hint(why); return; }
   const tools = ['gh', 'python3', 'bun', 'ssh-keygen', 'chflags'];
   const missing = tools.filter(t => run('sh', ['-c', `command -v ${t}`]).status !== 0);
   if (missing.length) { hint(`missing tools: ${missing.join(', ')}`); return; }
@@ -124,13 +124,16 @@ try {
     if (guarded.status === 1) continue;
     if (guarded.status !== 0) throw new Error(guarded.stderr || 'cannot determine guarded paths');
     const branch = remoteRef.startsWith('refs/heads/') ? remoteRef.slice(11) : null;
-    let pr = null;
-    const localTip = branch ? run('git', ['rev-parse', '--verify', remoteRef]) : null;
-    if (localTip?.status === 0 && localTip.stdout.trim() === head) {
-      const r = run('gh', ['pr', 'view', branch, '--json', 'number,headRefName,state,body']);
+    let pr = null, why = 'no open PR or gh unavailable';
+    if (branch) {
+      const r = run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,headRefName,state,isCrossRepository,body']);
       if (r.status === 0) {
-        const found = JSON.parse(r.stdout);
-        if (found.state === 'OPEN' && found.headRefName === branch) pr = found;
+        const matches = JSON.parse(r.stdout).filter(found => found.state === 'OPEN' &&
+          found.headRefName === branch && found.isCrossRepository === false);
+        if (matches.length > 1) {
+          why = `${branch} has multiple open PRs: ${matches.map(p => '#' + p.number).join(', ')}`;
+          if (phase === '--ci') console.log(`ratchet: ${why}. Checking CI rows without a PR body.`);
+        } else pr = matches[0] ?? null;
       }
     }
     let scratch = null, added = false, cwd = root;
@@ -147,7 +150,7 @@ try {
       const older = pr && process.env.GOLEMS_PREPUSH_RATCHET !== '0' && machineHost() === 'mbp' && olderThanLine(cwd);
       if (older) throw Object.assign(new Error(`Mac rows cannot run for ${head}`), { blocked: [`ratchet: BLOCKED mac-rows ${older}`] });
       if (phase === '--ci') measure(cwd, head, base, pr);
-      else mac(cwd, head, pr);
+      else mac(cwd, head, pr, why);
     } finally {
       if (scratch) {
         const removed = added ? run('git', ['worktree', 'remove', cwd]) : { status: 0 };

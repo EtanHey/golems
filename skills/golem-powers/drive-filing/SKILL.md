@@ -62,7 +62,7 @@ node "$GOLEMS_ROOT/scripts/drive/verify-ledger.mjs" <ledger.md>            # dry
 node "$GOLEMS_ROOT/scripts/drive/verify-ledger.mjs" <ledger.md> --apply    # only verified rows change
 ```
 
-Run after each upload batch from any repo using the absolute `GOLEMS_ROOT`. The token has full Drive scope; the verifier only reads, using GET requests through the existing outside-repo OAuth guard. It checks the recorded account for every path, resolves every exact path (duplicates fail), compares bytes and the mandatory recorded SHA-256 (downloads remote bytes if Drive omits the checksum), and alone writes `cloud=verified <ISO timestamp>`. A local mount/cache is not sync proof. Missing, malformed, mismatched or unauthenticated rows remain pending with a reason on stdout; exit 1 means some rows remain, exit 2 is usage/ledger failure. Names in old rows are report-only. `--apply` is idempotent and never uploads or deletes. Deletion still requires the full preservation and authorization gates below.
+Run after each upload batch from any repo using the absolute `GOLEMS_ROOT`. The token has full Drive scope; the verifier only reads, using GET requests through the existing outside-repo OAuth guard. It checks the recorded account for every path, resolves every exact path (duplicates fail), compares bytes and the mandatory recorded SHA-256 (downloads remote bytes if Drive omits the checksum), and alone writes `cloud=verified <ISO timestamp>`. A local mount/cache is not sync proof, and a cloud-only file under `~/Library/CloudStorage` can hang a plain read or `tar`: give it a time limit. Missing, malformed, mismatched or unauthenticated rows remain pending with a reason on stdout; exit 1 means some rows remain, exit 2 is usage/ledger failure. Names in old rows are report-only. `--apply` is idempotent and never uploads or deletes. Deletion still requires the full preservation and authorization gates below.
 
 ## Machine hygiene: no ad-hoc home folders
 
@@ -264,6 +264,8 @@ with its size, and the summary adds `regenerable-skipped=N bytes=B`. A credentia
 (the dir is held). A month rolls up once it is over; months more than N back form
 the upload plan, one unit per folder, targeting `Brain Drive/06_ARCHIVE/docs-local/<repo>/<area>/<YYYY-MM>`
 (the one named exception to the `YYYY-MM-DD` date level: a rollup unit is a month).
+`--apply` requires `python3`.
+If `--apply` stops with `Rollup recovery conflict for <path>`, the error lists every saved version of that note and two rollup records. Move them all into one folder outside `docs.local`, copy the version you want back to `<path>` and run `--apply` again. Keep that folder until you have checked the result.
 `--apply` moves items into their month folders (never overwriting; a clash is reported as `conflict:`)
 and first saves immutable `docs.local/_drive-filing/rollup-plan-<date>-<uuid>.json` intent.
 A separate `rollup-progress-<date>-<uuid>.json` records source/destination locations (both during a move).

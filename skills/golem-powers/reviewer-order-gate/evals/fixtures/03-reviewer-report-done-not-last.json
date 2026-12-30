@@ -3,9 +3,10 @@
   "expect": "DENY",
   "reason_contains": "does not end in a DONE_ marker",
   "files": { "impl/report.md": "# report\n\nDONE_GOLEMSCLAUDE_6DA082AF\n\nactually one more fix still in progress\n" },
+  "gh": "echo not found >&2; exit 1",
   "payload": {
     "hook_event_name": "PreToolUse",
-    "tool_name": "mcp__cmuxlayer__spawn_agent",
-    "tool_input": { "role": "reviewer", "prompt": "Review per {{DIR}}/impl/report.md" }
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "review", "task": "Review example/widget#7 per {{DIR}}/impl/report.md" }
   }
 }

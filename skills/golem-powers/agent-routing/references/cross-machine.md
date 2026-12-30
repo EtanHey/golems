@@ -6,6 +6,7 @@
 > m1-router thread as the launch transport; admission policy is unchanged (§ 5).
 
 Environment ids come from `t3_environment_links`.
+When a task names a machine, check which Mac you are on before you act.
 
 ## 1. Short or read-only work: `delegate_task` with `target.environmentId`
 
