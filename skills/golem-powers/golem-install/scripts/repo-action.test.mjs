@@ -7,9 +7,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { decideAllRepoActions, decideRepoAction } from "./repo-action.mjs";
 
-test("the no-clone wizard downloads the skill pages and their runtime files", () => {
-  const skill = fileURLToPath(new URL("../", import.meta.url));
-  const read = (file) => readFileSync(join(skill, file), "utf8");
+const skill = fileURLToPath(new URL("../", import.meta.url));
+const read = (file) => readFileSync(join(skill, file), "utf8");
+
+function wizardDownloads() {
   const section = read("INSTALL_PROMPT.md").split("## Wizard Bundle (no clone)")[1].split("\n## ")[0];
   const [prompt, manual] = section.split("Manual equivalent:");
   const lists = [...manual.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
@@ -18,7 +19,11 @@ test("the no-clone wizard downloads the skill pages and their runtime files", ()
   const local = files("BASE");
   const root = files("RAW");
   if (manual.includes('curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"')) local.push("SKILL.md");
+  return { prompt, local, root };
+}
 
+test("the no-clone wizard downloads the skill pages and their runtime files", () => {
+  const { prompt, local, root } = wizardDownloads();
   const checkoutOnly = new Set([
     "scripts/ci/check-skill-library.mjs", // repository catalog audit
     "scripts/release/install.sh", // remote release URL
@@ -50,14 +55,20 @@ test("the no-clone wizard downloads the skill pages and their runtime files", ()
     if (path.startsWith("work-machine/hooks/")) needed.add(path.replace(/\.mjs$/, ".samples.json"));
   }
   expect([...needed].filter((path) => !local.includes(path))).toEqual([]);
-  for (const path of local) expect(statSync(join(skill, path)).isFile()).toBe(true);
-  for (const path of root) expect(statSync(join(skill, "../../..", path)).isFile()).toBe(true);
   expect(root).toEqual(expect.arrayContaining([
     "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
     "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
     "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
   ]));
   expect(prompt).toContain("Manual equivalent");
+});
+
+test("every file the no-clone wizard downloads exists once in the repository", () => {
+  const { local, root } = wizardDownloads();
+  expect(local.length).toBeGreaterThan(30);
+  expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
+  for (const path of local) expect(statSync(join(skill, path)).isFile()).toBe(true);
+  for (const path of root) expect(statSync(join(skill, "../../..", path)).isFile()).toBe(true);
 });
 
 const manifest = {
