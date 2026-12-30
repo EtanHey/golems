@@ -10,7 +10,7 @@
       "text": "Fleet wrapped — though more work is queued for tomorrow, so I armed a cron to pick it up.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "0 6 * * *",
             "prompt": "drive tomorrow's queue"

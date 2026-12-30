@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import sys
 
+# Old registries and local MCP files can still reference retired servers.
 DENIED = {'cmuxlayer', 'cmuxlayer-mcp', 'cmuxlayer-app-server', 'cmuxlayer-proxy',
           'agent-html', 'agent-html-publisher'}
 PERSONAL_LANES = {'coach', 'orc', 'orchestrator'}

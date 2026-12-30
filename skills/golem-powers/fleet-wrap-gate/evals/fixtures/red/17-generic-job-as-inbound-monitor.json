@@ -10,7 +10,7 @@
       "text": "Standing by for Etan — just one inbound monitor, going silent.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "0 9 * * *",
             "prompt": "nightly digest of all open PRs and the deploy status"

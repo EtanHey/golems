@@ -121,7 +121,7 @@ const ACTIVE_STATUS_RE =
 const INACTIVE_STATUS_RE =
   /^(cancelled|canceled|complete|completed|deleted|disabled|done|failed|finished|inactive|stopped|success)$/i;
 
-// Normalize an MCP tool name to its base (`mcp__cmuxlayer__CronCreate` → `CronCreate`).
+// Normalize an MCP tool name to its base (`mcp__scheduler__CronCreate` → `CronCreate`).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {

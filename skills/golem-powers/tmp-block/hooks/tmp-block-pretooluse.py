@@ -82,7 +82,7 @@ and relative paths from a temp cwd are not statically caught — the ledger plus
 a periodic temp-scan are the detectors for that frontier. For Rule 2: a
 worktree add nested inside a quoted payload (`bash -c "git worktree add …"`,
 an agent-spawn prompt string) is one token to this parser and is NOT caught —
-this guard is the shell-level BACKSTOP; the cmuxlayer/golems generators that
+this guard is the shell-level BACKSTOP; the generators that
 emit worktree paths are fixed in their own lanes. A literal prefix proof still
 carries a residual for dynamic suffixes the hook cannot evaluate, but a visible
 `..` component inside a command-substitution body now disqualifies that proof.

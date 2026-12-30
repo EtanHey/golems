@@ -1,0 +1,9 @@
+{
+  "specimen": "role-matching-is-exact-review-only",
+  "expect": "UNTOUCHED",
+  "payload": {
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": { "role": "Review", "task": "Review #7" }
+  }
+}

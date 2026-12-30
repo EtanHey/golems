@@ -59,7 +59,7 @@ assert_connectors_kept() {
     refute_contains 'CODEX_ARG=apps.' "$launch_output" "[$launch] keeps its connectors" || return 1
 }
 
-# Every agent-shaped launch, including the ones cmuxlayer builds: a lead spawn
+# Every agent-shaped launch, including a lead spawn
 # without --lead, and a resume that carries no worker flag.
 codex_stripped_launches() {
     printf '%s\n' \
@@ -70,7 +70,7 @@ codex_stripped_launches() {
       'GOLEM_ROLE=worker testrepoCodex -E low' \
       'testrepoCodex -E low -p "task"' \
       'testrepoCodex -E low "task"' \
-      'CMUX_AGENT_ID=agent-1 testrepoCodex -E low' \
+      'AI_AGENT=agent-1 testrepoCodex -E low' \
       'testrepoCodex resume --last' \
       'testrepoCodex resume 019fec96-588d-7000-8000-000000000000' \
       'testrepoCodex --dangerously-bypass-approvals-and-sandbox resume 019fec96-588d-7000-8000-000000000000' \

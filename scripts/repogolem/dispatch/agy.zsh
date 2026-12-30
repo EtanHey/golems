@@ -48,7 +48,7 @@ _golem_jq_agy_servers() {
   print -r -- 'def agy_servers:
     def secret_key: test("(?:^|[_-])(?:API[_-]?KEY|ACCESS[_-]?KEY|PRIVATE[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIALS?|AUTHORIZATION)$"; "i");
     def canonical:
-      if has("cmuxlayer") then del(.cmux) elif has("cmux") then .cmuxlayer = .cmux | del(.cmux) else . end
+      del(.cmux)
       | if has("Context7") then del(.context7) elif has("context7") then .Context7 = .context7 | del(.context7) else . end;
     canonical
     | with_entries(select(.key | test("israeli[-_ ]?bank|leumi"; "i") | not))
@@ -134,7 +134,7 @@ _golem_sync_agy_workspace() {
     zsystem flock -t 10 -f lock_fd "${user_dir}/.repogolem-mcp.lock" || exit 1
     allowed=$(jq -c '
       [(.global.mcps // {} | keys[]), ((.projects // {})[] | ((.mcps // []) + (.mcpsLight // []))[])]
-      | map(if . == "cmux" then "cmuxlayer" elif . == "context7" then "Context7" else . end) | unique
+      | map(if . == "context7" then "Context7" else . end) | unique
     ' "$registry" 2>/dev/null) || exit 1
     _golem_agy_write_config "${user_dir}/mcp_config.json" "$servers" global "$allowed"
     # Subshell exit closes the lock FD, including every failure path.
