@@ -46,6 +46,15 @@ run_review_wrapper() {
     bash "$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$1.sh"
 }
 
+@test "secrets rejects unfinished reviews" {
+  for code in 1 0; do
+    run_review_wrapper secrets "$code" "Please sign in"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$output" != *"No hardcoded secrets detected"* ]] || return 1
+  done
+}
+
 @test "review rejects unfinished reviews and closes the fence" {
   for code in 1 0; do
     run_review_wrapper review "$code" "Rate limit exceeded"
@@ -54,6 +63,17 @@ run_review_wrapper() {
     [[ "$output" != *"Review completed"* ]] || return 1
     [ "$(grep -cx '```' <<< "$output")" -eq 2 ]
   done
+}
+
+@test "secrets filters only finished reviews" {
+  run_review_wrapper secrets 0 "Review complete"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No hardcoded secrets detected"* ]] || return 1
+  run_review_wrapper secrets 0 "Hardcoded token in config"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Potential secrets found"* ]] || return 1
+  [[ "$output" == *"Hardcoded token in config"* ]] || return 1
+  [[ "$output" != *"No hardcoded secrets detected"* ]] || return 1
 }
 
 @test "review shows finished text inside one fence" {

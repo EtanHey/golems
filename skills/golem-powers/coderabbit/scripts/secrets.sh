@@ -33,7 +33,9 @@ echo ""
 echo "### Secret Detection Results"
 echo ""
 
-RESULTS=$(cr review --prompt-only 2>&1 | grep -iE 'secret|api.?key|token|password|credential|private.?key|bearer|jwt' || true)
+source "$SCRIPT_DIR/review-output.sh"
+REVIEW=$(finished_review --prompt-only)
+RESULTS=$(grep -iE 'secret|api.?key|token|password|credential|private.?key|bearer|jwt' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then
     echo "✅ **No hardcoded secrets detected**"
