@@ -231,6 +231,17 @@ class ReaderPackTests(unittest.TestCase):
             with self.assertRaises(rp.Invalid):
                 rp.rows(self.chunk)
 
+    def test_calendar_day(self):
+        command = [sys.executable, str(SCRIPT), 'pack', str(self.chunk), str(self.out)]
+        self.data[0][2]['ts'] = '2026-02-29T12:34:56Z'
+        self.write()
+        self.assertEqual(run_cli(command, capture_output=True).returncode, 2)
+        self.assertFalse(self.out.exists())
+        self.data[0][2]['ts'] = '2024-02-29T12:34:56Z'
+        self.write()
+        self.assertEqual(run_cli(command, capture_output=True).returncode, 0)
+        self.assertIn('2024-02-29', (self.out / 'body.txt').read_text())
+
     def test_timestamp_validation(self):
         self.data[0][2]['ts'] = 'invalid'
         self.write()

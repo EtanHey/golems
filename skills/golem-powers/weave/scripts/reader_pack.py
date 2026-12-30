@@ -1,6 +1,7 @@
 """Compact weave reader inputs; all diagnostics deliberately omit input text."""
 import argparse
 import collections
+from datetime import date
 import hashlib
 import json
 import os
@@ -72,6 +73,8 @@ def rows(path):
                 raise Invalid('invalid_kind')
             if row['ts'] and not re.match(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d', row['ts']):
                 raise Invalid('invalid_timestamp')
+            if row['ts']:
+                date.fromisoformat(row['ts'][:10])
             result.append((sheet, int(line), row))
         except (ValueError, TypeError, KeyError):
             raise Invalid('invalid_row') from None
