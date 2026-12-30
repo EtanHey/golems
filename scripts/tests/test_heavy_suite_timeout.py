@@ -73,7 +73,7 @@ def test_setuid_group_child_is_cleaned_without_false_ok(tree, cancel):
     code = ("import subprocess; from pathlib import Path; "
             "p=subprocess.Popen(['/usr/bin/top','-l','6','-s','1','-n','1'], "
             "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
-            f"Path({str(ready)!r}).write_text(str(p.pid)); p.wait()")
+            f"new=Path({str(ready)!r}+'.new'); new.write_text(str(p.pid)); new.rename({str(ready)!r}); p.wait()")
     wrapper = subprocess.Popen([sys.executable, str(SCRIPT), '--timeout-seconds',
         '8' if cancel else '1', '--kill-grace-seconds', '.1', '--', sys.executable, '-c', code],
         env={**env(home), 'LIFECYCLE_FIXTURE_ID': marker}, stderr=subprocess.PIPE, text=True)
