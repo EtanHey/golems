@@ -1092,7 +1092,10 @@ def test_bun_lane_coverage():
     expected = json.loads(INVENTORY.read_text())
     actual = command_inventory(workflow())
     assert actual["script-tests/bun"] == ["node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json"]
-    commands = [u["command"] for u in bun_units()]
+    units = bun_units()
+    push, = [unit["command"] for unit in units if unit["name"] == "ratchet-push"]
+    assert "./scripts/tests/ratchet-post-merge-m4-release.test.mjs" in push
+    commands = [u["command"] for u in units]
     original = [line.split() for line in expected["bun_units"]]
     # The first and last calls may split. All previously separate calls keep their flags.
     for command in original[1:-1]:
