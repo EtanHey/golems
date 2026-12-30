@@ -49,7 +49,6 @@ review=$(./scripts/review.sh) || exit 1
 printf '%s\n' "$review"
 grep -iE "performance|slow|memory|leak|cache" <<< "$review"
 grep -iE "unused|dead|duplicate|complex" <<< "$review"
-fi
 ```
 
 ### Step 3: Checklist
