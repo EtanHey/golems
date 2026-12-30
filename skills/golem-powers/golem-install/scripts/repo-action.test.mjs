@@ -1,11 +1,75 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { decideAllRepoActions, decideRepoAction } from "./repo-action.mjs";
+
+const skill = fileURLToPath(new URL("../", import.meta.url));
+const read = (file) => readFileSync(join(skill, file), "utf8");
+
+function wizardDownloads() {
+  const section = read("INSTALL_PROMPT.md").split("## Wizard Bundle (no clone)")[1].split("\n## ")[0];
+  const [prompt, manual] = section.split("Manual equivalent:");
+  const lists = [...manual.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
+  const files = (source) => lists.filter(([, , from]) => from === source)
+    .flatMap(([, paths]) => paths.trim().split(/\s+/));
+  const local = files("BASE");
+  const root = files("RAW");
+  if (manual.includes('curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"')) local.push("SKILL.md");
+  return { prompt, local, root };
+}
+
+test("the no-clone wizard downloads the skill pages and their runtime files", () => {
+  const { prompt, local, root } = wizardDownloads();
+  const checkoutOnly = new Set([
+    "scripts/ci/check-skill-library.mjs", // repository catalog audit
+    "scripts/release/install.sh", // remote release URL
+    "scripts/sync/sync-config.sh", // runs in an existing checkout
+    "scripts/sync/mcp_policy.py", // used by checkout sync
+    "scripts/hooks/manifest.json", // checkout hook registry
+    "scripts/hooks/install-hooks.sh", // installs from GOLEMS_DIR
+    "scripts/tests/test-cleanup-legacy-commands.bats", // regression suite
+  ]);
+  const pages = ["SKILL.md", ...["references", "workflows"].flatMap((dir) =>
+    readdirSync(join(skill, dir)).map((name) => dir + "/" + name))];
+  const needed = new Set([...pages, "scripts/check-deps.sh"]);
+  for (const page of pages) {
+    for (const [path] of read(page).matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)) {
+      if (!checkoutOnly.has(path)) needed.add(path);
+    }
+  }
+  for (const page of ["work-machine/GUIDE.md", "work-machine/company-reader/PROMPT.md"]) {
+    for (const [, link] of read(page).matchAll(/\]\((?!https?:|#)([^)#]+)/g)) {
+      needed.add(join(page, "..", link));
+    }
+  }
+  for (const path of needed) {
+    if (path.startsWith("scripts/")) {
+      for (const [, name] of read(path).matchAll(/(?:from ["']\.\/|\$script_dir\/)([\w-][\w.-]*)/gi)) {
+        needed.add("scripts/" + name);
+      }
+    }
+    if (path.startsWith("work-machine/hooks/")) needed.add(path.replace(/\.mjs$/, ".samples.json"));
+  }
+  expect([...needed].filter((path) => !local.includes(path))).toEqual([]);
+  expect(root).toEqual(expect.arrayContaining([
+    "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
+    "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
+    "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
+  ]));
+  expect(prompt).toContain("Manual equivalent");
+});
+
+test("every file the no-clone wizard downloads exists once in the repository", () => {
+  const { local, root } = wizardDownloads();
+  expect(local.length).toBeGreaterThan(30);
+  expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
+  for (const path of local) expect(statSync(join(skill, path)).isFile()).toBe(true);
+  for (const path of root) expect(statSync(join(skill, "../../..", path)).isFile()).toBe(true);
+});
 
 const manifest = {
   repositories: {

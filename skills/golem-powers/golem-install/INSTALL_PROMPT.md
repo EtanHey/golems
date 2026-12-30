@@ -97,17 +97,13 @@ ls ~/.claude/skills/golem-install/
 
 ## Wizard Bundle (no clone)
 
-The fresh-machine wizard needs its helpers and the canonical artifact manifest next to the skill.
-Paste into a Claude Code session to install the complete bundle without cloning the repository:
+Paste this into a Claude Code session to download the wizard without cloning the repository.
+The work-machine guide supports individual copies. Its optional tier installer needs a full checkout.
 
 ```
-Install the golem-install bundle from EtanHey/golems without cloning the repository. Download
-SKILL.md, references/wizard.md, references/list-skills.md, workflows/wizard-setup.md,
-scripts/wizard-preflight.sh, scripts/repo-action.mjs, scripts/install-codex-config.mjs, scripts/codex-env-scrub.mjs,
-the root
-config/codex directory, scripts/model-roles.mjs, scripts/ci/check-model-role-drift.mjs,
-standards/model-roles.json, standards/model-roles.schema.json, and the root release-gate.json into ~/.claude/skills/golem-install
-(keeping each file's subdirectory), then run /golem-install and ask for the wizard.
+Read https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/golem-install/INSTALL_PROMPT.md
+Follow only “Manual equivalent” under “Wizard Bundle (no clone)” to install the bundle.
+Then run /golem-install and ask for the wizard.
 ```
 
 Manual equivalent:
@@ -117,8 +113,23 @@ RAW=https://raw.githubusercontent.com/EtanHey/golems/master
 BASE=$RAW/skills/golem-powers/golem-install
 DEST=~/.claude/skills/golem-install
 mkdir -p "$DEST/references" "$DEST/workflows" "$DEST/scripts" "$DEST/config/codex/agents" "$DEST/scripts/ci" "$DEST/standards"
+mkdir -p "$DEST/work-machine/company-reader" "$DEST/work-machine/hooks" \
+         "$DEST/work-machine/editions/pr-loop-lite" "$DEST/work-machine/editions/large-plan-lite" \
+         "$DEST/work-machine/editions/never-fabricate-work"
 curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"
 for f in references/wizard.md references/list-skills.md workflows/wizard-setup.md \
+         workflows/check-deps.md workflows/install-deps.md workflows/setup-symlinks.md \
+         workflows/setup-tokens.md workflows/validate.md workflows/wire-project.md workflows/work-machine.md \
+         scripts/check-deps.sh scripts/install-deps.sh scripts/install-python.sh scripts/python-requirements.txt \
+         scripts/cleanup-legacy-commands.sh scripts/validate.sh scripts/lint-skill-catalog.sh \
+         scripts/repoint-skills.mjs scripts/vendor-skills.mjs \
+         work-machine/GUIDE.md work-machine/windows-programs.md work-machine/install.mjs work-machine/tiers.json \
+         work-machine/company-reader/PROMPT.md work-machine/company-reader/REPORT-TEMPLATE.md \
+         work-machine/editions/pr-loop-lite/SKILL.md work-machine/editions/large-plan-lite/SKILL.md \
+         work-machine/editions/never-fabricate-work/SKILL.md \
+         work-machine/hooks/git-guardian.mjs work-machine/hooks/git-guardian.samples.json \
+         work-machine/hooks/secret-read-guard.mjs work-machine/hooks/secret-read-guard.samples.json \
+         work-machine/hooks/heredoc-guard.mjs work-machine/hooks/heredoc-guard.samples.json \
          scripts/wizard-preflight.sh scripts/repo-action.mjs scripts/install-codex-config.mjs scripts/codex-env-scrub.mjs; do
   curl -fsSL "$BASE/$f" -o "$DEST/$f"
 done

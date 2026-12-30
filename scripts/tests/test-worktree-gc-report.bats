@@ -228,7 +228,7 @@ PYTEST
   [ "$status" -eq 0 ]
   [ -d "$failed_tree" ]
   [ -d "$detached" ]
-  [ ! -e "$healthy_tree" ]
+  [ ! -e "$healthy_tree" ] || { echo "$output"; return 1; }
   [[ "$output" == *"REMOVED"* ]] || return 1
   python3 - "$WORKTREE_GC_REPORT_DIR/latest.json" "$failed_tree" <<'PYTEST'
 import json, sys
