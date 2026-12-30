@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Run-bound cost admission and successful gather evidence, never credentials."""
 import argparse
+import fcntl
+from functools import wraps
 import hashlib
 import json
 import math
@@ -111,7 +113,27 @@ def save(path, row):
     pending.replace(path)
 
 
+def single_writer(operation):
+    """Hold a stable per-workdir lock from the first read through publication."""
+    @wraps(operation)
+    def locked(work, *args, **kwargs):
+        logs = Path(work)/'logs'
+        logs.mkdir(parents=True, exist_ok=True)
+        with (logs/'reader-policy.lock').open('a') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError('Reader policy busy; retry after the current writer finishes') from None
+            return operation(work, *args, **kwargs)
+    return locked
+
+
+@single_writer
 def begin(work, auth=None):
+    return _begin(work, auth)
+
+
+def _begin(work, auth=None):
     row = {'run_id': str(uuid.uuid4()), 'started_ns': time.time_ns()}
     save(Path(work)/'visual/run.json', row)
     save(Path(work)/'visual/cost-admission.json', {**row, **(auth or {}), 'status': 'PENDING', 'sheets': []})
@@ -265,11 +287,12 @@ def validate_subscription(row):
         raise ValueError(f'COST_HOLD: estimated weekly share exceeds ceiling of {ceiling:g}%')
 
 
+@single_writer
 def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
           history=(), max_weekly_pct=MAX_WEEKLY_PCT, max_stills=MAX_STILLS):
     work = Path(work).resolve()
     run_path = work/'visual/run.json'
-    run = json.loads(run_path.read_text()) if run_path.is_file() else begin(work)
+    run = json.loads(run_path.read_text()) if run_path.is_file() else _begin(work)
     images = list(dict.fromkeys(str(Path(p).resolve()) for p in images))
     old_path = work/'visual/cost-admission.json'
     previous = {}
