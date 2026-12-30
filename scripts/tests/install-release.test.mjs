@@ -1273,11 +1273,18 @@ for (const fault of ['conflict', 'missing Bun']) test('design skills keep old li
   if (fault === 'conflict') mkdirSync(conflict);
   const result = fault === 'conflict' ? update(dir, env, release) : install(dir);
   expect(result.status).toBe(80);
-  expect(result.stderr.trim().split('\n')).toHaveLength(1);
+  expect(result.stderr).toMatch(fault === 'conflict' ? /vendor conflict.*frontend-design/ : /bun.*not found/);
   expect(result.stderr).toMatch(/release installed, but design skills were not refreshed.*bun .*repoint-skills\.mjs.* --source .* --vendor-skills --apply/);
   expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + release.version);
   expect(readlinkSync(link)).toBe(old);
   if (fault === 'conflict') expect(lstatSync(conflict).isDirectory()).toBe(true);
+}, 60_000);
+test('design skills failure still leaves a receipt for the new release', () => {
+  const { dir, env } = designFixture();
+  mkdirSync(join(dir, '.codex/skills/frontend-design'));
+  expect(update(dir, env, release).status).toBe(80);
+  const receipt = JSON.parse(readFileSync(join(dir, '.local/state/golems/install-receipts/golems/latest-skills-sync-release-channel.json')));
+  expect(receipt.installed.embedded_commit).toBe(release.commit);
 }, 60_000);
 test('design skills keep the same links on a second sync-m1 pass', () => {
   const { dir, env, link } = designFixture();
