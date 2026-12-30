@@ -428,7 +428,25 @@ fi
 # if a client receipt cannot be interpreted or its runtime is unavailable.
 firecrawl_down=false
 firecrawl_unconfirmed=false
-check_firecrawl_result() {
+has_design_skills() {
+  design_root=$(CDPATH='' cd -P "$HOME" && pwd)/.golems/vendor/design-skills
+  for entry in "$HOME/.claude/skills/"* "$HOME/.codex/skills/"* "$HOME/.cursor/skills/"*; do
+    [ -L "$entry" ] || continue
+    target=$(CDPATH='' cd -P "$entry" 2>/dev/null && pwd) || target=$(readlink "$entry") || continue
+    case "$target" in "$design_root/"*) return 0 ;; esac
+  done
+  return 1
+}
+finish_install() {
+  design_status=0
+  if [ "$refresh_design" = true ]; then
+    skills=$prefix/current/skills/golem-powers
+    set -- bun "$skills/golem-install/scripts/repoint-skills.mjs" --source "$skills" --vendor-skills
+    if ! { "$@" && "$@" --apply; } >/dev/null; then
+      printf 'release installed, but design skills were not refreshed. Run bun "%s" --source "%s" --vendor-skills --apply\n' "$2" "$skills" >&2
+      design_status=80
+    fi
+  fi
   if [ "$firecrawl_unconfirmed" = true ]; then
     printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
     exit 79
@@ -437,6 +455,7 @@ check_firecrawl_result() {
     printf '%s\n' 'installed, but Firecrawl is down' >&2
     exit 78
   fi
+  return "$design_status"
 }
 hook_source='' hook_receipt=$HOME/.claude/hooks/golems-hooks-release.json
 if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ]; }; then
@@ -482,6 +501,14 @@ else
   reconcile_skills "$1"
 fi
 }
+refresh_design=false
+if has_design_skills; then
+  refresh_design=true
+  # Vendor mode refuses the default Codex symlink to the shared agents root.
+  if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
+    mkdir -p "$HOME/.codex/skills"
+  fi
+fi
 run_links "$link_phase"
 if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
@@ -514,7 +541,7 @@ if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false
     atomic_move "$work/history" "$prefix/release-history"
   fi
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
-  check_firecrawl_result
+  finish_install
   exit 0
 fi
 for cli in pr-watch golems-cli; do
@@ -563,7 +590,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
-check_firecrawl_result
+finish_install || : # The release is active: it gets its receipt before exit 80 below.
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then
@@ -572,6 +599,7 @@ if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
 else
   printf '%s\n' 'skills-sync receipt: unavailable (node or writer missing)'
 fi
+return "$design_status"
 }
 reconcile_skills() {
 in_catalog() {

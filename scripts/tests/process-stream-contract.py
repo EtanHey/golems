@@ -281,6 +281,13 @@ def main():
                         gem["transcript"] = line
                     files["gems-manifest.json"] = json.dumps(manifest, indent=2, ensure_ascii=False)
                 commands = step["commands"]
+                # A caption is drawn beside its clip, moved into place, and noted for the next run.
+                for item in commands:
+                    if item["command"] == "annotate-clip.sh":
+                        _, header, context, clip = item["argv"]
+                        folder, name = clip.rsplit("/", 1)
+                        item["argv"][3] = f"{folder}/.{name}.new.mp4"
+                        files[f"clips/.{name}.caption.json"] = json.dumps([header, context])
                 for i in range(len(commands)-1, -1, -1):
                     if commands[i]["command"] == "node" and commands[i]["argv"][0].endswith("stalker-complete-run.mjs"):
                         run = commands[i]["argv"][1]

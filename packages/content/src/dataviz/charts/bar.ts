@@ -3,6 +3,7 @@
  */
 
 import { escapeXml } from "../templates/svg-utils";
+import { gridLabels } from "./grid-labels";
 import { DEFAULT_DIMENSIONS, DEFAULT_THEME, type ChartDimensions, type ChartTheme, type DataPoint } from "./types";
 
 export interface BarChartOptions {
@@ -25,7 +26,8 @@ export function renderBarChart(opts: BarChartOptions): string {
   const { width, height, padding } = dim;
   const chartW = width - padding.left - padding.right;
   const chartH = height - padding.top - padding.bottom;
-  const maxVal = Math.max(...data.map((d) => d.value), 1);
+  const maxVal = Math.max(...data.map((d) => d.value), 0) || 1;
+  const ticks = gridLabels(0, maxVal);
 
   let bars = "";
   let labels = "";
@@ -38,7 +40,7 @@ export function renderBarChart(opts: BarChartOptions): string {
     // Grid lines
     for (let i = 0; i <= 4; i++) {
       const x = padding.left + (chartW * i) / 4;
-      const val = Math.round((maxVal * i) / 4);
+      const val = ticks[i];
       gridLines += `<line x1="${x}" y1="${padding.top}" x2="${x}" y2="${height - padding.bottom}" stroke="${theme.gridColor}" stroke-dasharray="4,4"/>`;
       gridLines += `<text x="${x}" y="${height - padding.bottom + 16}" fill="${theme.textMuted}" font-size="11" font-family="${theme.labelFont}" text-anchor="middle">${val}</text>`;
     }
@@ -70,7 +72,7 @@ export function renderBarChart(opts: BarChartOptions): string {
     // Grid lines
     for (let i = 0; i <= 4; i++) {
       const y = height - padding.bottom - (chartH * i) / 4;
-      const val = Math.round((maxVal * i) / 4);
+      const val = ticks[i];
       gridLines += `<line x1="${padding.left}" y1="${y}" x2="${width - padding.right}" y2="${y}" stroke="${theme.gridColor}" stroke-dasharray="4,4"/>`;
       gridLines += `<text x="${padding.left - 8}" y="${y + 4}" fill="${theme.textMuted}" font-size="11" font-family="${theme.labelFont}" text-anchor="end">${val}</text>`;
     }
