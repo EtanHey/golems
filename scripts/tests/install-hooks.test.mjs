@@ -653,7 +653,10 @@ test("refuses to rewrite a settings.json that is not canonical 2-space JSON", ()
 });
 
 test("E1 exclusion: the installer REFUSES every E1 hook even when the manifest names it", () => {
-  expect(E1_DELETED.length).toBeGreaterThanOrEqual(9);
+  expect(E1_DELETED).toEqual(expect.arrayContaining([
+    "concurrency-budget-gate", "monitor-law-gate", "idle-dwell-gate", "/tmp/.claude_voice_disabled",
+    "subagent_start.py", "subagent_stop.py", "post_tool_use_format.py", "orc-precompact-trigger.py",
+  ]));
   for (const name of E1_DELETED) {
     const fx = fixture();
     const m = manifestFor();
