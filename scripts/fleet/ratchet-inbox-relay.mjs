@@ -456,9 +456,17 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     }
   }
 }
-export function main(argv) {
+export function main(argv, { check = fileURLToPath(new URL('../sync/worker-setup.mjs', import.meta.url)), limit = 5 * 60000 } = {}) {
   if (argv.some(a => !['--dry-run', '--scheduled'].includes(a))) throw Error('usage: ratchet-inbox-relay.mjs [--dry-run] [--scheduled]');
-  return executeRelay({ path: `${homedir()}/.golems/ratchet/inbox-relay-state.json`, dry: argv.includes('--dry-run'), scheduled: argv.includes('--scheduled') });
+  const dry = argv.includes('--dry-run'), scheduled = argv.includes('--scheduled');
+  try { return executeRelay({ path: `${homedir()}/.golems/ratchet/inbox-relay-state.json`, dry, scheduled }); }
+  finally {
+    // The worker setup check rides along. It decides itself whether it is due; its result never counts here.
+    if (scheduled && !dry) {
+      const { error } = spawnSync(process.execPath, [check, '--daily'], { stdio: ['ignore', 'inherit', 'inherit'], timeout: limit, killSignal: 'SIGKILL' });
+      if (error) console.error(`worker setup check: ${error.code}`);
+    }
+  }
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { process.exitCode = main(process.argv.slice(2)); } catch { console.error('ratchet inbox relay failed; pending state retained; inspect source/state (no credentials logged)'); process.exitCode = 1; }

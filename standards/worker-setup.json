@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "rule": "What a lean Codex worker (T3 instance codex-worker) may load. Names are the keys in Codex's config.toml. Read by scripts/sync/worker-setup.mjs once a day; anything a worker loads that is not here is named in its line. Add a name when workers need it, otherwise switch it off in the instance's launchArgs on both Macs.",
+  "mcp_servers": ["brainlayer", "voicelayer", "exa", "firecrawl", "codex_app", "openaiDeveloperDocs"],
+  "plugins": []
+}
