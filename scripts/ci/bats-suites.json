@@ -57,6 +57,7 @@
     "test-worktree-gc-r2f.bats",
     "test-worktree-gc-redteam.bats",
     "test-worktree-gc-report.bats",
+    "test-worktree-gc-retry.bats",
     "test-worktree-gc-t3-settled.bats",
     "test-worktree-gc-sibling.bats",
     "test-worktree-gc-wiring.bats",
