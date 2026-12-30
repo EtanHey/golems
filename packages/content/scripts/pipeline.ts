@@ -3,7 +3,7 @@
  * Pipeline Intelligence CLI
  *
  * Usage:
- *   bun run pipeline route "Create a weekly job market infographic"
+ *   bun run pipeline route "Create a BrainLayer store counts infographic"
  *   bun run pipeline route "Animated code demo of the new API" --execute
  *   bun run pipeline list
  */
@@ -26,7 +26,7 @@ Commands:
     List all available pipelines.
 
 Examples:
-  bun run pipeline route "Weekly job market bar chart"
+  bun run pipeline route "BrainLayer store counts chart"
   bun run pipeline route "Animated code demo" --execute
   bun run pipeline route "Generate a meme about TypeScript" --format png
 `);
@@ -61,6 +61,11 @@ async function main() {
         project,
       });
 
+      if (!result.success || !result.steps.length) {
+        console.error(`Routing failed: ${result.reasoning || "No pipeline selected. Try a different idea."}`);
+        process.exit(1);
+      }
+
       console.log(`Confidence: ${(result.confidence * 100).toFixed(0)}%`);
       console.log(`Multi-pipeline: ${result.isMultiPipeline ? "yes" : "no"}`);
       console.log(`Reasoning: ${result.reasoning}`);
@@ -84,6 +89,11 @@ async function main() {
 
         if (execResult.success) {
           for (const output of execResult.outputs) {
+            if (output.pipelineId === "remotion" && !output.outputPath && output.outputBase64) {
+              const extension = output.mimeType === "image/gif" ? "gif" : output.mimeType === "image/png" ? "png" : "mp4";
+              output.outputPath = `out/remotion-${crypto.randomUUID()}.${extension}`;
+              await Bun.write(output.outputPath, Buffer.from(output.outputBase64, "base64"));
+            }
             if (!output.outputPath?.trim() && !output.outputBase64?.trim()) {
               console.error(`Execution failed: ${output.pipelineId} returned no file or data`);
               process.exit(1);

@@ -62,6 +62,12 @@ export async function executePlan(
     try {
       const stepStart = Date.now();
       const output = await executeStep(step, serviceUrl, context, outputs);
+      if (!output.outputPath?.trim() && !output.outputBase64?.trim()) {
+        return {
+          success: false, outputs, totalDurationMs: Date.now() - startTime,
+          error: `${step.pipelineId} returned no file or data`,
+        };
+      }
       output.durationMs = Date.now() - stepStart;
       outputs.push(output);
     } catch (err) {
@@ -156,7 +162,10 @@ function renderProps(step: PipelineStep, previous?: StepOutput) {
   }
 
   const props = resolve(step.params.inputProps ?? {}) as Record<string, unknown>;
-  if (step.input === "$previous" && !referenced) props.input = resolve(step.input);
+  if (step.input === "$previous" && !referenced) {
+    if (!previous) throw new Error("Missing previous output");
+    throw new Error("Place $previous in params.inputProps at the scene property that consumes it");
+  }
   return props;
 }
 
@@ -182,11 +191,15 @@ function buildRequestBody(
       };
 
     case "remotion":
+      if (!["mp4", "gif", "png"].includes(step.outputFormat)) {
+        throw new Error("Choose mp4, gif or png for Remotion");
+      }
       return {
         compositionId: params.compositionId ?? "CodeShowcase",
         inputProps: renderProps(step, previousOutputs.at(-1)),
+        format: step.outputFormat,
         outputPath: context.outputDir
-          ? `${context.outputDir}/${step.pipelineId}-output.mp4`
+          ? `${context.outputDir}/remotion-${crypto.randomUUID()}.${step.outputFormat}`
           : undefined,
       };
 
