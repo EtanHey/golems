@@ -29,6 +29,11 @@ def eventually(predicate, seconds=20):
     return False
 
 
+def written(path):
+    """The shell makes the file first and puts the number in a moment later."""
+    return path.exists() and bool(path.read_text().strip())
+
+
 class MonitorCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=PARENT)
@@ -67,7 +72,7 @@ class MonitorCase(unittest.TestCase):
 
     def ready_run(self):
         path = self.root / 'state/fixture/run.lock/owner.pid'
-        self.assertTrue(eventually(path.exists), 'run never acquired its lock')
+        self.assertTrue(eventually(lambda: written(path)), 'run never acquired its lock')
         pid = int(path.read_text())
         self.pids.append(pid)
         return pid
@@ -111,7 +116,7 @@ class OwnerExit(MonitorCase):
         pidfile = self.root / 'child.pid'
         script = ' '.join(map(shlex.quote, command)) + ' & echo $! > ' + shlex.quote(str(pidfile)) + '; wait'
         owner = self.spawn(['/bin/bash', '-c', script])
-        self.assertTrue(eventually(pidfile.exists))
+        self.assertTrue(eventually(lambda: written(pidfile)))
         pid = int(pidfile.read_text())
         self.pids.append(pid)
         return owner, pid
@@ -166,7 +171,7 @@ class OwnerExit(MonitorCase):
                               'fork() and exit; setsid() >= 0 or die $!; exec @ARGV or die $!',
                               '/bin/bash', '-c', script])
         self.assertEqual(launcher.wait(timeout=PROCESS_TIMEOUT), 0)
-        self.assertTrue(eventually(ownerfile.exists))
+        self.assertTrue(eventually(lambda: written(ownerfile)))
         owner = int(ownerfile.read_text())
         self.pids.append(owner)
         pid = self.ready_run()
