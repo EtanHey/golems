@@ -53,9 +53,16 @@ function formatTime(d: Date): string {
 }
 
 async function getDateEvents(dateStr: string) {
-  const start = new Date(`${dateStr}T00:00:00+02:00`);
-  const end = new Date(`${dateStr}T23:59:59+02:00`);
-  return getEvents(start, end);
+  const hour = new Intl.DateTimeFormat("en-GB", {
+    timeZone: TIMEZONE, hour: "2-digit", hourCycle: "h23",
+  });
+  const midnight = (utcDate: number) => {
+    // 20:00 UTC is still the previous evening in Jerusalem, before either clock change.
+    const evening = utcDate - 4 * 3600000;
+    return new Date(evening + (24 - Number(hour.format(evening))) * 3600000);
+  };
+  const day = Date.parse(`${dateStr}T00:00:00Z`);
+  return getEvents(midnight(day), midnight(day + 86400000));
 }
 
 // --- Commands ---

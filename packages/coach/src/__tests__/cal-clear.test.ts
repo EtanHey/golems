@@ -1,5 +1,35 @@
 import { expect, test } from "bun:test";
 
+for (const [day, start, end] of [
+  ["2026-07-15", "2026-07-14T21:00", "2026-07-15T21:00"],
+  ["2026-01-15", "2026-01-14T22:00", "2026-01-15T22:00"],
+  ["2026-03-27", "2026-03-26T22:00", "2026-03-27T21:00"],
+  ["2026-10-25", "2026-10-24T21:00", "2026-10-25T22:00"],
+]) {
+  test(`show queries Jerusalem midnight to next midnight on ${day}`, () => {
+    const run = Bun.spawnSync({
+      cmd: [process.execPath, "-e", `
+        import { mock } from "bun:test";
+        mock.module("@golems/shared/lib/load-env", () => ({}));
+        mock.module("./packages/coach/src/calendar-client", () => ({
+          getEvents: async (start, end) => {
+            console.log(start.toISOString(), end.toISOString());
+            return [];
+          },
+          getDayEvents() {}, createEvent() {}, deleteEvent() {},
+        }));
+        process.argv = ["bun", "cal.ts", "show", process.env.DAY];
+        await import("./packages/coach/scripts/cal.ts");
+      `],
+      cwd: new URL("../../../../", import.meta.url).pathname,
+      env: { DAY: day, TZ: "UTC" },
+      timeout: 15000,
+    });
+    expect(run.exitCode).toBe(0);
+    expect(run.stdout.toString()).toContain(`${start}:00.000Z ${end}:00.000Z`);
+  }, 20000);
+}
+
 for (const [day, offset] of [
   ["2026-01-15", "+02:00"],
   ["2026-07-15", "+03:00"],
