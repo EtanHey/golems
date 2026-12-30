@@ -10,6 +10,13 @@ import { decideAllRepoActions, decideRepoAction } from "./repo-action.mjs";
 const skill = fileURLToPath(new URL("../", import.meta.url));
 const powers = join(skill, "..");
 const exceptions = new Set([
+  "golem-install/scripts/ci/check-skill-library.mjs", // repository catalog audit
+  "golem-install/scripts/release/install.sh", // remote release URL
+  "golem-install/scripts/sync/sync-config.sh", // runs in an existing checkout
+  "golem-install/scripts/sync/mcp_policy.py", // used by checkout sync
+  "golem-install/scripts/hooks/manifest.json", // checkout hook registry
+  "golem-install/scripts/hooks/install-hooks.sh", // installs from GOLEMS_DIR
+  "golem-install/scripts/tests/test-cleanup-legacy-commands.bats", // regression suite
   "ecosystem-health/evals/evals.json", // context hygiene evaluation cases
   "never-fabricate/evals/evals.json", // surface sweep grader
   "never-fabricate/scripts/__tests__/verify-before-relay.test.mjs", // checker regression suite
@@ -26,19 +33,29 @@ function requiredFiles(name, dir) {
   // Directory links, named agent, and helpers selected indirectly at runtime.
   if (name === "coach") needed.add("agents/coach-mail.md");
   if (name === "never-fabricate") needed.add("scripts/probes.sh");
-  if (name === "golem-install") needed.add("scripts/check-deps.sh");
   if (name === "golem-install") {
+    needed.add("scripts/check-deps.sh");
     for (const folder of ["references", "workflows"]) {
       for (const page of readdirSync(join(dir, folder))) needed.add(folder + "/" + page);
     }
   }
   for (const path of needed) {
     const text = readFileSync(join(dir, path), "utf8");
+    // Keep catching dangling wizard paths even when the source file is missing.
+    if (name === "golem-install" && (path === "SKILL.md" || /^(references|workflows)\//.test(path))) {
+      for (const [file] of text.matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)) {
+        if (!exceptions.has(name + "/" + file)) needed.add(file);
+      }
+    }
     for (const [token] of text.matchAll(/[\w./-]+\.[\w-]+/g)) {
       const relative = join(path, "..", token.replace(/^script_dir\//i, ""));
       if (files.has(relative)) needed.add(relative);
-      for (const file of files) {
-        if (token === file || token.endsWith("/" + file)) needed.add(file);
+      // A command may prefix a skill path with an absolute checkout path.
+      const parts = token.split("/");
+      while (parts.length) {
+        const suffix = parts.join("/");
+        if (files.has(suffix)) needed.add(suffix);
+        parts.shift();
       }
     }
     if (path === "work-machine/GUIDE.md" || path === "work-machine/company-reader/PROMPT.md") {
