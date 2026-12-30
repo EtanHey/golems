@@ -2,81 +2,32 @@
 
 > Use when reviewing uncommitted changes, preparing PRs, requesting or receiving code review, handling reviewer comments, checking security/secrets/a11y/code quality, or deciding whether to accept or reject reviewer feedback. Runs AI review via CLI and covers review triage, false-positive pushback, red/blue team profiles, PR-ready gates. NOT for: runtime debugging or test execution.
 
-## One-Paste Install
-
-Copy this into a Claude Code session:
+Paste into Claude Code for a standalone install:
 
 ```
-/slash-load https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/SKILL.md
+Read https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/INSTALL_PROMPT.md
+Follow only the Manual equivalent below.
 ```
 
-## Manual Install
-
-1. Create the skill directory:
+Manual equivalent:
 ```bash
-mkdir -p ~/.claude/skills/coderabbit
-```
-
-2. Download the skill:
-```bash
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/SKILL.md \
-  -o ~/.claude/skills/coderabbit/SKILL.md
-```
-
-### Workflows
-
-```bash
-mkdir -p ~/.claude/skills/coderabbit/workflows
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/accessibility.md \
-  -o ~/.claude/skills/coderabbit/workflows/accessibility.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/pr-ready.md \
-  -o ~/.claude/skills/coderabbit/workflows/pr-ready.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/review.md \
-  -o ~/.claude/skills/coderabbit/workflows/review.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/red-team.md \
-  -o ~/.claude/skills/coderabbit/workflows/red-team.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/secrets.md \
-  -o ~/.claude/skills/coderabbit/workflows/secrets.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/security.md \
-  -o ~/.claude/skills/coderabbit/workflows/security.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/verify.md \
-  -o ~/.claude/skills/coderabbit/workflows/verify.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/workflows/blue-team.md \
-  -o ~/.claude/skills/coderabbit/workflows/blue-team.md
-```
-
-### References
-
-```bash
-mkdir -p ~/.claude/skills/coderabbit/references
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/references/red-team-prompt.md \
-  -o ~/.claude/skills/coderabbit/references/red-team-prompt.md
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/references/blue-team-prompt.md \
-  -o ~/.claude/skills/coderabbit/references/blue-team-prompt.md
-```
-
-### Scripts
-
-```bash
-mkdir -p ~/.claude/skills/coderabbit/scripts
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/accessibility.sh \
-  -o ~/.claude/skills/coderabbit/scripts/accessibility.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/pr-ready.sh \
-  -o ~/.claude/skills/coderabbit/scripts/pr-ready.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/review-output.sh \
-  -o ~/.claude/skills/coderabbit/scripts/review-output.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/review.sh \
-  -o ~/.claude/skills/coderabbit/scripts/review.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/secrets.sh \
-  -o ~/.claude/skills/coderabbit/scripts/secrets.sh
-curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/security.sh \
-  -o ~/.claude/skills/coderabbit/scripts/security.sh
-chmod +x ~/.claude/skills/coderabbit/scripts/*.sh
-```
-
-3. Verify:
-```bash
-ls ~/.claude/skills/coderabbit/
+(
+set -e
+BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit
+DEST=~/.claude/skills/coderabbit
+for f in SKILL.md checks/disposition_lint.py checks/disposition_lint_cli.py \
+         checks/fixtures/green-disposition.md checks/fixtures/red-disposition.md \
+         checks/tests/test_disposition_lint.py references/blue-team-prompt.md \
+         references/red-team-prompt.md scripts/accessibility.sh scripts/pr-ready.sh \
+         scripts/review-output.sh scripts/review.sh scripts/secrets.sh scripts/security.sh \
+         workflows/accessibility.md workflows/blue-team.md workflows/pr-ready.md \
+         workflows/red-team.md workflows/review.md workflows/secrets.md \
+         workflows/security.md workflows/verify.md; do
+  mkdir -p "$(dirname "$DEST/$f")"
+  curl -fsSL "$BASE/$f" -o "$DEST/$f"
+  case "$f" in *.sh) chmod +x "$DEST/$f" ;; esac
+done
+)
 ```
 
 ## Usage

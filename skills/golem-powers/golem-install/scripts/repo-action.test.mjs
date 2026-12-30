@@ -8,68 +8,101 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { decideAllRepoActions, decideRepoAction } from "./repo-action.mjs";
 
 const skill = fileURLToPath(new URL("../", import.meta.url));
-const read = (file) => readFileSync(join(skill, file), "utf8");
+const powers = join(skill, "..");
+// Files a person who installs one skill does not need.
+const repositoryOnly = new Set([
+  "golem-install/scripts/refresh-vendor.mjs", // run by the repository's update workflow
+  "golem-install/work-machine/hooks/check-hook.mjs", // helper of the hook tests
+  "golem-install/work-machine/hooks/guard-shared.mjs", // source of the code already inside each hook
+  "golem-install/work-machine/hooks/sync-guard-shared.mjs", // copies that source into the hooks
+  "pr-loop/scripts/visual-proof-tables.mjs", // used by the repository's own UI check
+]);
+// Tests and evals run in the repository and are left out, except these: the coderabbit page tells its reader to run them.
+const wantedTests = new Set([
+  "coderabbit/checks/fixtures/green-disposition.md",
+  "coderabbit/checks/fixtures/red-disposition.md",
+  "coderabbit/checks/tests/test_disposition_lint.py",
+]);
+// Paths the wizard pages name in a full checkout or in this guide itself.
+const checkoutPaths = new Set([
+  "scripts/ci/check-skill-library.mjs", // repository catalog audit
+  "scripts/release/install.sh", // remote release URL
+  "scripts/sync/sync-config.sh", // runs in an existing checkout
+  "scripts/sync/mcp_policy.py", // used by checkout sync
+  "scripts/hooks/manifest.json", // checkout hook registry
+  "scripts/hooks/install-hooks.sh", // installs from GOLEMS_DIR
+  "scripts/tests/test-cleanup-legacy-commands.bats", // regression suite
+]);
 
-function wizardDownloads() {
-  const section = read("INSTALL_PROMPT.md").split("## Wizard Bundle (no clone)")[1].split("\n## ")[0];
-  const [prompt, manual] = section.split("Manual equivalent:");
-  const lists = [...manual.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
-  const files = (source) => lists.filter(([, , from]) => from === source)
-    .flatMap(([, paths]) => paths.trim().split(/\s+/));
-  const local = files("BASE");
-  const root = files("RAW");
-  if (manual.includes('curl -fsSL "$BASE/SKILL.md" -o "$DEST/SKILL.md"')) local.push("SKILL.md");
-  return { prompt, local, root };
+// Every tracked file of the skill counts, whether or not a page names it.
+function requiredFiles(name, dir) {
+  const { stdout, status } = spawnSync("git", ["-C", dir, "ls-files", "-z"], { encoding: "utf8" });
+  expect(status).toBe(0);
+  const files = stdout.split("\0").filter((path) => path && !repositoryOnly.has(name + "/" + path)
+    && (wantedTests.has(name + "/" + path)
+      || !/(^|\/)(evals|tests|__tests__|fixtures)\/|\.test\.\w+$|^(INSTALL_PROMPT|README)\.md$/.test(path)));
+  if (name !== "golem-install") return files;
+  // A wizard page may not name a file that is gone.
+  const pages = files.filter((path) => path === "SKILL.md" || /^(references|workflows)\//.test(path));
+  const named = pages.flatMap((page) => [...readFileSync(join(dir, page), "utf8")
+    .matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)].map(([path]) => path));
+  const linked = ["work-machine/GUIDE.md", "work-machine/company-reader/PROMPT.md"]
+    .flatMap((page) => [...readFileSync(join(dir, page), "utf8").matchAll(/\]\((?!https?:|#)([^)#]+)/g)]
+      .map(([, link]) => join(page, "..", link)));
+  return [...new Set([...files, ...linked, ...named.filter((path) => !checkoutPaths.has(path))])];
 }
 
-test("the no-clone wizard downloads the skill pages and their runtime files", () => {
-  const { prompt, local, root } = wizardDownloads();
-  const checkoutOnly = new Set([
-    "scripts/ci/check-skill-library.mjs", // repository catalog audit
-    "scripts/release/install.sh", // remote release URL
-    "scripts/sync/sync-config.sh", // runs in an existing checkout
-    "scripts/sync/mcp_policy.py", // used by checkout sync
-    "scripts/hooks/manifest.json", // checkout hook registry
-    "scripts/hooks/install-hooks.sh", // installs from GOLEMS_DIR
-    "scripts/tests/test-cleanup-legacy-commands.bats", // regression suite
-  ]);
-  const pages = ["SKILL.md", ...["references", "workflows"].flatMap((dir) =>
-    readdirSync(join(skill, dir)).map((name) => dir + "/" + name))];
-  const needed = new Set([...pages, "scripts/check-deps.sh"]);
-  for (const page of pages) {
-    for (const [path] of read(page).matchAll(/\b(?:scripts|references|workflows|work-machine)\/[\w./-]+\.\w+/g)) {
-      if (!checkoutOnly.has(path)) needed.add(path);
-    }
+const guides = readdirSync(powers).filter((name) => statSync(join(powers, name)).isDirectory()
+  && readdirSync(join(powers, name)).includes("INSTALL_PROMPT.md"));
+
+function downloads(guide) {
+  const lists = [...guide.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+(?:mkdir .*?\s+)?curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
+  const paths = (source) => lists.filter(([, , from]) => from === source)
+    .flatMap(([, files]) => files.trim().split(/\s+/));
+  return { lists, local: paths("BASE"), root: paths("RAW") };
+}
+
+const missingFiles = (name, guide) => requiredFiles(name, join(powers, name))
+  .filter((path) => !downloads(guide).local.includes(path));
+
+test("a guide that drops a needed file is named with that file", () => {
+  expect(guides.length).toBeGreaterThan(10);
+  for (const name of guides) {
+    const guide = readFileSync(join(powers, name, "INSTALL_PROMPT.md"), "utf8");
+    const dropped = requiredFiles(name, join(powers, name)).at(-1);
+    expect(missingFiles(name, guide.replace(dropped, "")), name).toEqual([dropped]);
   }
-  for (const page of ["work-machine/GUIDE.md", "work-machine/company-reader/PROMPT.md"]) {
-    for (const [, link] of read(page).matchAll(/\]\((?!https?:|#)([^)#]+)/g)) {
-      needed.add(join(page, "..", link));
-    }
-  }
-  for (const path of needed) {
-    if (path.startsWith("scripts/")) {
-      for (const [, name] of read(path).matchAll(/(?:from ["']\.\/|\$script_dir\/)([\w-][\w.-]*)/gi)) {
-        needed.add("scripts/" + name);
-      }
-    }
-    if (path.startsWith("work-machine/hooks/")) needed.add(path.replace(/\.mjs$/, ".samples.json"));
-  }
-  expect([...needed].filter((path) => !local.includes(path))).toEqual([]);
-  expect(root).toEqual(expect.arrayContaining([
-    "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
-    "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
-    "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
-  ]));
-  expect(prompt).toContain("Manual equivalent");
 });
 
-test("every file the no-clone wizard downloads exists once in the repository", () => {
-  const { local, root } = wizardDownloads();
-  expect(local.length).toBeGreaterThan(30);
-  expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
-  for (const path of local) expect(statSync(join(skill, path)).isFile()).toBe(true);
-  for (const path of root) expect(statSync(join(skill, "../../..", path)).isFile()).toBe(true);
+test("a guide with one download command per file is not read as complete", () => {
+  const guide = 'curl -sL "https://example.com/SKILL.md" -o ~/.claude/skills/whats-new/SKILL.md';
+  expect(missingFiles("whats-new", guide)).toContain("SKILL.md");
 });
+
+for (const name of guides) {
+  const dir = join(powers, name);
+  test(name + " no-clone guide covers pages and runtime files", () => {
+    const guide = readFileSync(join(dir, "INSTALL_PROMPT.md"), "utf8");
+    expect(guide.match(/curl /g)?.length, name + " needs one shared download list")
+      .toBe(name === "golem-install" ? 2 : 1);
+    expect(guide).toContain("/" + name + "/INSTALL_PROMPT.md");
+    const { lists, local, root } = downloads(guide);
+    const missing = missingFiles(name, guide);
+    expect(missing, name + " missing " + missing.join(", ")).toEqual([]);
+    expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
+    for (const path of local) expect(statSync(join(dir, path)).isFile()).toBe(true);
+    for (const path of root) expect(statSync(join(powers, "../..", path)).isFile()).toBe(true);
+    expect(guide.match(/curl /g)?.length).toBe(lists.length);
+    if (name === "golem-install") {
+      expect(guide).toContain("Manual equivalent");
+      expect(root).toEqual(expect.arrayContaining([
+        "release-gate.json", "scripts/model-roles.mjs", "scripts/ci/check-model-role-drift.mjs",
+        "standards/model-roles.json", "standards/model-roles.schema.json", "config/codex/config.toml",
+        "config/codex/agents/recon.toml", "config/codex/agents/packet.toml",
+      ]));
+    }
+  });
+}
 
 const manifest = {
   repositories: {

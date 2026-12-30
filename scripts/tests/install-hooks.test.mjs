@@ -24,7 +24,7 @@ const realManifest = JSON.parse(readFileSync(path.join(here, "..", "hooks", "man
 // Copy the cross-directory dependencies of the standalone installer fixtures.
 const sourceRoot = path.resolve(here, "../..");
 const launchdSupport = JSON.parse(readFileSync(path.join(sourceRoot, 'scripts/release/shipped-paths.json'), 'utf8')).support.filter(file => file.startsWith('launchd/'));
-const installerSupport = [...launchdSupport, 'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs'];
+const installerSupport = [...launchdSupport, 'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs', 'scripts/hooks/retired-hooks.mjs'];
 function copyInstallerSupport(destinationRoot) {
   for (const file of installerSupport) {
     mkdirSync(path.dirname(path.join(destinationRoot, file)), { recursive: true });
@@ -2602,6 +2602,38 @@ function retiredFixture() {
   return { fx, hooksDir, retired, foreign };
 }
 
+function retiringPin(hooks) {
+  const fx = pinnedManifestFixture(), file = path.join(fx.repo, "standards/retired-layers.json");
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ layers: [{ hooks }] }));
+  commitManifest(fx);
+  writeFileSync(file, JSON.stringify({ layers: [{}] }));
+  return fx;
+}
+test("checkout retires only scripts named by the pin and keeps their files", () => {
+  const name = "cmux-self-register.py", fx = retiringPin([name]);
+  const file = path.join(fx.home, ".claude/hooks", name);
+  writeFileSync(file, "keep");
+  const keep = [EXTERNAL, ...[`cat ${file}`, `python3 -c ${file}`, `sh -s ${file}`, `python3 "${file}".bak`,
+    `python3 /other/${name}`, `python3 /foreign.py ${file}`].map(hookCmd)];
+  const before = JSON.stringify({ hooks: { SessionStart: [{ hooks: [...keep, hookCmd(`python3 -B "${file}"`)] }] } }, null, 2) + "\n";
+  writeFileSync(fx.settingsPath, before);
+  expect(runDefault(fx).out).toContain(`would remove retired registration: ${name}`);
+  expect(runDefault(fx, "--status").out).toContain(`retired-registered: ${name}`);
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
+  const result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  expect(result.out).toContain(`removing retired registration: ${name}`);
+  expect(JSON.parse(readFileSync(fx.settingsPath)).hooks.SessionStart).toEqual([{ hooks: keep }]);
+  expect(readFileSync(file, "utf8")).toBe("keep");
+});
+test("checkout rejects a retired path before installing the pin", () => {
+  const fx = retiringPin(["../foreign.py"]);
+  const result = runDefault(fx, "--apply");
+  expect(result.status).not.toBe(0);
+  expect(result.out).toContain("retired-layers.json");
+  expect(existsSync(live(fx))).toBe(false);
+});
 test("removed external SessionStart registration stays visible and untouched", () => {
   const { fx, foreign } = retiredFixture();
   for (const args of [[], ["--apply"], ["--status"]]) {

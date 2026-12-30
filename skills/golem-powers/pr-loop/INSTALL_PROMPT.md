@@ -2,40 +2,29 @@
 
 > The complete PR loop — branch, implement, test, commit, push, PR, WAIT FOR REVIEW, fix, merge, cleanup (ending in a CLEANUP RECEIPT). Includes PR creation and review comment fetching. Use whenever creating a PR or finishing work. This is NOT optional. Every change goes through this loop. No exceptions.
 
-## One-Paste Install
-
-Copy this into a Claude Code session:
+Paste into Claude Code for a standalone install:
 
 ```
-/slash-load https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/pr-loop/SKILL.md
+Read https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/pr-loop/INSTALL_PROMPT.md
+Follow only the Manual equivalent below.
 ```
 
-## Manual Install
-
-1. Create the skill directory:
+Manual equivalent:
 ```bash
-mkdir -p ~/.claude/skills/pr-loop
-```
-
-2. Download the skill:
-```bash
-curl -fsSL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/pr-loop/SKILL.md \
-  -o ~/.claude/skills/pr-loop/SKILL.md
-```
-
-3. Fetch the references:
-```bash
-mkdir -p ~/.claude/skills/pr-loop/references
+(
 set -e
-for ref in dispatch-and-handoffs github-identity merge-and-verification pr-creation review-loop; do
-  curl -fsSL "https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/pr-loop/references/${ref}.md" \
-    -o "$HOME/.claude/skills/pr-loop/references/${ref}.md"
+BASE=https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/pr-loop
+DEST=~/.claude/skills/pr-loop
+for f in SKILL.md adapters/capabilities.yaml adapters/claude.md adapters/codex.md \
+         references/dispatch-and-handoffs.md references/full-stop.md \
+         references/github-identity.md references/merge-and-verification.md \
+         references/pr-creation.md references/proof-validity.md references/review-loop.md \
+         references/ui-review-checklist.md scripts/visible-markdown.mjs \
+         scripts/visual-proof-check.mjs scripts/visual-proof-globs.json; do
+  mkdir -p "$(dirname "$DEST/$f")"
+  curl -fsSL "$BASE/$f" -o "$DEST/$f"
 done
-```
-
-4. Verify:
-```bash
-ls ~/.claude/skills/pr-loop/ ~/.claude/skills/pr-loop/references/
+)
 ```
 
 ## Usage

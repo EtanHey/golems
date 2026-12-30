@@ -177,27 +177,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/coderabbit/INSTALL_PROMPT.md",
-      "marker": "-o ~/.claude/skills/coderabbit/workflows/review.md",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/coderabbit/INSTALL_PROMPT.md",
-      "marker": "-o ~/.claude/skills/coderabbit/scripts/review-output.sh",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/coderabbit/INSTALL_PROMPT.md",
-      "marker": "-o ~/.claude/skills/coderabbit/scripts/review.sh",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/coderabbit/SKILL.md",
       "marker": "coderabbit review --agent   # Codex/AI-agent local review output",
       "class": "FALSE POSITIVE",
@@ -531,13 +510,6 @@
       "marker": "| R3 | `claude-fable-5-2` (Fable 5.2), from an apex lead |",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/pr-loop/INSTALL_PROMPT.md",
-      "marker": "mkdir -p ~/.claude/skills/pr-loop/references",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
       "count": 1
     },
     {

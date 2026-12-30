@@ -264,7 +264,7 @@ def transport_inputs(payload):
     return [payload, synthetic]
 
 
-def guardian_inputs(payload):
+def guardian_inputs(payload, *, native=True):
     if payload["tool_name"] != "apply_patch":
         return [payload]
     # Reuse tmp-block's existing patch header parser; project writes into the
@@ -277,7 +277,19 @@ def guardian_inputs(payload):
     paths = list(dict.fromkeys(m.group(2) for m in module._APPLY_PATCH_TARGET_RE.finditer(command)))
     if len(paths) > 64:
         raise InputTooLarge("patch budget exceeded")
-    return [{**payload, "tool_name": "Write", "tool_input": {"file_path": p}} for p in paths]
+    # A projected Write loses the distinction between updating and removing a
+    # file. Keep it for each target, including both ends of moves and repeats.
+    updates = {}
+    for section in _patch_files(payload["tool_input"]["command"]):
+        path, move = section["path"], section["move"]
+        updates[path] = (updates.get(path, native) and section["op"] == "Update" and move is None
+                         and not section["invalid"])
+        if move:
+            updates[move] = False
+    # Codex names files relative to the patch's folder; the guardian's update exception needs the whole path.
+    return [{**payload, "tool_name": "Write", "tool_input": {
+        "file_path": os.path.join(payload["cwd"], p) if updates.get(p) else p,
+        "patch_update": updates.get(p, False)}} for p in paths]
 
 
 _PATCH_FILE = re.compile(r"\*\*\*[^\S\n]+(Add|Update|Delete) File:[^\S\n]*(.+?)[^\S\n]*")
@@ -692,7 +704,7 @@ def evaluate():
         if gate == "human-confirm" and item["tool_name"] == "Write" and isinstance(item["tool_input"], list):
             command.append("--write-batch")
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
-            data = guardian_inputs(item)
+            data = guardian_inputs(item, native=item is p)
             if not data:
                 continue
             command = [sys.executable, *ISOLATED, str(Path(__file__).resolve()), "--guardian-batch"]

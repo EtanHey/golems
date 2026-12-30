@@ -73,6 +73,75 @@ def test_secret_edit_kept_refused(tmp_path):
     assert hook(tmp_path, 'Edit', file_path=str(tmp_path / '.env'), old_string='a', new_string='b') == 2
 
 
+SCRIPT = 'skills/golem-powers/coderabbit/scripts/secrets.sh'
+PAGE = 'skills/golem-powers/coderabbit/workflows/secrets.md'
+
+
+def scan_git(root, *args):
+    subprocess.run(['git', *args], cwd=root, check=True,
+                   env={'PATH': os.defpath, 'HOME': str(root), 'GIT_CONFIG_NOSYSTEM': '1'})
+
+
+def scan_file(root, relative=SCRIPT, *, tracked=True):
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('old\n')
+    if tracked:
+        scan_git(root, 'init', '-q')
+        scan_git(root, 'add', '--', relative)
+    return path
+
+
+def test_tracked_scan_script_edit(tmp_path):
+    path = scan_file(tmp_path)
+    assert hook(tmp_path, 'Edit', file_path=str(path), old_string='old', new_string='new') == 0
+
+
+def test_tracked_scan_page_write(tmp_path):
+    assert hook(tmp_path, 'Write', file_path=str(scan_file(tmp_path, PAGE)), content='new') == 0
+
+
+@pytest.mark.parametrize('relative', ['extra/' + SCRIPT, SCRIPT.replace('scripts', 'Scripts'),
+                                      SCRIPT.replace('secrets.sh', 'Secrets.sh'),
+                                      SCRIPT.replace('secrets.sh', 'secrets.json')])
+def test_scan_lookalike_refused(tmp_path, relative):
+    assert hook(tmp_path, 'Write', file_path=str(scan_file(tmp_path, relative)), content='new') == 2
+
+
+def test_scan_requires_tracking(tmp_path):
+    path = scan_file(tmp_path, tracked=False)
+    assert hook(tmp_path, 'Write', file_path=str(path), content='new') == 2
+    scan_git(tmp_path, 'init', '-q')
+    assert hook(tmp_path, 'Write', file_path=str(path), content='new') == 2
+
+
+@pytest.mark.parametrize('part', ['file', 'parent', 'missing', 'directory', 'broken-index', 'nested-repo'])
+def test_scan_unverified_target_refused(tmp_path, part):
+    path = scan_file(tmp_path)
+    if part in ('file', 'parent'):
+        link = path if part == 'file' else path.parent
+        target = link.rename(tmp_path / 'other')
+        link.symlink_to(target)
+    elif part == 'broken-index':
+        (tmp_path / '.git/index').write_bytes(b'invalid')
+    elif part == 'nested-repo':
+        scan_git(path.parent, 'init', '-q')
+    else:
+        path.unlink()
+        if part == 'directory':
+            path.mkdir()
+    assert hook(tmp_path, 'Write', file_path=str(path), content='new') == 2
+
+
+def test_scan_requires_absolute_edit_or_write(tmp_path):
+    path = scan_file(tmp_path)
+    for spelling in (SCRIPT, str(tmp_path / 'skills/..' / SCRIPT)):
+        assert hook(tmp_path, 'Edit', file_path=spelling, old_string='old', new_string='new') == 2
+    assert hook(tmp_path, 'NotebookEdit', file_path=str(path)) == 2
+    for command in ('printf x > ' + SCRIPT, 'mv ' + SCRIPT + ' other', 'rm ' + SCRIPT):
+        assert hook(tmp_path, 'Bash', command=command) == 2
+
+
 def test_sensitive_numeric_default_stays_refused(tmp_path):
     subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
     schema = tmp_path / '.env.schema'
