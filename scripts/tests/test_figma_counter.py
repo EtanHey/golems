@@ -21,11 +21,16 @@ class CounterTest(unittest.TestCase):
 
                 def check(*args):
                     return subprocess.check_output(
-                        ["bash", CHECK, *args], text=True,
+                        ["bash", CHECK, *args], text=True, timeout=15,
                         env={"PATH": os.environ["PATH"], "FIGMA_LOOP_DIR": str(folder)},
                     )
 
-                check("init", "Button")
+                component = 'Button "Save"\\large\nactive'
+                node_id = 'node "1"\\2\n3'
+                check("init", component, node_id)
+                initial = json.loads(state.read_text())
+                self.assertEqual(initial["component"], component)
+                self.assertEqual(initial["nodeId"], node_id)
                 check("pass")
                 check("pass")
                 check("fail", reason)

@@ -38,6 +38,33 @@ teardown() {
   done
 }
 
+run_review_wrapper() {
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE"' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  chmod +x "$TEST_ROOT/git" "$TEST_ROOT/cr"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" CODE="$2" MESSAGE="$3" \
+    bash "$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$1.sh"
+}
+
+@test "review rejects unfinished reviews and closes the fence" {
+  for code in 1 0; do
+    run_review_wrapper review "$code" "Rate limit exceeded"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$output" != *"Review completed"* ]] || return 1
+    [ "$(grep -cx '```' <<< "$output")" -eq 2 ]
+  done
+}
+
+@test "review shows finished text inside one fence" {
+  for body in "Review complete" "Hardcoded token in config"; do
+    run_review_wrapper review 0 "$body"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *$'```\n'"$body"$'\n```'* ]] || return 1
+    [ "$(grep -cx '```' <<< "$output")" -eq 2 ]
+  done
+}
+
 @test "filtered reviews report interrupted checks" {
   printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE" >&2' 'exit "$CODE"' > "$TEST_ROOT/cr"
   printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"

@@ -3,6 +3,7 @@
  */
 
 import { escapeXml } from "../templates/svg-utils";
+import { gridLabels } from "./grid-labels";
 import { DEFAULT_DIMENSIONS, DEFAULT_THEME, type ChartDimensions, type ChartTheme, type TimeSeriesPoint } from "./types";
 
 export interface LineChartOptions {
@@ -71,11 +72,12 @@ export function renderLineChart(opts: LineChartOptions): string {
 
   // Grid lines + Y axis labels
   let grid = "";
+  const labels = gridLabels(minVal, maxVal, true);
   for (let i = 0; i <= 4; i++) {
     const y = padding.top + (chartH * i) / 4;
-    const val = maxVal - (range * i) / 4;
+    const val = labels[4 - i];
     grid += `<line x1="${padding.left}" y1="${y}" x2="${width - padding.right}" y2="${y}" stroke="${theme.gridColor}" stroke-dasharray="4,4"/>`;
-    grid += `<text x="${padding.left - 8}" y="${y + 4}" fill="${theme.textMuted}" font-size="10" font-family="${theme.labelFont}" text-anchor="end">${formatNumber(val)}</text>`;
+    grid += `<text x="${padding.left - 8}" y="${y + 4}" fill="${theme.textMuted}" font-size="10" font-family="${theme.labelFont}" text-anchor="end">${val}</text>`;
   }
 
   // X axis labels (show ~6 evenly spaced)
@@ -112,10 +114,4 @@ export function renderLineChart(opts: LineChartOptions): string {
   ${dots}
   ${xLabels}
 </svg>`;
-}
-
-function formatNumber(n: number): string {
-  if (n >= 1000000) return `${(n / 1000000).toFixed(1)}M`;
-  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
-  return Math.round(n).toString();
 }

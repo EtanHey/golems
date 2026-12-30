@@ -1,6 +1,42 @@
 import { expect, it, spyOn } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { testBun } from "../../../shared/src/test-bun";
 import { executePlan } from "../pipeline/executor";
 import type { PipelineStep } from "../pipeline/router";
+
+it("route --execute saves chart bytes at the printed path and rejects unknown MIME types", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pipeline-"));
+  const out = join(dir, "out");
+  const runChart = (mimeType: string) => Bun.spawnSync([...testBun, "-e", `
+    import { mock } from "bun:test";
+    mock.module("@golems/shared/lib/llm", () => ({ runLLMJSON: async () => null }));
+    globalThis.fetch = async () => Response.json({
+      success: true, imageBase64: "iVBORw0KGgo=", mimeType: ${JSON.stringify(mimeType)}
+    });
+    process.chdir(${JSON.stringify(dir)});
+    process.argv = ["bun", "pipeline.ts", "route", "Brain chart", "--execute"];
+    await import("./pipeline.ts");
+  `], { cwd: join(import.meta.dir, "../../scripts"), env: { PATH: process.env.PATH } });
+  try {
+    const chart = runChart("image/png");
+    expect(chart.exitCode, chart.stderr.toString()).toBe(0);
+    const path = chart.stdout.toString().match(/dataviz: (out\/dataviz-[\da-f-]{36}\.png) \[image\/png\]/)?.[1];
+    expect(path).toBeDefined();
+    expect(readFileSync(join(dir, path!)).toString("base64")).toBe("iVBORw0KGgo=");
+    const unknown = runChart("image/unknown");
+    expect(unknown.exitCode).toBe(1);
+    expect(unknown.stderr.toString()).toContain("image/unknown");
+    expect(readdirSync(out)).toHaveLength(1);
+  } finally {
+    if (existsSync(out)) {
+      for (const file of readdirSync(out)) unlinkSync(join(out, file));
+      rmdirSync(out);
+    }
+    rmdirSync(dir);
+  }
+}, 30000);
 
 const image: PipelineStep = {
   pipelineId: "comfyui", reason: "", input: "sky", outputFormat: "png", params: {},
