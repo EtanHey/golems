@@ -57,109 +57,48 @@ with open(sys.argv[1], 'a') as out:
 PY
 }
 
-@test "R2d foreign unsignalable registry row cannot block an unrelated removal" {
-  registry_fixture
-  printf '4242 Wed Jan  1 00:00:00 2020    \n' > "$PS_ROWS"
-  registry_row 4242 "$TEST_ROOT/elsewhere" 1735689600000
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+process_fixture() {
+  mkdir -p "$HOME/Gits" "$TEST_ROOT/bin"
+  mv "$(make_fixture_repo sample)" "$HOME/Gits/"
+  repo="$HOME/Gits/sample"
+  worktree="$(add_branch_worktree "$repo" candidate)"
+  hold_fixture_cwd "$worktree"
+  # Inspect only the child we started. Other processes may come and go on a busy host.
+  printf '#!/bin/sh\nexec "%s" -p %s -o pid=,stat=,lstart=\n' "$(command -v ps)" "$cwd_holder_pid" > "$TEST_ROOT/bin/ps"
+  printf '#!/bin/sh\necho look >> "%s/looks"\nexec "%s" -a -p %s -d cwd -Fpn\n' \
+    "$TEST_ROOT" "$(command -v lsof)" "$cwd_holder_pid" > "$TEST_ROOT/bin/lsof"
+  chmod +x "$TEST_ROOT/bin/ps" "$TEST_ROOT/bin/lsof"
+}
+
+run_process_cleanup() {
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    "$WORKTREE_GC" --apply --idle-hours 0
   [ "$status" -eq 0 ]
-  [[ "$output" == *REMOVED* ]] || return 1
-  [ ! -e "$worktree" ]
-  [ ! -e "$SIGNAL_TRACE" ]
-  [ "$(wc -l < "$PS_TRACE" | tr -d ' ')" -eq 2 ] # at the first check and right before removal
 }
 
-@test "R2d live PID started before registry timestamp keeps its worktree" {
-  registry_fixture
-  printf '4242 Wed Jan  1 00:00:00 2020    \n' > "$PS_ROWS"
-  registry_row 4242 "$worktree" 1735689600000
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *KEEP-live*cmux* ]] || return 1
-  [ -d "$worktree" ]
-  [ ! -e "$SIGNAL_TRACE" ]
-}
-
-@test "R2d reused PID started after registry timestamp permits removal" {
-  registry_fixture
-  printf '4242 Thu Jan  1 00:00:00 2026    \n' > "$PS_ROWS"
-  registry_row 4242 "$worktree" 1735689600000
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *REMOVED* ]] || return 1
-  [ ! -e "$worktree" ]
-  [ ! -e "$SIGNAL_TRACE" ]
-}
-
-@test "R2d absent PID is dead and permits removal" {
-  registry_fixture
-  printf '4243 Wed Jan  1 00:00:00 2020    \n' > "$PS_ROWS"
-  registry_row 4242 "$worktree"
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *REMOVED* ]] || return 1
-  [ ! -e "$worktree" ]
-}
-
-@test "R2d absent or invalid row timestamp conservatively keeps live paths" {
-  registry_fixture
-  printf '4242 Thu Jan  1 00:00:00 2026    \n' > "$PS_ROWS"
-  for timestamp in absent invalid; do
-    : > "$WORKTREE_GC_CMUX_REGISTRY"
-    registry_row 4242 "$worktree"
-    if [[ "$timestamp" == invalid ]]; then
-      python3 - "$WORKTREE_GC_CMUX_REGISTRY" <<'PY'
-import json, sys
-path = sys.argv[1]
-row = json.load(open(path)); row['ts'] = 'unknown'
-with open(path, 'w') as out:
-    out.write(json.dumps(row) + '\n')
-PY
-    fi
-    run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *KEEP-live*cmux* ]] || return 1
-    [ -d "$worktree" ]
-  done
-}
-
-@test "R2d unknown start time protects only that registry row" {
-  registry_fixture
+@test "a running process keeps only its own worktree" {
+  process_fixture
   other="$(add_branch_worktree "$repo" sibling)"
-  printf '4242 unknown\n' > "$PS_ROWS"
-  registry_row 4242 "$worktree" 1735689600000
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *KEEP-live*cmux* ]] || return 1
+  run_process_cleanup
+  grep -F " · $worktree · " <<< "$output" | grep -F " · KEEP-live · a running process has its cwd inside the worktree"
   [ -d "$worktree" ]
-  [[ "$output" == *"$other"*REMOVED* ]] || return 1
+  grep -F " · $other · " <<< "$output" | grep -F " · REMOVED · "
   [ ! -e "$other" ]
+  [ "$(wc -l < "$TEST_ROOT/looks")" -eq 3 ] # Both candidates, plus a last look before removal.
 }
 
-@test "R2d failed or timed out process snapshot keeps all candidates undetermined" {
-  registry_fixture
+@test "an unreadable process list keeps every candidate" {
+  process_fixture
   other="$(add_branch_worktree "$repo" sibling)"
-  registry_row 4242 "$worktree"
-  for failure in PS_FAIL PS_TIMEOUT; do
-    run env "$failure=1" "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *KEEP-undetermined*registry* ]] || return 1
-    [ -d "$worktree" ]
-    [ -d "$other" ]
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_ROOT/bin/ps"
+  run_process_cleanup
+  for tree in "$worktree" "$other"; do
+    grep -F " · $tree · " <<< "$output" | grep -F " · KEEP-undetermined · ps failed;"
+    [ -d "$tree" ]
   done
-}
-
-@test "R2d malformed rows warn and count without disabling valid sibling rows" {
-  registry_fixture
-  printf '4242 Wed Jan  1 00:00:00 2020    \n' > "$PS_ROWS"
-  registry_row 4242 "$TEST_ROOT/elsewhere"
-  printf '%s\n' '{bad' '{"pid":true,"cwd":"/"}' '{"pid":4242,"cwd":"relative"}' >> "$WORKTREE_GC_CMUX_REGISTRY"
-  run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *REMOVED* ]] || return 1
-  [ ! -e "$worktree" ]
-  [[ "$output" == *"registry line 2"* ]] || return 1
-  [[ "$output" == *"encountered 3 malformed registry rows"* ]] || return 1
 }
 
 @test "R2d captured macOS padded ps line detects a reused PID" {
@@ -257,33 +196,17 @@ assert row['path'] in open(sys.argv[2]).read()
 PY
 }
 
-@test "R2d missing or entirely unparseable registry keeps candidates undetermined" {
-  registry_fixture
-  for state in missing invalid; do
-    if [[ "$state" == missing ]]; then
-      rm "$WORKTREE_GC_CMUX_REGISTRY"
-    else
-      printf '{bad\n' > "$WORKTREE_GC_CMUX_REGISTRY"
-    fi
-    run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *KEEP-undetermined*registry* ]] || return 1
-    [ -d "$worktree" ]
-  done
-}
-
 @test "R2d undetermined rows and reasons appear in owner reports even for young worktrees" {
-  registry_fixture
-  rm "$WORKTREE_GC_CMUX_REGISTRY"
-  run "$WORKTREE_GC" --apply --idle-hours 0
-  [ "$status" -eq 0 ]
-  [[ "$output" == *KEEP-undetermined*registry* ]] || return 1
+  process_fixture
+  printf '#!/bin/sh\nexit 1\n' > "$TEST_ROOT/bin/ps"
+  run_process_cleanup
+  [[ "$output" == *" · KEEP-undetermined · ps failed;"* ]] || return 1
   [ -d "$worktree" ]
   python3 - "$WORKTREE_GC_REPORT_DIR/latest.json" "$WORKTREE_GC_REPORT_DIR/latest.md" "$worktree" <<'PY'
 import json, sys
-row, = json.load(open(sys.argv[1]))['owners']['registry']
+row, = json.load(open(sys.argv[1]))['owners']['sample']
 assert row['path'] == sys.argv[3]
-assert row['reason'] == 'KEEP-undetermined' and 'registry missing' in row['detail']
+assert row['reason'] == 'KEEP-undetermined' and 'ps failed' in row['detail']
 markdown = open(sys.argv[2]).read()
 assert row['path'] in markdown and row['reason'] in markdown and row['detail'] in markdown
 PY

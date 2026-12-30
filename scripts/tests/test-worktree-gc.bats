@@ -220,7 +220,7 @@ check_logged_rows() {
   run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
     GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
-    WORKTREE_GC_CMUX_REGISTRY="$WORKTREE_GC_CMUX_REGISTRY" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
     "$WORKTREE_GC" --repo "$repo"
   [ "$status" -eq 0 ]
   [[ "$output" == *" · $worktree · "* && "$output" == *" · $other · "* ]] || false
@@ -874,38 +874,6 @@ late_save() {
 
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof exited 1"* ]] &&
-    [ -d "$worktree" ]
-}
-
-@test "M3: a live cmux agent registered with its cwd inside keeps the worktree" {
-  repo="$(make_fixture_repo cmux-live-repo)"
-  worktree="$(add_branch_worktree "$repo" cmux-live-branch)"
-  sleep 60 &
-  agent=$!
-  printf '{"cwd": "%s", "pid": %s, "cli": "codex"}\n' "$worktree" "$agent" > "$TEST_ROOT/registry.jsonl"
-
-  run env WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/registry.jsonl" \
-    "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  kill "$agent" 2>/dev/null || true
-
-  [ "$status" -eq 0 ] &&
-    [[ "$output" == *" · $worktree · "*"KEEP-live"*"cmux"* ]] &&
-    [ -d "$worktree" ]
-}
-
-@test "M3: an unreadable cmux registry fails closed" {
-  repo="$(make_fixture_repo cmux-blind-repo)"
-  worktree="$(add_branch_worktree "$repo" cmux-blind-branch)"
-  printf '{}\n' > "$TEST_ROOT/registry.jsonl"
-  chmod 000 "$TEST_ROOT/registry.jsonl"
-  [ -r "$TEST_ROOT/registry.jsonl" ] && skip "running as a user who can read mode-000 files"
-
-  run env WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/registry.jsonl" \
-    "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  chmod 600 "$TEST_ROOT/registry.jsonl"
-
-  [ "$status" -eq 0 ] &&
-    [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"registry"* ]] &&
     [ -d "$worktree" ]
 }
 
