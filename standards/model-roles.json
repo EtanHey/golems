@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-27",
+  "updated": "2026-12-30",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
@@ -84,10 +84,10 @@
     },
     "cursor.grok": {
       "model": "grok-4.7",
-      "use_for": "Grok Build T3 review children: the first review of every Codex-built PR; off core paths it is the required review, on a core path a fresh claude.judgment reviews after it (owner ruling, 30 Dec 2026; /agent-routing § Grok Build)",
-      "use_only": ["codex-non-core-pr-review", "codex-core-pr-first-review"],
-      "never_for": "the required review on a core path, review of Claude-built work, building, gathering, verifying, lead or council seats, security scans, deletion or test-edit decisions, taste, work outside use_only",
-      "gate": "T3 child work only, renewed with no end date (owner ruling, 30 Dec 2026); see /agent-routing § Grok Build.",
+      "use_for": "Grok Build T3 review children: the first review of every Codex-built PR; off core paths it is the required review, on a core path a fresh claude.judgment reviews after it; while Codex is out, also the required review of Claude-built PRs off core paths (owner rulings, 30 Dec 2026; /agent-routing § Grok Build)",
+      "use_only": ["codex-non-core-pr-review", "codex-core-pr-first-review", "claude-non-core-pr-review-codex-out"],
+      "never_for": "the required review on a core path, review of Claude-built work on a core path, any review of Claude-built work while Codex answers, building, gathering, verifying, lead or council seats, security scans, deletion or test-edit decisions, taste, work outside use_only",
+      "gate": "T3 child work only, renewed with no end date (owner ruling, 30 Dec 2026). For claude-non-core-pr-review-codex-out the lead first checks that Codex is out; see /agent-routing § Grok Build.",
       "t3_delegate": {
         "provider": "cursor",
         "options": {

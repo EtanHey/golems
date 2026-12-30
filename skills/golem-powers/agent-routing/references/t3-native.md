@@ -17,9 +17,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
-- For a Grok Build review (Codex-built work only), match the `cursor.grok` role against provider instance
-  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
-  before dispatch.
+- For a Grok Build review, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. SKILL.md § Grok Build
+  says which PRs it may take: check it before dispatch.
 
 ### Codex instances
 

@@ -136,14 +136,17 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
   assert.deepEqual(validate(free, schema()), []);
 });
-const GROK_USES = ['codex-non-core-pr-review', 'codex-core-pr-first-review'];
+const GROK_USES = ['codex-non-core-pr-review', 'codex-core-pr-first-review', 'claude-non-core-pr-review-codex-out'];
 test('Grok Build resolves through the Cursor provider with high reasoning and fast mode off', () => {
   const configured = config();
   const role = configured.roles['cursor.grok'];
   assert.ok(role, 'cursor.grok must be configured');
   assert.equal(role.model, 'grok-4.7');
   // Owner ruling, 30 Dec 2026: first reviewer of all Codex-built work, renewed with no end date.
+  // Same day, second ruling: while Codex is out, also Claude-built work off core paths.
   assert.deepEqual(role.use_only, GROK_USES);
+  assert.match(role.never_for, /review of Claude-built work on a core path, any review of Claude-built work while Codex answers/);
+  assert.match(role.gate, /the lead first checks that Codex is out/);
   assert.equal(role.expires_at, undefined);
   assert.equal(role.t3_delegate.provider, 'cursor');
   assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
@@ -155,12 +158,14 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
     ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
     ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
     ['use_only', r => { r.use_only = ['core-pr-review']; }],
-    ['use_only', r => { r.use_only = [GROK_USES[0], GROK_USES[0]]; }],
+    ['use_only', r => { r.use_only = [GROK_USES[0], GROK_USES[1], GROK_USES[1]]; }],
+    ['use_only', r => { r.use_only = GROK_USES.slice(0, 2); }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'claude-core-pr-review']; }],
     ['use_only', r => { r.use_only = ['gather-recon']; }],
     ['use_only', r => { r.use_only = ['non-core-pr-review']; }],
     ['use_only', r => { r.use_only = [GROK_USES[0]]; }],
     ['never_for', r => { delete r.never_for; }],
-    ['use_only', r => { r.use_only = [GROK_USES[0], 'mechanical-edits']; }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'mechanical-edits']; }],
   ]) {
     const bad = structuredClone(configured);
     mutate(bad.roles['cursor.grok']);

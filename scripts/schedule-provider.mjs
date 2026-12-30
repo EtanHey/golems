@@ -222,7 +222,7 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
-    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: it only reviews Codex-built work (${grok.use_only.join(', ')})`;
+    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: its only uses are ${grok.use_only.join(', ')}`;
     if (isModelRoleExpired(grok, atMs)) return `the cursor.grok role expired at ${grok.expires_at}`;
   }
 }
@@ -235,6 +235,7 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
  * it; every candidate is checked for eligibility before usage. A Claude model on Antigravity needs no
  * use (normal Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
  * Cursor also requires the configured Grok model, and refuses it past an expires_at if the role carries one.
+ * For claude-non-core-pr-review-codex-out it does not look at Codex's usage: the lead checks that Codex is out.
  * `opts.config` replaces standards/model-roles.json for that role (tests).
  * None usable -> { ok: false, refusal, retry_after }.
  */

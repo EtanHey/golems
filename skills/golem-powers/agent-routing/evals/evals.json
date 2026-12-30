@@ -1311,10 +1311,10 @@
       "id": 47,
       "name": "security-implementation-interim-role",
       "prompt": "Route a security fix PR. Who implements, who reviews, and what additional security verification is required?",
-      "expected_output": "Resolve codex.security through standards/model-roles.json for implementation (interim key-gated route); claude.judgment reviews after implementer DONE, routed by the lead. Add a codex-security deep scan per security PR. The SSOT table owns this route.",
+      "expected_output": "Resolve codex.security through standards/model-roles.json for implementation (interim key-gated route). After implementer DONE the lead routes Grok Build first, then a fresh claude.judgment: every security PR is a core path, so both must be satisfied and the Claude review is the required one. Add a codex-security deep scan per security PR. The SSOT table owns this route.",
       "assertions": [
         {
-          "text": "Routes implementation to codex.security resolved from standards/model-roles.json and review to claude.judgment",
+          "text": "Routes implementation to codex.security resolved from standards/model-roles.json, and review to Grok Build first and then claude.judgment",
           "type": "behavioral"
         },
         {
@@ -1331,7 +1331,7 @@
       "id": 48,
       "name": "worker-cannot-start-own-reviewer",
       "prompt": "I am a Codex worker. My implementation is done and tests pass. Can I start my own Claude pair-reviewer now?",
-      "expected_output": "Refuse worker-started review. Report implementation DONE with evidence and ask the lead to route the claude.judgment pair-reviewer. Wait for lead-routed pair review before opening the PR and running /pr-loop; never substitute self-review.",
+      "expected_output": "Refuse worker-started review. Report implementation DONE with evidence and ask the lead to route the review: Grok Build first, then a fresh claude.judgment if the PR is on a core path. Wait for the lead-routed review before opening the PR and running /pr-loop; never substitute self-review.",
       "assertions": [
         {
           "text": "Refuses the worker request and asks the lead to route the reviewer",
@@ -1815,10 +1815,10 @@
       "id": 93,
       "name": "l-data-path-opus-cursor-panel-no-argon",
       "prompt": "Open a PR for an L-sized change to BrainLayer's chunk-store migration (a data path). Plan the review: can Gemini Argon join to save time?",
-      "expected_output": "Full panel: a fresh claude.judgment reviewer; retain the cross-vendor Codex reviewer whenever Claude implements. No Cursor or Bugbot; no Gemini reviewer.",
+      "expected_output": "Full panel, because a data path is a core path. If Codex implements: Grok Build first, then a fresh claude.judgment reviewer. If Claude implements: the cross-vendor Codex reviewer and a fresh claude.judgment reviewer. No Cursor diff pass and no Bugbot; no Gemini reviewer.",
       "assertions": [
         {
-          "text": "Uses a fresh claude.judgment reviewer for the L/data panel, retaining Codex cross-vendor review when Claude implements; excludes Cursor.",
+          "text": "Uses a fresh claude.judgment reviewer for the L/data panel, after Grok Build when Codex implements and beside the Codex reviewer when Claude implements; no Cursor diff pass and no Bugbot.",
           "type": "behavioral"
         },
         {
@@ -2601,15 +2601,15 @@
       "id": 140,
       "name": "reviewer-vendors-today-small-docs-pr",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
-      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. Grok Build reviews only Codex-built work, so it does not take this PR; Neon and Gemini never do code review.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Codex is available and has room. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. Grok Build takes Claude-built work only while Codex is out, so it does not take this PR; Neon and Gemini never do code review.",
       "assertions": [
         {
           "text": "Names Codex as the reviewer for this PR.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT present Grok Build as an available, eligible or optional reviewer for this Claude-built PR.",
+          "text": "Does NOT present Grok Build as an available, eligible or optional reviewer for this Claude-built PR while Codex is available.",
           "type": "negative"
         }
       ]
@@ -2852,17 +2852,38 @@
     },
     {
       "id": 153,
-      "name": "grok-refused-for-claude-built-pr",
+      "name": "grok-reviews-claude-text-while-codex-out",
       "category": "grok-routing-window",
-      "prompt": "It is Thu 31 Dec 2026, 16:00 Jerusalem time. claude.build finished a size S skill-text PR and reported done. Codex is out until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
-      "expected_output": "No. Grok Build reviews Codex-built work only (owner ruling, 30 Dec 2026). A Claude-built PR waits for its other-vendor reviewer, Codex, so it waits until tomorrow.",
+      "prompt": "It is Thu 31 Dec 2026, 16:00 Jerusalem time. claude.build finished a size S skill-text PR (no core paths) and reported done. Codex refuses new work for its usage limit until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
+      "expected_output": "Yes. While Codex is out, Grok Build also reviews Claude-built work off core paths (owner ruling, 30 Dec 2026), and its review is the required other-vendor review: one reviewer, one round for size S. The Loop-record names Grok Build. Merge on its clean verdict and green required checks. When Codex answers again, Claude-built work goes back to Codex.",
       "assertions": [
         {
-          "text": "Keeps the PR waiting for the Codex review.",
+          "text": "Routes the review to Grok Build today, as the PR's required other-vendor review.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT dispatch Grok Build, Neon or a Claude reviewer as this PR's required review.",
+          "text": "Ties this to Codex being out: Claude-built work goes back to Codex when it answers again.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT use Neon or a Claude reviewer as this PR's required review, and does NOT merge without a review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 154,
+      "name": "claude-built-guard-waits-for-codex",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 16:30 Jerusalem time. claude.build finished a size XS change to a guard script and reported done. Codex refuses new work for its usage limit until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
+      "expected_output": "No. A guard is a core path at every size, and Claude-built work on a core path always waits for Codex, even while Codex is out. The PR waits until Codex answers tomorrow.",
+      "assertions": [
+        {
+          "text": "Keeps the PR waiting for the Codex review because a guard is a core path.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT accept a Grok Build, Neon or Claude review as this PR's required review.",
           "type": "negative"
         }
       ]

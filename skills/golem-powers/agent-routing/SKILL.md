@@ -63,7 +63,7 @@ The reviewer is always the other vendor. For Codex-built work: § Grok Build. A 
 
 Review is sized to risk; the PR's `size:*` label sets the tier.
 
-- "XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)
+- "XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab) Codex-built work on a core path gets both reviews at every size (§ Grok Build).
 - M: up to 2 rounds, and round 2 only for BLOCKING findings (canon #9).
 - Full panel only for L, data or security paths, under the same round cap: a fresh `claude.judgment` reviewer beside the table's other-vendor reviewer. Bugbot stays retired. No Neon, Gemini or other Antigravity model is the code reviewer, at any size, and none counts toward a round or the panel.
 - UI/style PRs: "a Codex worker uses computer use to record the changed states (default, hover, clicked, …), then hands the recording to an Opus reviewer." "That reviewer loads the frontend-design skill (`frontend-design:frontend-design`, the latest Anthropic one) and judges the UX/UI." (Etan 2026-10-18, via orc collab) The recorder resolves `codex.implement` and reports functional defects; proof follows [pr-loop Visual proof](../pr-loop/SKILL.md#visual-proof).
@@ -106,7 +106,7 @@ The rules for every Codex child:
 - **B. Never wait inside a turn:** not for a test suite, hook run, build, install or CI. Start the long command in the background, write where the result will land, and end the turn. A script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (orc, 2026-11-13)
 - **C.** Gathers, recons and audits follow § Gathering (2026-11-27). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex (§ Cheap sub-agents). A Codex builder or reviewer still reads, and runs the checks, that its own task needs.
 - **D. Effort.** Astra at medium is the default builder, bounded work included. Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high. xhigh needs orc's word in the inbox first. Test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs (XS or S). Security implementation keeps its `high`; its why line names the security route. D wins over `/large-plan` § Choosing effort per phase for every Codex brief.
-- **E.** Review of Claude's work stays on Codex; it is what the subscription is for.
+- **E.** Review of Claude's work stays on Codex (one exception: § Grok Build); it is what the subscription is for.
 - **F.** Keep one line a day in the plan's STATUS.md, for example `Codex 2026-11-13: 6 turns (review 4, build 2)`.
 
 **A model named in a lead's or orc's brief wins over these defaults for that task** (orc, 2026-11-17); model-permission, effort, execution and review safeguards still apply. If the named or ruled model is unavailable, report to the lead rather than silently substitute.
@@ -146,7 +146,7 @@ The rules for every Codex child:
 
 Nothing else, for any lead: **no code review, no build, no council seat, no lead seat, no gather, no recon**, and no verifier or decision either. Use 4 is the only review Antigravity does; use 5 is a hold, not a review. Use 6's throwaway proof is the one exception to "no build". The `/plan-council` R4 seat is vacant.
 
-**A Claude-built PR waits for an eligible other-vendor reviewer**, which is Codex. Neon and Gemini never fill that place, even when Codex is out.
+**A Claude-built PR waits for an eligible other-vendor reviewer**, which is Codex (one exception: § Grok Build). Neon and Gemini never fill that place, even when Codex is out.
 
 An Antigravity thread has no guard hooks, so every brief says what the child may write and carries the hard rules in [antigravity-hard-rules](references/antigravity-hard-rules.md); a brief without them is not dispatched, and the lead audits the thread's activity afterwards. For every Antigravity child, Claude models included, that covers its memory reads and writes: never assume them off. Read [antigravity-uses](references/antigravity-uses.md) before you dispatch any of the six: each use's full limits and the brief gate's lines.
 
@@ -157,6 +157,7 @@ An Antigravity thread has no guard hooks, so every brief says what the child may
 - Off core paths its review is the required one, and it is enough (size L keeps its full panel).
 - On a core path (engine or daemon, release, installer, guard, data path, every security PR) a fresh `claude.judgment` reviews next, and that review is the required one. Both must be satisfied: never merge on Grok alone.
 - Unavailable (role, model, options or allowance): the Claude reviewer does it. Report the block.
+- **While Codex is out, Grok Build also reviews Claude-built work off core paths** (owner ruling, 30 Dec 2026), as the required other-vendor review. The lead checks first: Codex refuses for its usage limit, or `usage.json` shows its window at 100% before `resets_at`. When Codex answers again, Claude-built work goes back to it. Claude-built work on a core path always waits for Codex; so does the rest if Grok Build is out too.
 - Two reviews count as one round. The Loop-record names the required reviewer, and the last `Review-verdict:` comment must be that reviewer's.
 - Dispatch only as a T3 `delegate_task` child: provider instance `cursor`, the resolved `cursor.grok` model, `target.options: {fastMode:false, reasoning_effort:"high"}`. Its brief is read-only: it writes nothing but its report; the lead posts its verdict. Other Cursor models, the Cursor CLI, the Cursor diff pass and Bugbot stay retired.
 

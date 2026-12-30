@@ -65,7 +65,7 @@ Fix, open the draft, babysit to green and merge are separate turns.
 
 | PR | Merge when (checks green at `headRefOid`, review [covering it](#hard-gates)) |
 |---|---|
-| XS/S | Fast CI green and one clean round from the routed reviewer: merge now |
+| XS/S | Fast CI green and one clean round from every routed reviewer: merge now |
 | M | The same; round 2 only for BLOCKING findings |
 | L, data or security paths | Full panel (`/agent-routing` § Review sizing), same round cap |
 

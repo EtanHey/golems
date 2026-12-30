@@ -127,8 +127,10 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // The text and the role agree on the end date: neither has one.
   assert.equal(config.roles['cursor.grok'].expires_at, undefined);
   assert.doesNotMatch(text, /role expired|apply only if the owner renews/, 'no text says the role is expired');
-  // Claude-built work stays with Codex, and no other section makes Grok its reviewer.
-  assert.match(text, /\*\*A Claude-built PR waits for an eligible other-vendor reviewer\*\*, which is Codex\./);
+  // Claude-built work goes to Codex; the one exception (owner ruling, 30 Dec 2026) is stated in § Grok Build only.
+  assert.match(grok, /\*\*While Codex is out, Grok Build also reviews Claude-built work off core paths\*\* \(owner ruling, 30 Dec 2026\), as the required other-vendor review\. The lead checks first: Codex refuses for its usage limit, or `usage\.json` shows its window at 100% before `resets_at`\. When Codex answers again, Claude-built work goes back to it\./);
+  assert.match(grok, /Claude-built work on a core path always waits for Codex/);
+  assert.match(text, /\*\*A Claude-built PR waits for an eligible other-vendor reviewer\*\*, which is Codex \(one exception: § Grok Build\)\. Neon and Gemini never fill that place, even when Codex is out\./);
   assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section widens the Grok route');
   assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
   assert.match(t3, /go through each Mac's heavy slot/);
@@ -160,7 +162,8 @@ test('Grok Build is scoped to T3 children and has separate docs and core review 
     'grok-then-claude-for-codex-installer',
     'claude-refused-for-mechanical-build',
     'grok-and-claude-for-codex-daemon',
-    'grok-refused-for-claude-built-pr',
+    'grok-reviews-claude-text-while-codex-out',
+    'claude-built-guard-waits-for-codex',
   ]);
   for (const item of cases) {
     assert.ok(item.prompt && item.expected_output, item.name);
@@ -408,7 +411,8 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
   for (const rule of [
-    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab)',
+    // The small-size line itself says that a core path still gets both reviews (owner ruling, 30 Dec 2026).
+    '"XS/S: 1 reviewer, 1 round." (Etan 2026-10-18, via orc collab) Codex-built work on a core path gets both reviews at every size (§ Grok Build).',
     'Bugbot stays retired.',
     'M: up to 2 rounds',
     'No Neon, Gemini or other Antigravity model is the code reviewer, at any size',

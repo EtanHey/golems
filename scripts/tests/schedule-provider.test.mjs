@@ -358,22 +358,22 @@ test('eligibility: the Antigravity Claude pool follows normal Claude routing; un
 
 const grok = { provider: 'cursor', model: 'grok-4.7' };
 
-test('Grok is never the scheduled pick or fallback for an unlisted use, a Claude-built PR or the required core review', () => {
+test('Grok is never the scheduled pick or fallback for an unlisted use, a Claude-built core PR or the required core review', () => {
   const usage = { cursor: { state: 'ok' }, claudeAgent: { state: 'ok' } };
-  for (const use of ['core-pr-review', 'non-core-pr-review', 'claude-pr-review', 'review', 'security-scan', 'narration-scripts']) {
+  for (const use of ['core-pr-review', 'non-core-pr-review', 'claude-pr-review', 'claude-non-core-pr-review', 'claude-core-pr-review', 'claude-core-pr-review-codex-out','review', 'security-scan', 'narration-scripts']) {
     const result = pickScheduleProvider(usage, [grok, opus], FIRE, { use });
     assert.deepEqual(result.pick, opus, use);
     assert.equal(result.fallback, null, use);
     assert.equal(result.skipped[0].state, 'ineligible', use);
-    assert.match(result.skipped[0].reason, /only reviews Codex-built work/, use);
+    assert.match(result.skipped[0].reason, /its only uses are codex-non-core-pr-review, codex-core-pr-first-review, claude-non-core-pr-review-codex-out$/, use);
   }
   assert.throws(() => pickScheduleProvider(usage, [grok], FIRE), /cursor candidate needs a use/);
 });
 
-test('only the configured Grok model serves the two reviews of Codex-built work, with no end date', () => {
+test('only the configured Grok model serves its three review uses, with no end date', () => {
   const usage = { cursor: { state: 'ok' } };
   const other = { provider: 'cursor', model: 'composer-2.5' };
-  for (const use of ['codex-non-core-pr-review', 'codex-core-pr-first-review']) {
+  for (const use of ['codex-non-core-pr-review', 'codex-core-pr-first-review', 'claude-non-core-pr-review-codex-out']) {
     for (const at of [FIRE, '2036-01-01T00:00:00.000Z']) {
       const result = pickScheduleProvider(usage, [other, { provider: 'cursor' }, grok], at, { use });
       assert.deepEqual(result.pick, grok, use);
