@@ -52,7 +52,7 @@ if [ -f "$GEMS_FILE" ]; then
         # Parse gem titles and context from gems.md for annotation
         # Format: ### [MM:SS] Title\n**Score:** X/10 | **Type:** Y
         python3 -c "
-import re, subprocess, os, glob, json, uuid
+import re, subprocess, os, glob, json
 from pathlib import Path
 
 gems_path = '$GEMS_FILE'
@@ -102,11 +102,13 @@ for match in gems:
         context = title
 
     caption = json.dumps([header, context])
-    stamp = Path(out + '.caption.json')
+    hidden = os.path.join(clips_dir, '.' + os.path.basename(out))
+    stamp = Path(hidden + '.caption.json')
     if os.path.isfile(out) and stamp.is_file() and stamp.read_bytes() == caption.encode():
         continue
 
-    pending = os.path.join(clips_dir, f'.annotated-{uuid.uuid4().hex}.mp4')
+    # One name per clip: the next try overwrites what a failed one left.
+    pending = hidden + '.new.mp4'
     result = subprocess.run([script, clip, header, context, pending], capture_output=True)
     if result.returncode == 0 and os.path.isfile(pending) and os.path.getsize(pending):
         # Invalidate the old caption before publishing, so interruption forces a retry.
