@@ -340,7 +340,7 @@ data/creds/accounts, money, messaging people); a tag, release, install, deploy o
 settles its worker. T3: no new sends, apply [schedule cleanup under t3-native § 4](references/t3-native.md#4-on-wake-verify-relay-settle), `task_cancel` its `taskId` so queued runs stop, and `unwatch_pull_request` the lane's PR, then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread.
 This releases its provider session (Claude: MCP children exit at once; shared Codex: the thread unloads and its MCPs close after Codex's unload delay); `task_cancel` alone does not detach.
 Settle once nothing still needs the child's worktree (a pending reviewer or fix round): T3's hourly cleanup removes settled threads' worktree checkouts (it keeps the branch).
-Source: T3 `storageCleanup.ts:85-90,1017-1029,1236-1261`.
+Source: T3 `storageCleanup.ts:85-90,1017-1029,1236-1261`. Idle with no artifact pending = settle now, not later.
 The implementer removes its own
 worktree at DONE (`/pr-loop` § Cleanup Receipt): `git worktree remove` (no `--force`), then `git worktree prune`. Before
 settling, the lead verifies the path is absent from `git worktree list --porcelain`. Dirty files or local-only commits
