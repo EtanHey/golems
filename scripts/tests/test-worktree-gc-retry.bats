@@ -2,6 +2,8 @@
 load lib/worktree-gc-fixtures
 
 stub_retry_processes() {
+  # Even an empty registry asks /bin/ps for process starts. Use the empty fixture home.
+  unset WORKTREE_GC_CMUX_REGISTRY
   mkdir -p "$TEST_ROOT/bin"
   printf '%s\n' '#!/bin/sh' 'echo "42 S start"' > "$TEST_ROOT/bin/ps"
   cat > "$TEST_ROOT/bin/lsof" <<'SH'

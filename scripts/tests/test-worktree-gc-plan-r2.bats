@@ -43,6 +43,7 @@ STUB
   if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then echo "$output"; return 1; fi
 }
 @test "short process list retries a single arrival before allowing removal" {
+  unset WORKTREE_GC_CMUX_REGISTRY
   repo="$(make_fixture_repo arrival)"; worktree="$(add_branch_worktree "$repo" target)"
   # Two ps lists per look. Only the first after-list has a ninth process.
   stub_short_process_list 'echo x >> "${0%/*}/lists"
