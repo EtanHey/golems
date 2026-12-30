@@ -43,7 +43,8 @@ run_review_wrapper() {
   printf '%s\n' '#!/bin/bash' 'if [[ -n "$STRICT" ]]; then case "$*" in review|"review --base main") ;; *) echo "error: unknown option $2" >&2; exit 1 ;; esac; fi' \
     'printf "%s" "$MESSAGE"' 'exit "$CODE"' > "$TEST_ROOT/cr"
   chmod +x "$TEST_ROOT/git" "$TEST_ROOT/cr"
-  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" STRICT="${4:-}" CODE="$2" MESSAGE="$3" \
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr env -i PATH="$TEST_ROOT:/usr/bin:/bin" STRICT="${4:-}" CODE="$2" MESSAGE="$3" \
     bash "$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$1.sh"
 }
 
@@ -60,11 +61,17 @@ run_review_wrapper() {
     for body in "" $'Starting\nLoading\nConnecting\nPlease sign in\nRetrying\nStopped' $'No findings ✔\nStopped'; do
       run_review_wrapper "$kind" 0 "$body"
       [ "$status" -ne 0 ]
-      [[ "$output" == *"Review incomplete"* ]] || return 1
-      [[ "$output" == *"$body"* ]] || return 1
+      [[ "$stderr" == *"Review incomplete"* ]] || return 1
+      [[ "$stderr" == *"$body"* ]] || return 1
       [[ "$output" != *"✅"* ]] || return 1
     done
   done
+}
+
+@test "review accepts the CLI summary followed by file counts and the prompt hint" {
+  run_review_wrapper review 0 $'Review complete\n1 finding ✔\n\nMinor    1\n\n19 files reviewed:\n  - example.md\n\nPrint all AI prompts: coderabbit review --show-prompts'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"19 files reviewed:"* ]] || return 1
 }
 
 @test "review requires success even with a completion line" {
@@ -80,7 +87,7 @@ run_review_wrapper() {
   for code in 1 0; do
     run_review_wrapper secrets "$code" "Please sign in"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$stderr" == *"Review incomplete"* ]] || return 1
     [[ "$output" != *"No hardcoded secrets detected"* ]] || return 1
   done
 }
@@ -89,7 +96,7 @@ run_review_wrapper() {
   for code in 1 0; do
     run_review_wrapper review "$code" "Rate limit exceeded"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$stderr" == *"Review incomplete"* ]] || return 1
     [[ "$output" != *"Review completed"* ]] || return 1
     [ "$(grep -cx '```' <<< "$output")" -eq 2 ]
   done
