@@ -444,6 +444,7 @@ def mint_window(work, name, images):
     return row
 
 
+@single_writer
 def check(work, transcript, *, t3=None):
     """Verify EVERY receipt against T3 state; only verified windows count.
 
