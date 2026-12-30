@@ -3,6 +3,25 @@ import { join } from "node:path";
 import { testBun } from "../../../shared/src/test-bun";
 import { executePlan } from "../pipeline/executor";
 
+it("stops before an independent step when a completed render has no media", async () => {
+  const send = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({ status: "done", outputPath: " ", imageBase64: "" })) as typeof fetch);
+  try {
+    const result = await executePlan({
+      success: true, reasoning: "", confidence: 1, isMultiPipeline: true,
+      steps: ["Empty", "Independent"].map(compositionId => ({
+        pipelineId: "remotion", input: "demo", reason: "", params: { compositionId }, outputFormat: "mp4",
+      })),
+    });
+    expect(result.success).toBe(false);
+    expect(result.error).toBe("remotion returned no file or data");
+    expect(result.outputs).toEqual([]);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    send.mockRestore();
+  }
+});
+
 it("pipeline CLI refuses a completed render without a file or bytes", () => {
   const child = Bun.spawnSync([...testBun, "-e", `
     import { mock } from "bun:test";
