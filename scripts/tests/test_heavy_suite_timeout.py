@@ -589,7 +589,8 @@ def _cancel_during_fork(monkeypatch, tree, other_group=False):
     monkeypatch.setattr(os, 'killpg', term_after_fork)
     command = [sys.executable, str(Path(__file__).with_name('heavy_cancel_child.py'))]
     try:
-        assert m.run_command(command, timeout=5, grace=.5) == 128 + signal.SIGTERM
+        # The waits above count against the grace; a known child ends at its second TERM, long before it.
+        assert m.run_command(command, timeout=5, grace=15) == 128 + signal.SIGTERM
         receipt = _receipts(home)['cleanup.json']
         if other_group:
             assert stranger.poll() is None
