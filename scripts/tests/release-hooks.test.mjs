@@ -439,6 +439,32 @@ test('release links and registered commands handle spaces and quotes in the sour
   const installed = run(f, '--apply'); expect(installed.status, installed.out).toBe(0);
   expect(run(f, '--status').status).toBe(0);
 });
+test('release retires only the listed local hook in a mixed group', () => {
+  const f = fixture(), dir = path.join(f.home, '.claude/hooks'), settings = path.join(f.home, '.claude/settings.json');
+  mkdirSync(dir, { recursive: true });
+  const name = 'cmux_session_start.py', file = path.join(dir, name);
+  writeFileSync(file, 'keep');
+  const keep = ['python3 /foreign.py', `echo ${file}`, `python3 /other/${name}`].map(command => ({ type: 'command', command }));
+  const group = { matcher: 'startup', hooks: [...keep, { type: 'command', command: `python3 ${file}` }] };
+  writeFileSync(settings, JSON.stringify({ hooks: { SessionStart: [group] } }, null, 2) + '\n');
+  const before = snapshot(f.home);
+  expect(run(f).out).toContain(`would remove retired registration: ${name}`);
+  expect(run(f, '--status').out).toContain(`retired-registered: ${name}`);
+  expect(snapshot(f.home)).toEqual(before);
+  const applied = run(f, '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  expect(applied.out).toContain(`removing retired registration: ${name}`);
+  expect(JSON.parse(readFileSync(settings)).hooks.SessionStart).toContainEqual({ ...group, hooks: keep });
+  expect(readFileSync(file, 'utf8')).toBe('keep');
+});
+test('release refuses malformed retired hooks before writing', () => {
+  const f = fixture();
+  rehash(f, 'standards/retired-layers.json', JSON.stringify({ layers: [{ hooks: null }] }));
+  const result = run(f, '--apply');
+  expect(result.status).not.toBe(0);
+  expect(result.out).toContain('retired-layers.json');
+  expect(readdirSync(f.home)).toEqual([]);
+});
 test('client migration removes skipped golems registrations while preserving externally owned hooks', () => {
   const f = fixture(), at = path.join(f.home, '.claude/settings.json');
   mkdirSync(path.dirname(at));
