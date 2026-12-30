@@ -73,20 +73,42 @@ function requiredFiles(name, dir) {
   return [...needed].sort();
 }
 
-for (const name of readdirSync(powers)) {
+const guides = readdirSync(powers).filter((name) => statSync(join(powers, name)).isDirectory()
+  && readdirSync(join(powers, name)).includes("INSTALL_PROMPT.md"));
+
+function downloads(guide) {
+  const lists = [...guide.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+(?:mkdir .*?\s+)?curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
+  const paths = (source) => lists.filter(([, , from]) => from === source)
+    .flatMap(([, files]) => files.trim().split(/\s+/));
+  return { lists, local: paths("BASE"), root: paths("RAW") };
+}
+
+const missingFiles = (name, guide) => requiredFiles(name, join(powers, name))
+  .filter((path) => !downloads(guide).local.includes(path));
+
+test("a guide that drops a needed file is named with that file", () => {
+  expect(guides.length).toBeGreaterThan(10);
+  for (const name of guides) {
+    const guide = readFileSync(join(powers, name, "INSTALL_PROMPT.md"), "utf8");
+    const dropped = requiredFiles(name, join(powers, name)).at(-1);
+    expect(missingFiles(name, guide.replace(dropped, "")), name).toEqual([dropped]);
+  }
+});
+
+test("a guide with one download command per file is not read as complete", () => {
+  const guide = 'curl -sL "https://example.com/SKILL.md" -o ~/.claude/skills/whats-new/SKILL.md';
+  expect(missingFiles("whats-new", guide)).toContain("SKILL.md");
+});
+
+for (const name of guides) {
   const dir = join(powers, name);
-  if (!statSync(dir).isDirectory() || !readdirSync(dir).includes("INSTALL_PROMPT.md")) continue;
   test(name + " no-clone guide covers pages and runtime files", () => {
     const guide = readFileSync(join(dir, "INSTALL_PROMPT.md"), "utf8");
     expect(guide.match(/curl /g)?.length, name + " needs one shared download list")
       .toBe(name === "golem-install" ? 2 : 1);
     expect(guide).toContain("/" + name + "/INSTALL_PROMPT.md");
-    const lists = [...guide.replaceAll("\\\n", " ").matchAll(/for f in (.*?); do\s+(?:mkdir .*?\s+)?curl -fsSL "\$(BASE|RAW)\/\$f" -o "\$DEST\/\$f"/g)];
-    const paths = (source) => lists.filter(([, , from]) => from === source)
-      .flatMap(([, files]) => files.trim().split(/\s+/));
-    const local = paths("BASE");
-    const root = paths("RAW");
-    const missing = requiredFiles(name, dir).filter((path) => !local.includes(path));
+    const { lists, local, root } = downloads(guide);
+    const missing = missingFiles(name, guide);
     expect(missing, name + " missing " + missing.join(", ")).toEqual([]);
     expect(new Set([...local, ...root]).size).toBe(local.length + root.length);
     for (const path of local) expect(statSync(join(dir, path)).isFile()).toBe(true);
