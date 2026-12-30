@@ -23,7 +23,7 @@ This outputs a comprehensive Markdown report with all checks and a PR checklist.
 
 **Manual alternative:**
 ```bash
-cr review --plain --base main
+cr review --base main
 ```
 
 ### Step 2: Check all categories
@@ -44,11 +44,12 @@ The script automatically runs focused checks for:
 # Accessibility
 ./scripts/accessibility.sh
 
-# Performance (manual)
-cr review --prompt-only | grep -iE "performance|slow|memory|leak|cache"
-
-# Code quality (manual)
-cr review --prompt-only | grep -iE "unused|dead|duplicate|complex"
+# Read the whole review before filtering for performance and code quality.
+review=$(./scripts/review.sh) || exit 1
+printf '%s\n' "$review"
+grep -iE "performance|slow|memory|leak|cache" <<< "$review"
+grep -iE "unused|dead|duplicate|complex" <<< "$review"
+fi
 ```
 
 ### Step 3: Checklist

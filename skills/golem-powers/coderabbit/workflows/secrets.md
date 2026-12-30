@@ -28,11 +28,6 @@ This outputs a Markdown report with secret detection results and remediation ste
 ./scripts/secrets.sh
 ```
 
-**Manual alternative:**
-```bash
-cr review --prompt-only | grep -iE "secret|api.?key|token|password|credential|private.?key|auth|bearer|jwt"
-```
-
 ### Step 2: Manual pattern check
 
 Also grep the codebase directly:

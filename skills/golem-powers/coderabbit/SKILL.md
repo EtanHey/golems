@@ -16,15 +16,14 @@ Works in any git repo. Free tier covers open source repos. For private repos, en
 
 ```bash
 coderabbit review --agent   # Codex/AI-agent local review output
-cr review --plain           # Human-readable review
-cr review --prompt-only     # Minimal-token prompt output for specific workflows
-cr review --type uncommitted # Only unstaged changes
+cr review                   # Human-readable review
+cr review --uncommitted     # Staged changes and tracked edits
 cr review --base main       # Compare against main branch
 ```
 
 ## Local Review Gate (Codex)
 
-In Codex environments, use `coderabbit review --agent` (not `--plain`) for the local review gate.
+In Codex environments, use `coderabbit review --agent` for the local review gate.
 
 Bound the local CLI wait: hard timeout at about 3 minutes. If the CLI hangs while writing comments, hits a rate limit, or reports review-limit exhaustion mid-loop, kill/stop it, record the limitation, and proceed through commit/push on fresh local test evidence. Do not block the PR loop indefinitely on a local CLI hang. After the PR exists, request `@coderabbitai review` and read the resulting bot status/comments before merge.
 
@@ -43,18 +42,16 @@ Bound the local CLI wait: hard timeout at about 3 minutes. If the CLI hangs whil
 
 ## Output Modes
 
-| Flag | Best For | Token Usage |
-|------|----------|-------------|
-| `--agent` | Codex/AI agents running a local gate | Medium |
-| `--plain` | Humans reading in terminal | High |
-| `--prompt-only` | AI agents (Ralph, Claude) | Low |
-| (default) | Interactive TUI | N/A |
+| Flag | Best For |
+|------|----------|
+| `--agent` | Codex/AI agents running a local gate |
+| (default) | Humans reading plain text in a terminal |
 
 ## Integration with Ralph
 
 For V-* verification stories, CodeRabbit runs FIRST as a fast pre-check:
 
-1. `cr review --prompt-only --type committed` - Quick scan
+1. `cr review --committed` - Quick scan
 2. If issues found → Fix before Claude verification
 3. If clean → Proceed to full Claude verification
 

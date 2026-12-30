@@ -22,9 +22,9 @@ git status --short
 ```
 
 Options:
-- `--type all` (default) - All changes since last push
-- `--type committed` - Only committed changes
-- `--type uncommitted` - Only staged/unstaged changes
+- (default) - Tracked changes
+- `--committed` - Only committed changes
+- `--uncommitted` - Staged changes and tracked edits
 
 ### Step 2: Run review
 
@@ -35,9 +35,9 @@ Options:
 
 **Manual alternative:**
 ```bash
-cr review --plain           # For humans
-cr review --prompt-only     # For AI agents
-cr review --plain --base main  # Against specific branch
+cr review                   # For humans
+cr review --agent           # For AI agents
+cr review --base main       # Against specific branch
 ```
 
 ### Step 3: Interpret results
@@ -67,8 +67,8 @@ For each critical/suggestion:
 
 | Flag | Description |
 |------|-------------|
-| `--plain` | Detailed human output |
-| `--prompt-only` | Minimal AI-friendly output |
-| `--type <t>` | all, committed, uncommitted |
+| `--agent` | Structured findings for agents |
+| `--committed` | Only committed changes |
+| `--uncommitted` | Staged changes and tracked edits |
 | `--base <branch>` | Compare against branch |
 | `--config <file>` | Use custom config |

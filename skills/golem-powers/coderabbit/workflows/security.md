@@ -27,11 +27,6 @@ This outputs a Markdown report with security findings and checklist.
 ./scripts/security.sh
 ```
 
-**Manual alternative:**
-```bash
-cr review --plain | grep -iE 'security|inject|xss|csrf|auth|secret|password|token|credential|vulnerab'
-```
-
 ### Step 2: Security checklist
 
 Check the output for:

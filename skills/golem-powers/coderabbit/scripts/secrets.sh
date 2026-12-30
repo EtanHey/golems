@@ -34,7 +34,7 @@ echo "### Secret Detection Results"
 echo ""
 
 source "$SCRIPT_DIR/review-output.sh"
-REVIEW=$(finished_review --prompt-only)
+REVIEW=$(finished_review)
 RESULTS=$(grep -iE 'secret|api.?key|token|password|credential|private.?key|bearer|jwt' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then

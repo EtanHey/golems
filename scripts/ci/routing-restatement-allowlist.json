@@ -192,7 +192,7 @@
     },
     {
       "file": "skills/golem-powers/coderabbit/SKILL.md",
-      "marker": "In Codex environments, use `coderabbit review --agent` (not `--plain`) for the local review gate.",
+      "marker": "In Codex environments, use `coderabbit review --agent` for the local review gate.",
       "class": "FALSE POSITIVE",
       "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
       "count": 1
@@ -675,7 +675,7 @@
     },
     {
       "file": "skills/golem-powers/pr-loop/references/review-loop.md",
-      "marker": "| CodeRabbit | AI review + auto-summaries | Auto on PR. Also: CodeRabbit plugin or `coderabbit review --agent` in Codex env (`cr review --plain` for human terminal use) |",
+      "marker": "| CodeRabbit | AI review + auto-summaries | Auto on PR. Also: CodeRabbit plugin or `coderabbit review --agent` in Codex env (`cr review` for human terminal use) |",
       "class": "FALSE POSITIVE",
       "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
       "count": 1
