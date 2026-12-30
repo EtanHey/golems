@@ -136,25 +136,36 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
   assert.deepEqual(validate(free, schema()), []);
 });
+const GROK_USES = ['codex-non-core-pr-review', 'codex-core-pr-first-review', 'claude-non-core-pr-review-codex-out'];
 test('Grok Build resolves through the Cursor provider with high reasoning and fast mode off', () => {
   const configured = config();
   const role = configured.roles['cursor.grok'];
   assert.ok(role, 'cursor.grok must be configured');
   assert.equal(role.model, 'grok-4.7');
-  assert.deepEqual(role.use_only, ['non-core-pr-review']);
+  // Owner ruling, 30 Dec 2026: first reviewer of all Codex-built work, renewed with no end date.
+  // Same day, second ruling: while Codex is out, also Claude-built work off core paths.
+  assert.deepEqual(role.use_only, GROK_USES);
+  assert.match(role.never_for, /review of Claude-built work on a core path, any review of Claude-built work while Codex answers/);
+  assert.match(role.gate, /the lead first checks that Codex is out/);
+  assert.equal(role.expires_at, undefined);
   assert.equal(role.t3_delegate.provider, 'cursor');
   assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
   for (const [field, mutate] of [
     ['model', r => { r.model = 'default'; }],
-    ['expires_at', r => { delete r.expires_at; }],
+    ['expires_at', r => { r.expires_at = ''; }],
     ['provider', r => { r.t3_delegate.provider = 'codex'; }],
     ['fastMode', r => { r.t3_delegate.options.fastMode = true; }],
     ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
     ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
     ['use_only', r => { r.use_only = ['core-pr-review']; }],
-    ['use_only', r => { r.use_only = ['non-core-pr-review', 'non-core-pr-review']; }],
+    ['use_only', r => { r.use_only = [GROK_USES[0], GROK_USES[1], GROK_USES[1]]; }],
+    ['use_only', r => { r.use_only = GROK_USES.slice(0, 2); }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'claude-core-pr-review']; }],
     ['use_only', r => { r.use_only = ['gather-recon']; }],
-    ['use_only', r => { r.use_only = ['non-core-pr-review', 'mechanical-edits']; }],
+    ['use_only', r => { r.use_only = ['non-core-pr-review']; }],
+    ['use_only', r => { r.use_only = [GROK_USES[0]]; }],
+    ['never_for', r => { delete r.never_for; }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'mechanical-edits']; }],
   ]) {
     const bad = structuredClone(configured);
     mutate(bad.roles['cursor.grok']);
@@ -162,33 +173,38 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
   }
 });
 
-test('Grok expiry matches 21:00 in Asia/Jerusalem on 4 December', () => {
-  const expiry = new Date(config().roles['cursor.grok'].expires_at);
-  const formatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Jerusalem',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const parts = Object.fromEntries(formatter.formatToParts(expiry).map(({ type, value }) => [type, value]));
-  assert.equal(`${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`, '2026-12-04 21:00');
+test('Grok Build has no end date: it resolves long after the old cutoff', t => {
+  t.mock.method(Date, 'now', () => Date.parse('2036-01-01T00:00:00.000Z'));
+  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  const cli = spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), 'cursor.grok', '--field', 'model'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout, 'grok-4.7\n');
 });
 
-test('Grok is resolvable until the weekly reset and expires at the exact cutoff', t => {
-  const cutoff = '2026-12-04T19:00:00.000Z';
+test('a role that carries an end date resolves until that moment and is refused from it on', t => {
+  // An invented role: no configured role carries expires_at today, and the refusal must still work.
+  const cutoff = '2027-03-01T19:00:00.000Z';
+  const dir = fixture('sample');
+  const withRole = config();
+  withRole.roles['invented.temporary'] = { model: 'invented-1', use_for: 'proving the end date', expires_at: cutoff };
+  writeFileSync(join(dir, 'standards/model-roles.json'), JSON.stringify(withRole));
+  writeFileSync(join(dir, 'standards/model-roles.schema.json'), JSON.stringify(schema()));
   const clockMock = t.mock.method(Date, 'now', () => Date.parse(cutoff) - 1);
-  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  assert.equal(resolveModelRole('invented.temporary', dir), 'invented-1');
   clockMock.mock.mockImplementation(() => Date.parse(cutoff));
-  assert.throws(() => resolveModelRole('cursor.grok', root), /expired/);
+  assert.throws(() => resolveModelRole('invented.temporary', dir), /expired/);
+  assert.equal(resolveModelRole('cursor.grok', dir), 'grok-4.7');
   const runAt = at => {
     const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${Date.parse(at)};`)}`;
-    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
+    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'invented.temporary'],
+      { encoding: 'utf8', env: { ...process.env, GOLEMS_MODEL_ROLES_ROOT: dir } });
   };
-  const before = runAt('2026-12-04T18:59:59.999Z');
+  const before = runAt('2027-03-01T18:59:59.999Z');
   assert.equal(before.status, 0, before.stderr);
-  assert.equal(before.stdout.trim(), 'grok-4.7');
-  const atReset = runAt(cutoff);
-  assert.equal(atReset.status, 2, atReset.stdout);
-  assert.match(atReset.stderr, /expired/);
+  assert.equal(before.stdout.trim(), 'invented-1');
+  const atCutoff = runAt(cutoff);
+  assert.equal(atCutoff.status, 2, atCutoff.stdout);
+  assert.match(atCutoff.stderr, /expired/);
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
