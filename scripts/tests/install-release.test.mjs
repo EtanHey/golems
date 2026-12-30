@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { buildRelease, shipped } from '../release/build-release.mjs';
+import { realNode } from './lib/node-home.mjs';
 
 const repo = resolve(import.meta.dir, '../..'), installer = join(repo, 'scripts/release/install.sh');
 setDefaultTimeout(60_000);
@@ -1213,7 +1214,8 @@ test('preserve-releases keeps every prior release byte and mode while activating
 function runtime(dir) {
   const bin = join(dir, 'runtime'); mkdirSync(bin);
   for (const name of readdirSync(minimal)) symlinkSync(join(minimal, name), join(bin, name));
-  for (const name of ['node', 'python3']) symlinkSync(execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim(), join(bin, name));
+  symlinkSync(realNode, join(bin, 'node'));
+  symlinkSync(execFileSync('/usr/bin/which', ['python3'], { encoding: 'utf8' }).trim(), join(bin, 'python3'));
   const identity = join(bin, 'fixture-hostname.mjs');
   writeFileSync(identity, "import os from 'node:os'; import { syncBuiltinESMExports } from 'node:module'; os.hostname = () => 'fixture-m1'; syncBuiltinESMExports();\n");
   const env = { ...process.env, HOME: dir, CODEX_HOME: join(dir, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: join(dir, 'ledger.jsonl'),
@@ -1227,6 +1229,80 @@ const update = (dir, env, next) => {
   return spawnSync(installed ? wrapper : '/bin/sh', [installed ? 'update' : installer, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')], { env, encoding: 'utf8' });
 };
 const hooks = (dir, env, flag) => spawnSync('node', [join(dir, '.golems/current/scripts/hooks/install-hooks.mjs'), '--host', 'client', '--source', join(dir, '.golems/current'), flag], { env, encoding: 'utf8' });
+function designFixture() {
+  const dir = home(), env = runtime(dir), link = join(dir, '.cursor/skills/animate');
+  symlinkSync(process.execPath, join(env.PATH, 'bun'));
+  mkdirSync(join(dir, '.codex/skills'), { recursive: true });
+  const old = join(dir, '.golems/vendor/design-skills', 'a'.repeat(64), 'emilkowalski/animate');
+  mkdirSync(old, { recursive: true });
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(old, link);
+  return { dir, env, link, old };
+}
+function expectDesignPin(dir, link) {
+  const target = readlinkSync(link);
+  expect(target).not.toContain('a'.repeat(64));
+  expect(readFileSync(join(target, '../../manifest.json'), 'utf8')).toBe(readFileSync(join(dir, '.golems/current/skills/vendor/manifest.json'), 'utf8'));
+  expect(realpathSync(join(dir, '.codex/skills/animate'))).toBe(target);
+}
+test('design skills refresh from the installed release', () => {
+  const { dir, env, link } = designFixture();
+  ok(update(dir, env, release));
+  expectDesignPin(dir, link);
+}, 60_000);
+test('design skills stay absent and silent without opt-in', () => {
+  const dir = home(), result = install(dir);
+  ok(result);
+  expect(existsSync(join(dir, '.golems/vendor'))).toBe(false);
+  for (const client of ['claude', 'codex', 'cursor']) expect(present([join(dir, '.' + client, 'skills/animate')])).toEqual([]);
+  expect(result.stdout.trim().split('\n')).toHaveLength(5);
+}, 60_000);
+test('design skills repair on an already current release', () => {
+  const { dir, env, link } = designFixture();
+  renameSync(link, join(dir, 'saved-link'));
+  ok(update(dir, env, release));
+  renameSync(join(dir, 'saved-link'), link);
+  const result = update(dir, env, release);
+  ok(result);
+  expect(result.stdout).toContain('already current');
+  expectDesignPin(dir, link);
+}, 60_000);
+for (const fault of ['conflict', 'missing Bun']) test('design skills keep old links on ' + fault, () => {
+  const { dir, env, link, old } = designFixture();
+  const conflict = join(dir, '.codex/skills/frontend-design');
+  if (fault === 'conflict') mkdirSync(conflict);
+  const result = fault === 'conflict' ? update(dir, env, release) : install(dir);
+  expect(result.status).toBe(80);
+  expect(result.stderr.trim().split('\n')).toHaveLength(1);
+  expect(result.stderr).toMatch(/release installed, but design skills were not refreshed.*bun .*repoint-skills\.mjs.* --source .* --vendor-skills --apply/);
+  expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + release.version);
+  expect(readlinkSync(link)).toBe(old);
+  if (fault === 'conflict') expect(lstatSync(conflict).isDirectory()).toBe(true);
+}, 60_000);
+test('design skills keep the same links on a second sync-m1 pass', () => {
+  const { dir, env, link } = designFixture();
+  ok(update(dir, env, release));
+  expectDesignPin(dir, link);
+  const skills = join(dir, '.golems/current/skills/golem-powers');
+  const args = [join(skills, 'golem-install/scripts/repoint-skills.mjs'), '--source', skills, '--vendor-skills'];
+  const state = () => ['claude', 'codex', 'cursor'].map(client => {
+    const entry = join(dir, '.' + client, 'skills/animate');
+    return [readlinkSync(entry), lstatSync(entry).ino];
+  });
+  const before = state();
+  for (const flags of [[], ['--apply']]) {
+    ok(spawnSync('bun', [...args, ...flags], { env, encoding: 'utf8' }));
+    expect(state()).toEqual(before);
+  }
+}, 60_000);
+test('design skills failure preserves the Firecrawl exit and diagnostic', () => {
+  const { dir, env } = outageFixture();
+  symlinkSync(join(dir, '.golems/vendor/design-skills/old'), join(dir, '.claude/skills/animate'));
+  const result = update(dir, env, release);
+  expect(result.status).toBe(78);
+  expect(result.stderr).toContain('design skills were not refreshed');
+  expect(result.stderr).toContain('installed, but Firecrawl is down');
+}, 60_000);
 test('install.sh emits release receipt without node_modules, then clean status/parity permits LIVE', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release));
   const latest = join(dir, '.local/state/golems/install-receipts/golems/latest-skills-sync-release-channel.json');
