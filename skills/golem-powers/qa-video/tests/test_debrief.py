@@ -42,6 +42,74 @@ def test_whole_run_deadline_kills_child(tmp_path):
     # Allow 10s to kill and reap. Waiting for natural exit takes 20s.
     assert time.monotonic()-started < 10
 
+def test_command_spends_only_remaining_budget(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    module = load()
+    waits = []
+    child = SimpleNamespace(wait=lambda timeout: waits.append(timeout), returncode=0)
+    monkeypatch.setattr(module, 'time', SimpleNamespace(monotonic=lambda: 10.05))
+    monkeypatch.setattr(module.subprocess, 'Popen', lambda *a, **kw: child)
+    module.command(['synthetic'], tmp_path/'log', 10.15)
+    assert waits == pytest.approx([.1]), 'wrong debrief wait budget'
+
+
+def test_timeout_reaps_leader_and_stops_descendant(tmp_path, monkeypatch):
+    import os
+    import select
+    import signal
+    from contextlib import suppress
+
+    module = load()
+    launch = subprocess.Popen
+    children = []
+    read_fd, write_fd = os.pipe()
+
+    def ready():
+        return bool(select.select([read_fd], [], [], 5)[0])
+
+    def start(*args, **kwargs):
+        assert kwargs.get('start_new_session')
+        child = launch(*args, **kwargs, pass_fds=(write_fd,))
+        children.append(child)
+        os.close(write_fd)
+        # Delay the first wait until the descendant holds the only writer.
+        assert ready() and os.read(read_fd, 1) == b'R'
+        return child
+
+    monkeypatch.setattr(module.subprocess, 'Popen', start)
+    script = f"""import os, signal
+if os.fork() == 0:
+    os.write({write_fd}, b'R')
+else:
+    os.close({write_fd})
+signal.pause()
+"""
+    cleaned = False
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            module.command([sys.executable, '-c', script], tmp_path/'log', module.time.monotonic()+.1)
+        leader, = children
+        assert leader.returncode == -signal.SIGKILL, 'leader was not killed and reaped'
+        with pytest.raises(ChildProcessError):
+            os.waitpid(leader.pid, os.WNOHANG)
+        assert ready() and os.read(read_fd, 1) == b'', 'descendant survived timeout'
+        cleaned = True
+    finally:
+        try:
+            if not children:
+                os.close(write_fd)
+            elif not cleaned:
+                # macOS can deny a second signal to a dead, unreaped group.
+                # Verify both exits independently even if the signal failed.
+                with suppress(ProcessLookupError, PermissionError):
+                    os.killpg(children[0].pid, signal.SIGKILL)
+                children[0].wait(timeout=5)
+                assert ready() and os.read(read_fd, 1) == b'', 'fixture descendant still alive'
+        finally:
+            os.close(read_fd)
+
+
 @pytest.mark.parametrize('collision', [False, True])
 def test_cli_requires_fresh_workdir(tmp_path, collision):
     work = tmp_path/'used'; work.mkdir()
@@ -51,6 +119,43 @@ def test_cli_requires_fresh_workdir(tmp_path, collision):
                             capture_output=True, text=True)
     assert result.returncode != 0 and 'fresh' in result.stderr
     assert (work/'transcript.srt').read_text() == 'stale'
+
+@pytest.mark.parametrize('mode', ['debrief', 'review'])
+@pytest.mark.parametrize('prior', [None, 'visual/findings.jsonl', 'briefs/findings.jsonl'])
+def test_planned_judge_step(tmp_path, monkeypatch, mode, prior):
+    import shlex
+    import shutil
+
+    scripts = tmp_path/'scripts'
+    scripts.mkdir()
+    for name in ('default.sh', 'run-step.sh', 'debrief.py', 'reader-policy.py', 'provenance.py'):
+        shutil.copy(SCRIPT.with_name(name), scripts)
+    (scripts/'model-role.py').write_text("print('fixture')")
+    (scripts/'extract.sh').write_text(
+        'printf "1\\n00:00:00,000 --> 00:00:01,000\\nHello.\\n" > "$2/transcript.srt"\n')
+    video = tmp_path/'source.mp4'
+    video.touch()
+    work = tmp_path/'judge work'
+    plan = subprocess.check_output(['bash', scripts/'default.sh', 'plan', video, work, mode], text=True)
+    brief = work/'briefs/qa-judge.md'
+    assert str(brief) in plan
+    brief.parent.mkdir()
+    brief.write_text('Synthetic judge instructions')
+    if prior:
+        (work/prior).write_text('preserve')
+    step = next(line for line in plan.splitlines() if 'run-step.sh' in line and 'debrief.py' in line)
+    monkeypatch.setenv('RUN_STEP_FOREGROUND', '1')
+    result = subprocess.run(shlex.split(step.replace('${remaining_seconds:?}', '30')))
+    log = (work/f'logs/{mode}.log').read_text()
+    transcript = work/'transcript.srt'
+    if prior:
+        assert result.returncode == 2 and 'prior evidence' in log
+        assert (work/prior).read_text() == 'preserve' and not transcript.exists()
+    else:
+        assert transcript.exists(), f'planned judge never reached transcription: {log}'
+        assert result.returncode == 0 and 'Hello.' in transcript.read_text()
+    assert brief.read_text() == 'Synthetic judge instructions'
+
 
 from test_prepare import media  # real ffmpeg, synthetic speech-transcriber fixture
 from test_visual_batch import setup

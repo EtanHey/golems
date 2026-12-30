@@ -45,6 +45,18 @@ class Corpus(unittest.TestCase):
         self.cli("batches")
         self.assertEqual(json.loads((self.root / "batch-manifest.json").read_text())["batches"], [])
 
+    def test_non_object_tail(self):
+        self.cli("discover")
+        path = self.findings / "codex__keep.jsonl"
+        content = '{"title":"whole"}\n[]\n'
+        path.write_text(content)
+        self.assertIn("NEED", self.cli("status", expected=1))
+        self.cli("aggregate")
+        ledger = json.loads((self.root / "ledger.json").read_text())
+        self.assertEqual([r["title"] for r in ledger["findings"]], ["whole"])
+        self.assertEqual(ledger["metrics"]["malformed"], 1)
+        self.assertEqual(path.read_text(), content)
+
     def test_partial_tail(self):
         self.cli("discover")
         path = self.findings / "codex__keep.jsonl"

@@ -108,7 +108,7 @@ def drop_derived(row):
     return row
 
 
-def load_findings(find_dir: str, allowed=None):
+def load_findings(find_dir: str, allowed=None, violations=None):
     rows, malformed, files, empty, excluded = [], 0, 0, 0, 0
     for fp in sorted(glob.glob(os.path.join(find_dir, "*.jsonl"))):
         if allowed is not None and os.path.basename(fp) not in allowed:
@@ -128,7 +128,12 @@ def load_findings(find_dir: str, allowed=None):
                 except Exception:
                     malformed += 1
                     continue
+                if not isinstance(o, dict):
+                    malformed += 1
+                    continue
                 o.setdefault("track", "cross-cutting")
+                if violations is not None and "disposition" not in o:
+                    violations.append(("missing-disposition", o.get("id", "?"), None))
                 o.setdefault("disposition", "FOLLOW-UP")
                 o.setdefault("importance", 5)
                 o.setdefault("type", "unknown")
@@ -147,20 +152,16 @@ def dedup(rows):
     A skill-text winner that cannot close yields to a copy that can, if the whole title matches."""
     seen, closing = {}, {}
 
-    def same_finding(key, r):
-        return key, r.get("title", "").strip().casefold()
-
     for r in rows:
-        key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
+        key = (r.get("track"), r.get("title", "").strip().casefold())
         rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
         if key not in seen or rank > (
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
-        same = same_finding(key, r)
         if is_skill_text(r) and can_convert(effective_disposition(r)) and settle(r)[0] and (
-                same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
-            closing[same] = r
-    return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
+                key not in closing or r.get("importance", 0) > closing[key].get("importance", 0)):
+            closing[key] = r
+    return [closing.get(key, r) if is_skill_text(r) and not settle(r)[0] else r
             for key, r in seen.items()]
 
 
@@ -328,7 +329,8 @@ def audit_dispositions(findings):
 
 
 def build(find_dir, out_dir, title, tokens, strict, allowed=None):
-    rows, malformed, files, empty, excluded = load_findings(find_dir, allowed)
+    violations = []
+    rows, malformed, files, empty, excluded = load_findings(find_dir, allowed, violations if strict else None)
     findings = dedup(rows)
 
     by_track = collections.Counter(r["track"] for r in findings)
@@ -361,7 +363,7 @@ def build(find_dir, out_dir, title, tokens, strict, allowed=None):
     conversion_rate = (converged / actionable) if actionable else 0.0
     cost_per_converted = (tokens / converged) if (tokens and converged) else None
 
-    violations = audit_dispositions(findings)
+    violations.extend(audit_dispositions(findings))
 
     metrics = {
         "raw": len(rows),
@@ -438,7 +440,7 @@ def build(find_dir, out_dir, title, tokens, strict, allowed=None):
     if violations:
         L.append(
             f"- **⚠️ {len(violations)} disposition violations** — findings with an "
-            "unknown disposition or DROPPED without a reason. See ledger.json `violations`. "
+            "unknown or missing disposition or DROPPED without a reason. See ledger.json `violations`. "
             "Every finding MUST route to a tracked disposition; a drop MUST state why.\n"
         )
     L += skill_text_lines(groups)
