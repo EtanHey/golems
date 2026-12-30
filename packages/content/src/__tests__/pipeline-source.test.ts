@@ -36,19 +36,37 @@ it("routes the documented data examples offline and reports a declined CLI route
 
 it("routes generated data charts before generic image generation", async () => {
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  const send = spyOn(globalThis, "fetch").mockImplementation((async () =>
+    Response.json({ success: true, type: "brain", format: "linkedin", imageBase64: "iVBORw0KGgo=", mimeType: "image/png" })
+  ) as typeof fetch);
+  const execute = (idea: string) => handleRequest(new Request("http://localhost/api/pipeline/execute", {
+    method: "POST", body: JSON.stringify({ idea }),
+  }));
   try {
     const brain = await routeIdea({ idea: "generate a BrainLayer chart" });
     expect(brain.steps[0].pipelineId).toBe("dataviz");
     expect(brain.steps[0].params.type).toBe("brain");
+    const report = await execute("generate a BrainLayer chart for the finance team");
+    expect(report.status).toBe(200);
+    expect((await report.json()).execution.outputs[0]).toMatchObject({
+      pipelineId: "dataviz", outputBase64: "iVBORw0KGgo=", mimeType: "image/png",
+    });
+    expect(new URL(String(send.mock.calls[0][0])).pathname).toBe("/api/dataviz/render");
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toEqual({ type: "brain", format: "linkedin" });
     for (const idea of ["generate a jobs chart", "generate a finance report", "generate an activity infographic"]) {
       const result = await routeIdea({ idea });
       expect(result.success).toBe(false);
       expect(result.steps).toEqual([]);
       expect(result.reasoning).toContain("Unsupported data source");
+      const response = await execute(idea);
+      expect(response.status).toBe(422);
+      expect((await response.json()).routing.reasoning).toBe(result.reasoning);
     }
+    expect(send).toHaveBeenCalledTimes(1);
     expect((await routeIdea({ idea: "generate a finance illustration" })).steps[0].pipelineId).toBe("comfyui");
     expect((await routeIdea({ idea: "generate a fantasy star chart" })).steps[0].pipelineId).toBe("comfyui");
   } finally {
+    send.mockRestore();
     router.mockRestore();
   }
 });
