@@ -406,6 +406,9 @@ and no other kind changes.
   When the `build-output` row removes a proven `.next`, regular files below `server/app/` or
   `server/pages/` ending in `.html`, `.rsc`, `.body` or `.meta` get the same full credential scan,
   preview digest and removal check if they match only `*token*`, `*secret*`, `*credential*` or `*password*`.
+  The same checks apply below `server/route-cache/<kind>/<hash>/$/` for those four lowercase endings.
+  The kind must be `APP_PAGE` or `PAGES`, the hash must be exactly 64 lowercase hexadecimal digits,
+  and `$` is a literal directory name.
 
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a

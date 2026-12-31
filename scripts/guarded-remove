@@ -962,6 +962,16 @@ class NameRules:
         chunks after the modules in them."""
         return self.base[-1:] == ('.next',) and 'chunks' in dirs
 
+    def next_page(self, dirs, name):
+        if self.kind != 'build-output' or self.base[-1:] != ('.next',):
+            return False
+        endings = ('.html', '.rsc', '.body', '.meta')
+        if dirs[:2] in (['server', 'app'], ['server', 'pages']):
+            return name.casefold().endswith(endings)
+        return (len(dirs) >= 5 and dirs[:2] == ['server', 'route-cache']
+                and dirs[2] in ('APP_PAGE', 'PAGES') and re.fullmatch('[0-9a-f]{64}', dirs[3])
+                and dirs[4] == '$' and name.endswith(endings))
+
     def index_record(self, dirs, name):
         """A SwiftPM index record <...>/.build/.../index/store/v<N>/records/<BB>/<name>-<hash> or unit
         .../index/store/v<N>/units/<name>-<hash>: a real index store inside a .build."""
@@ -1091,9 +1101,7 @@ class NameRules:
             scan = 'credentials'
         if words or lifted:
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
-            page = (words and words <= WORD_PATTERNS and not lifted and self.kind == 'build-output'
-                    and self.base[-1:] == ('.next',) and dirs[:2] in (['server', 'app'], ['server', 'pages'])
-                    and folded.endswith(('.html', '.rsc', '.body', '.meta')))
+            page = words and words <= WORD_PATTERNS and not lifted and self.next_page(dirs, name)
             if code or page or self.index_record(dirs, name):
                 cleared |= words
                 scan = 'credentials'

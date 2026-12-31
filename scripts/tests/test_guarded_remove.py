@@ -11395,6 +11395,47 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         root = self.js_checkout('bad-page', '.next')
         self.assert_refused(self.entry(self.put_tree(root, {path: self.KEY_PEM})), 'contains PEM private key')
 
+    def test_names_next_route_cache_bound_and_removed(self):
+        root = self.js_checkout('route-cache', '.next')
+        prefix = f"server/route-cache/APP_PAGE/{'ab' * 32}/$/golems/skills/1password"
+        pages = [f'{prefix}.{ext}' for ext in ('html', 'meta', 'rsc')]
+        self.put_tree(root, dict.fromkeys(pages, 'one'))
+        self.put_tree(root, {f"server/route-cache/PAGES/{'0' * 64}/$/token.body": 'x'})
+        entry = self.entry(root)
+        for page in pages:
+            with self.subTest(page):
+                preview = self.eligible(entry)
+                victim = root / page
+                before = victim.stat()
+                victim.write_text('two')
+                os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(root.exists())
+
+    def test_names_next_route_cache_limits(self):
+        digest = 'ab' * 32
+        prefix = f'server/route-cache/APP_PAGE/{digest}/$/'
+        page = prefix + 'token.html'
+        for i, path in enumerate((prefix + 'token.json', prefix + 'token.env', prefix + 'token',
+                                  page.replace(digest, digest[:-1]), page.replace(digest, digest + 'a'),
+                                  page.replace(digest, digest.upper()), page.replace(digest, 'g' * 64),
+                                  page.replace('$/', ''), page.replace('$/', 'other/'),
+                                  page.replace('APP_PAGE', 'UNKNOWN'), page.replace('APP_PAGE', 'APP_ROUTE'))):
+            with self.subTest(path):
+                root = self.js_checkout(f'cache{i}', '.next')
+                self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        root = self.js_checkout('outside-cache', 'dist')
+        self.assert_refused(self.entry(self.put_tree(root, {page: 'x'})), 'contains secret')
+        root = self.js_checkout('bad-cache', '.next')
+        self.assert_refused(self.entry(self.put_tree(root, {page: self.KEY_PEM})), 'contains PEM private key')
+        root = self.js_checkout('linked-cache', '.next')
+        self.put_tree(root, {prefix + 'index.html': 'x'})
+        (root / page).symlink_to('index.html')
+        self.assert_refused(self.entry(root), 'contains secret')
+
     def test_names_next_chunks_pass_and_twins_refuse(self):
         chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'
         self.eligible(self.entry(self.put_tree(self.js_checkout('web', '.next'), {chunk: 'export {}', chunk + '.map': '{}'})))
