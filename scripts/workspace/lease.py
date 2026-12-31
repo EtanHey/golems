@@ -10,6 +10,8 @@ Receipts use workspace-lifecycle/receipt/v1 with path, repo_common_dir and
 disposition. REMOVED requires registered_after=false, physical_after=false and
 remove_rc present as the integer zero. RETAINED requires reason.
 Receipt validation trusts the supplied observations; it performs no retirement.
+Before begin-close, repair-repo can correct a checkout path recorded by older
+versions. Supply --lease-id, --owner and the expected --repo-common-dir.
 
 Before retirement, begin-close atomically excludes new consumers and binding.
 Use its close_token for close or abort-close (which restores the prior state).
@@ -55,20 +57,26 @@ def canonical(path):
     return str(Path(path).expanduser().resolve())
 
 
-def git_path(repo, option="--git-common-dir"):
+def git_output(repo, *args):
     if not repo:
         raise ValueError("not a Git repository: empty path")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
         result = subprocess.run(
-            ["git", "-C", canonical(repo), "rev-parse", "--path-format=absolute", option],
+            ["git", "-C", canonical(repo), *args],
             capture_output=True, env=env, timeout=5,
         )
     except subprocess.TimeoutExpired as error:
         raise ValueError("Git repository lookup timed out") from error
-    path = Path(os.fsdecode(result.stdout).removesuffix("\n"))
-    if result.returncode or not path.is_absolute():
+    if result.returncode:
         raise ValueError("not a Git repository or unavailable: " + str(repo))
+    return os.fsdecode(result.stdout)
+
+
+def git_path(repo, option="--git-common-dir"):
+    path = Path(git_output(repo, "rev-parse", "--path-format=absolute", option).removesuffix("\n"))
+    if not path.is_absolute():
+        raise ValueError("Git did not return an absolute path")
     return str(path.resolve(strict=True))
 
 
@@ -288,6 +296,34 @@ def close_lease(directory, record, args, attempt):
         raise
 
 
+def repair_repo(record, args):
+    if not args.owner.strip() or args.owner != record["owner"]:
+        raise ValueError("matching lease owner required")
+    path = record["path"]
+    if (record["state"] not in ("bound", "retained") or not path
+            or record["resource_kind"] != "worktree"):
+        raise ValueError("repair requires a bound worktree")
+    old = record["repo_common_dir"]
+    common = git_path(old)
+    if not args.repo_common_dir or canonical(args.repo_common_dir) != common:
+        raise ValueError("requested common directory does not match recorded repository")
+    if old != common and git_path(old, "--show-toplevel") != old:
+        raise ValueError("recorded repository is not a checkout root")
+    if git_path(path, "--show-toplevel") != path or git_path(path) != common:
+        raise ValueError("bound worktree does not belong to recorded repository")
+    rows = git_output(common, "worktree", "list", "--porcelain", "-z").split("\0\0")
+    if not any(row.partition("\0")[0] == "worktree " + path for row in rows):
+        raise ValueError("bound worktree is not registered")
+    if "resource_generation" in record:
+        generation.verify(path, record["resource_generation"])
+    if old == common:
+        return False
+    record["repo_common_dir"] = common
+    record["history"].append(dict(at=utc_now(), action="repair-repo", owner=args.owner,
+                                  old_repo_common_dir=old, new_repo_common_dir=common))
+    return True
+
+
 def mutate(directory, args):
     target = lease_file(directory, args.lease_id)
     with writer_lock(directory):
@@ -361,6 +397,9 @@ def mutate(directory, args):
                 del record["closing_since"], record["close_token"]
             elif record["state"] == "closing":
                 raise ValueError("lease is closing")
+            elif args.command == "repair-repo":
+                if not repair_repo(record, args):
+                    return record
             elif args.command == "bind":
                 path = str(Path(args.path).expanduser().resolve(strict=True))
                 if record["path"] is not None and record["path"] != path:
@@ -422,6 +461,9 @@ def parser():
     reserve.add_argument("--ownership", required=True, choices=("created", "reused", "unknown"))
     reserve.add_argument("--branch")
     reserve.add_argument("--base-sha")
+    repair = commands.add_parser("repair-repo", help="correct a legacy checkout identity")
+    repair.add_argument("--owner", required=True)
+    repair.add_argument("--repo-common-dir", required=True)
     bind = commands.add_parser("bind")
     bind.add_argument("--path", required=True)
     for flag in ("--branch", "--head", "--task-id", "--thread-id"):
@@ -441,7 +483,7 @@ def parser():
     disposition.add_argument("--retained")
     disposition.add_argument("--transferred-to")
     close.add_argument("--ack-file")
-    for command in (reserve, bind, consumer, begin_close, check_close, abort_close, close):
+    for command in (reserve, repair, bind, consumer, begin_close, check_close, abort_close, close):
         command.add_argument("--lease-id", required=True)
     audit_parser = commands.add_parser("audit")
     audit_parser.add_argument("--json", action="store_true")
