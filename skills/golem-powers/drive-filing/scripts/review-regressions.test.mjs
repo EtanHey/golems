@@ -120,8 +120,20 @@ test('an empty folder is held and exits nonzero', async () => {
   expect(result).toMatchObject({status:1,stderr:'scan-no-files\n'});
   expect(JSON.parse(result.stdout).map(report=>report.status)).toEqual(['CLEAR','HOLD']);
 });
-test('the engine and the single file scanner also run through a linked skill folder', async () => {
+test('an empty folder is held when the check is started by its real path', async () => {
+  const { mkdirSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const empty = join(fixture({'run/a.txt':'clean notes'}),'docs.local/empty');
+  mkdirSync(empty);
+  const result = spawnSync('node',[join(import.meta.dir,'classify.mjs'),empty],{encoding:'utf8'});
+  expect(JSON.parse(result.stdout)[0]).toMatchObject({status:'HOLD',files:0,held:[{rule:'scan-no-files'}]});
+  expect(result).toMatchObject({status:1,stderr:'scan-no-files\n'});
+});
+test('the engine runs through a linked skill folder', async () => {
   const { root, run } = await linked({'run/a.txt':'clean notes'});
   expect(JSON.parse(run('classify-engine.mjs',JSON.stringify({root,options:{}})).stdout)).toMatchObject({status:'CLEAR',files:1});
+});
+test('the single file scanner runs through a linked skill folder', async () => {
+  const { root, run } = await linked({'run/a.txt':'clean notes'});
   expect(JSON.parse(run('scan-content.mjs',join(root,'a.txt')).stdout)).toMatchObject({bytes:11});
 });
