@@ -172,12 +172,13 @@ bad_delivery() {
   candidate
   night 0
   other="$(add_branch_worktree "$repo" second)"
+  local want=2
   case "$1" in
-    config) mv "$config" "$TEST_ROOT/config" ;;
+    config) mv "$config" "$TEST_ROOT/config"; want=0 ;;
     missing) mv "$NOTICE_INBOX" "$TEST_ROOT/original" ;;
     readonly) chmod 400 "$NOTICE_INBOX" ;;
   esac
-  night 24 2
+  night 24 "$want"
   [ -d "$tree" ]
   [ -d "$other" ]
   case "$1" in
@@ -186,6 +187,7 @@ bad_delivery() {
     readonly) chmod 600 "$NOTICE_INBOX" ;;
   esac
   night 48
+  [ -d "$tree" ]
   [ -d "$other" ]
   grep -F "$other" "$NOTICE_INBOX"
 }
@@ -193,6 +195,33 @@ bad_delivery() {
 @test "missing notice config blocks deletion" { bad_delivery config; }
 @test "missing inbox blocks deletion" { bad_delivery missing; }
 @test "read-only inbox blocks deletion" { bad_delivery readonly; }
+
+@test "a Mac without notice settings keeps every checkout and ends well" {
+  candidate
+  rm "$config"
+  night 0
+  [[ -d "$tree" && "$output" == *"NOTICE-SKIPPED $repo: no $config, so 1 worktrees stay"* ]] || false
+}
+
+@test "notice settings that cannot be read still fail the night" {
+  candidate
+  echo '{' > "$config"
+  night 0 2
+}
+
+@test "a night without settings leaves the notices it did not visit" {
+  candidate
+  other="$(add_branch_worktree "$repo" zed)"
+  night 0
+  mv "$config" "$TEST_ROOT/config"
+  export WORKTREE_GC_NOTICE_NOW=1700086400 WORKTREE_GC_NIGHTLY_NOTICE=1
+  run env WORKTREE_GC_DEADLINE=1 "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
+  [ "$status" = 4 ]
+  mv "$TEST_ROOT/config" "$config"
+  night 25
+  [ -d "$tree" ]
+  [ ! -e "$other" ]
+}
 
 fail_append() {
   export REAL_PYTHON="$(command -v python3)"

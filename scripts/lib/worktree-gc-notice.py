@@ -78,7 +78,7 @@ def begin():
 
 
 def delivery():
-    config = json.loads((Path.home() / ".config/golems/worktree-gc-notify.json").read_text())
+    config = json.loads(settings.read_text())
     tag = config["leads"].get(repo.name, config["default"])
     inbox = Path(config["inbox"])
     if not inbox.is_absolute() or not re.fullmatch(r"@[^\s]+", tag):
@@ -118,7 +118,7 @@ def gate(path, branch, admin, head, phase):
     data = read_state(pending)
     key = identity(admin, head)
     old = data["entries"].get(path)
-    if old and old["identity"] == key:
+    if old and old["identity"] == key and os.path.lexists(settings):
         age = now() - old["posted"]
         if 20 * 3600 <= age <= 7 * 86400:
             if phase == "final":
@@ -163,6 +163,11 @@ def finish(start, stop, only):
         else:
             fresh[path] = row
     removed = queued_removals()
+    if (fresh or removed) and not os.path.lexists(settings):
+        # Nobody was told, so nothing gains permission. Unvisited notices and undelivered removals stay.
+        print(f"NOTICE-SKIPPED {repo}: no {settings}, so {len(fresh)} worktrees stay without a notice")
+        save(state, dict(repo=str(repo), entries=entries))
+        return pending.unlink()
     if fresh or removed:
         inbox, tag = delivery()
         os.environ["TZ"] = "Asia/Jerusalem"
@@ -204,6 +209,7 @@ if __name__ == "__main__":
     state = root / ("notice-" + hashlib.sha256(os.fsencode(repo)).hexdigest() + ".json")
     pending = state.with_suffix(".json.pending")
     queue = state.with_suffix(".removed")
+    settings = Path.home() / ".config/golems/worktree-gc-notify.json"
     try:
         if action == "begin":
             begin()
