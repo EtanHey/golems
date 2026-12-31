@@ -397,6 +397,25 @@ def test_first_boot_prose(tmp_path, line):
     assert run(home, registry, "--check").returncode == 0
 
 
+@pytest.mark.parametrize("call, expected", [
+    ("brain_recall(query='context', mode='boot')", 1),
+    ("brain_recall(\n query=lookup('x'),\n mode = 'boot', limit=1)", 1),
+    ("brain_recall(query='mode=boot', other_mode=1)", 0),
+    ("brain_recall(query=lookup(mode='x'))", 0),
+    ("brain_recall(query='x')\nother(mode='boot')", 0),
+])
+def test_recall_arguments(tmp_path, call, expected):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text(call)
+    assert run(home, registry, "--check").returncode == expected
+
+
+def test_unclosed_recall_calls(tmp_path):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text("brain_recall(" * 80000)
+    assert run(home, registry, "--check").returncode == 0
+
+
 def installer():
     spec = importlib.util.spec_from_file_location("installer", ROOT / "scripts/install-gemini-context.py")
     module = importlib.util.module_from_spec(spec)

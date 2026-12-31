@@ -12,13 +12,48 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 RITUAL = re.compile(
-    r"\bbrain_recall\s*\(\s*mode\s*="
-    r"|^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
+    r"^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
     r"|^[ \t]*(?:[-+*][ \t]+)?(?:\*\*|__)?(?:on[ \t]+)?first[ \t]+boot\b"
     r"(?:\*\*|__)?[ \t]*(?::|\r?$)"
     r"|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M,
 )
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
+RECALL = re.compile(r"\bbrain_recall\s*\(", re.I)
+MODE = re.compile(r"\s*mode\s*=(?!=)", re.I)
+
+
+def recall_with_mode(text):
+    # Scan each call once, even when many nested calls never close.
+    stack = []
+    quote = None
+    i = 0
+    while i < len(text):
+        if not stack:
+            call = RECALL.search(text, i)
+            if not call:
+                return False
+            i = call.start()
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif call := RECALL.match(text, i):
+            stack.append(True)
+            i = call.end() - 1
+            if MODE.match(text, i + 1):
+                return True
+        elif char in "([{":
+            stack.append(False)
+        elif char in ")]}":
+            stack.pop()
+        elif char == "," and stack[-1] and MODE.match(text, i + 1):
+            return True
+        i += 1
+    return False
 
 
 def safe_path(path):
@@ -205,7 +240,8 @@ def main():
             destinations.add((repo.stat().st_dev, repo.stat().st_ino))
 
     def row(name, action, before, after):
-        ritual = bool(RITUAL.search(before.decode("utf-8", errors="replace")))
+        text = before.decode("utf-8", errors="replace")
+        ritual = bool(RITUAL.search(text)) or recall_with_mode(text)
         rows.append((name, action, len(before.splitlines()), len(after.splitlines()), "yes" if ritual else "no"))
         return ritual
 
