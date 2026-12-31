@@ -1036,6 +1036,19 @@ test("same-second backups preserve settings and a displaced hook copy", () => {
   expect(readFileSync(path.join(hooks, extra[0], "old.py"), "utf8")).toBe("old directory");
 });
 
+test("update preview identifies the last fetch and leaves origin/master alone", () => {
+  const fx = pinFixture();
+  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "next");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
+  git(fx.repo, "update-ref", "refs/remotes/origin/master", fx.first);
+  const preview = run(fx, "--update");
+  expect(preview.status, preview.out).toBe(0);
+  expect(git(fx.repo, "rev-parse", "origin/master")).toBe(fx.first);
+  expect(preview.out).toContain(fx.first);
+  expect(preview.out).toContain("origin/master from the last fetch");
+  expect(run(fx, "--update", fx.first).out).not.toContain("last fetch");
+});
+
 function homeSnapshot(home) {
   return readdirSync(home, { recursive: true }).sort().map(rel => {
     const file = path.join(home, rel);

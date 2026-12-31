@@ -378,6 +378,9 @@ function selectedPin(o, live) {
     explicit ? "+refs/heads/master:refs/remotes/origin/master" : "master");
   const sha = git(o.repo, "rev-parse", "--verify", `${o.status ? "origin/master" : o.update ?? "origin/master"}^{commit}`);
   if (!sha) die(`cannot resolve selected hook pin in ${o.repo}`);
+  if (!o.apply && !o.status && o.update === "origin/master") {
+    console.log(`dry-run: ${sha} is origin/master from the last fetch. --apply fetches first and may select a newer commit.`);
+  }
   if (explicit) checkPin(o, live, sha);
   return sha;
 }
