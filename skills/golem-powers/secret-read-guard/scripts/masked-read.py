@@ -74,7 +74,7 @@ ESCAPED_SEPARATOR = re.compile(
     r"(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
     rf"|\\(?:[bfnrtv]|u00{SIGN}|u202[89]|x{SIGN}|0[0-4][0-7])|%(?:25){{0,3}}{SIGN}", re.I)
 NOT_TAG = r"(?!<redacted)"
-URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*:)([^@/\s]+)(@)")
+URL_USERINFO = re.compile(r"(?i)(?<![a-z])([a-z][a-z0-9+.\-]{0,31}://[^/\s:@]*:)([^@/\s]+)(@)")
 URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s'\"]+")
 URL_SEGMENT = re.compile(r"(?<=/)(?=[^/?#\s]*[0-9])(?=[^/?#\s]*[A-Za-z])[A-Za-z0-9_\-]{24,}(?=[/?#]|$)")
 # Every query parameter; its name is percent-decoded before it is judged (api%5Fkey is api_key).

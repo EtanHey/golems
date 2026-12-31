@@ -282,7 +282,7 @@ _SIGN = r"(?:[01][0-9a-f]|2[0-9a-cef]|3[a-f]|40|5[b-e]|60|7[b-f])"
 _ESCAPED_SEPARATOR = re.compile(
     r"(?:(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
     rf"|\\(?:[bfnrtv]|u00{_SIGN}|u202[89]|x{_SIGN}|0[0-4][0-7])|%(?:25){{0,3}}{_SIGN})"
-    r"(?=[a-z0-9_-]{12}|bearer\s)", re.I)
+    r"(?=[a-z0-9_-])", re.I)
 
 
 def credential_kind(text: str) -> str | None:
@@ -292,7 +292,6 @@ def credential_kind(text: str) -> str | None:
     kind = _credential_kind(text)
     if kind or not ("\\" in text or "%" in text or "\x1b" in text):
         return kind
-    # Retry only where a separator precedes a possible token or scheme.
     view = _ESCAPED_SEPARATOR.sub(" ", text)
     return _credential_kind(view) if view != text else None
 

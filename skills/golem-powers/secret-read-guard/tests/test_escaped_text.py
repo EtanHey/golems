@@ -33,6 +33,18 @@ def test_named_value_ends_at_a_written_line_break():
         assert judge(line + end) == kind
 
 
+def test_names_and_addresses_after_a_written_sign():
+    reader = runpy.run_path(str(GUARD / "scripts/masked-read.py"))
+    judge = runpy.run_path(str(GUARD / "hooks/secret_write.py"))["credential_kind"]
+    value = "".join(random.Random(2006).choices(string.ascii_letters + string.digits, k=24))
+    for before, after in (("api_key=", ""), ("postgres://user:", "@db.example.com/x")):
+        for sep in SEPARATORS:
+            line = "a" + sep + before + value + after
+            if sep:
+                assert judge(line)
+            assert value not in reader["mask_text"](line)
+
+
 def test_write_keeps_rule_name():
     judge = runpy.run_path(str(GUARD / "hooks/secret_write.py"))["credential_kind"]
     value = sample()
