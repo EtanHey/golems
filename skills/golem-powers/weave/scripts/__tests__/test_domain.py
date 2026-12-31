@@ -477,6 +477,16 @@ class Domain(unittest.TestCase):
                 self.partition_ledger(["alpha", "beta"])
                 self.partition_discover("--t3", "unavailable", code=2)
 
+    def test_partition_checks_entire_tool_name(self):
+        for tool in ("spawn_agent.v2", ".../delegate_task/run", "CreateThreads",
+                     "mcp__other__CreateThreads", "agent__Read", "task.Read", "workflow/Read"):
+            with self.subTest(tool=tool):
+                call = dict(type="response_item", timestamp=END, payload=dict(
+                    type="function_call", name=tool, arguments="{}", call_id="link"))
+                self.partition_fixture(export=False, extra=[call])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+
     def test_partition_native_calls_bound_whole_family(self):
         def item(kind, **payload):
             return dict(type="response_item", timestamp=END, payload=dict(type=kind, call_id="link", **payload))
@@ -511,7 +521,7 @@ class Domain(unittest.TestCase):
                 self.partition_ledger(["alpha", "beta", "delta"], root_members=["delta"])
                 self.partition_discover("--t3", "unavailable")
 
-        for tool in ("exec_command", "agent__Read", "task.Read", "workflow/Read"):
+        for tool in ("exec_command", "other__Read", "other.Read", "other/Read"):
             with self.subTest(tool=tool):
                 call = item("function_call", name=tool, arguments=json.dumps({"cmd": "pwd"}))
                 self.partition_fixture(export=False, extra=[call])
