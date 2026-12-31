@@ -3,6 +3,7 @@ registerFixtureCleanup();
 import { test, expect } from 'bun:test';
 import { gzipSync, zstdCompressSync } from 'node:zlib';
 import { chmodSync, readFileSync } from 'node:fs';
+import { classify } from './classify.mjs';
 import { contentShapes, isCredentialFile, isCredentialDir } from './rollup.mjs';
 import { fixture, plan, rollup, join, spawnSync } from './rollup-test-parts/common.mjs';
 
@@ -51,6 +52,20 @@ test('binary non-media cannot bypass content scanning with a NUL', () => {
   expect(plan(repo).upload).toEqual([]);
 });
 
+test.each([
+  ['little-endian', Buffer.from(`\ufeffGITHUB_TOKEN=${value}`, 'utf16le')],
+  ['big-endian', Buffer.from(`\ufeffGITHUB_TOKEN=${value}`, 'utf16le').swap16()],
+  ['little-endian without a credential', Buffer.from('\ufeffplain notes', 'utf16le')],
+])('UTF-16 text with a byte order mark holds: %s', (_order, content) => {
+  const repo = fixture({ '2026-01-01-run/notes.txt': content });
+  expect(classify(join(repo, 'docs.local/2026-01-01-run')).reasons).toEqual({ 'scan-unsupported-encoding': 1 });
+  expect(plan(repo).upload).toEqual([]);
+});
+test.each(['fb', 'fa', 'f3', 'f2'])('MP3 frame header ff%s still counts as sound and is scanned', header => {
+  const frame = Buffer.concat([Buffer.from(`ff${header}9064`, 'hex'), Buffer.alloc(64)]);
+  expect(plan(fixture({ '2026-01-01-run/clip.mp3': frame })).held).toEqual([]);
+  expect(plan(fixture({ '2026-01-01-run/clip.mp3': Buffer.concat([frame, Buffer.from(value)]) })).upload).toEqual([]);
+});
 test('documented basename rules match the canonical policy', async () => {
   const { credentialNames } = await import('./credential-policy.mjs');
   const doc = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8');

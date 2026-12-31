@@ -36,7 +36,8 @@ export function mediaMagic(b) {
       b.toString('ascii', 4, 8) === 'ftyp' && /^(isom|iso[0-9]|mp4[12]|M4[AV] |qt  |avif|avis|heic|heix|hevc|mif1|msf1|3g[p2])/.test(b.toString('ascii', 8, 12))) ||
     (b.toString('ascii', 0, 4) === 'RIFF' && /WAVE|WEBP|AVI /.test(b.toString('ascii', 8, 12))) ||
     /^(494433|664c6143|4f676753|1a45dfa3)/.test(hex) ||
-    (b.length >= 4 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 6) !== 0);
+    // FF FE opens UTF-16 text; its zero bytes hide every credential shape from a raw scan.
+    (b.length >= 4 && b[0] === 0xff && b[1] !== 0xfe && (b[1] & 0xe0) === 0xe0 && (b[1] & 6) !== 0);
 }
 function compression(b) {
   const hex = b.subarray(0, 8).toString('hex');
