@@ -274,7 +274,8 @@ conflicting or missing files stop with a progress path. Earlier plans stay intac
 Newly held sources remain in place as `not-moved` with a reason. Safety checks run before the first move.
 After the handoff is saved, completion markers keep settled intents out of future reads. With no moves or
 unfinished intents, `--apply` writes nothing and prints the current inventory (`--json` has no `planFile`).
-Human output names a saved handoff before its final summary. Receipts store absolute paths: resume at the same repo path.
+Human output names a saved handoff before its final summary; after an interrupted run left two, `handoffFile` in
+`docs.local/_drive-filing/rollup-current.json` names the current one. Receipts store absolute paths: resume at the same repo path.
 Upload exactly the files in that handoff through the [archive procedure](references/archive-procedure.md)
 (ledger + `brain_digest`), and nothing that is not in it. The plan is **not** a manifest (it lists paths
 and sizes, with no hashes, host, producer or restore command): until `rollup.mjs` emits one, write each
