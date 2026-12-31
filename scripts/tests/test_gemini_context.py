@@ -468,6 +468,39 @@ def test_link_device_is_rejected_before_open(tmp_path, monkeypatch, capsys):
     assert "not a regular file" in capsys.readouterr().err
 
 
+def test_changed_since_planning(tmp_path, capsys):
+    dest = tmp_path / "context"
+    dest.write_bytes(b"edited")
+    with pytest.raises(ValueError, match="destination changed since planning"):
+        installer().apply([(dest, b"new", "context", b"old")], tmp_path / "backup")
+    assert dest.read_bytes() == b"edited" and not (tmp_path / "backup").exists()
+    assert capsys.readouterr().out.splitlines() == ["destination\tresult", f"{dest}\tUNCHANGED"]
+
+
+def test_failure_result_table(tmp_path, monkeypatch, capsys):
+    module = installer()
+    first, second, last = (tmp_path / n for n in ("first", "second", "new/last"))
+    first.write_bytes(b"old")
+    replace = os.replace
+
+    def fail_commit_and_restore(source, dest):
+        if dest == last or (dest == first and first.read_bytes() == b"new"):
+            raise OSError("injected failure")
+        return replace(source, dest)
+
+    monkeypatch.setattr(module.os, "replace", fail_commit_and_restore)
+    plans = [(first, b"new", "first", b"old"), (second, b"new", "second", None),
+             (last, b"new", "last", None)]
+    with pytest.raises(OSError, match="rollback failed"):
+        module.apply(plans, tmp_path / "backup")
+    assert capsys.readouterr().out.splitlines() == [
+        "destination\tresult", f"{first}\tROLLBACK-FAILED",
+        f"{second}\tROLLED-BACK", f"{last}\tUNCHANGED",
+    ]
+    assert (tmp_path / "backup/first").read_bytes() == b"old"
+    assert last.parent.is_dir() and not last.exists() and not second.exists()
+
+
 def installer():
     spec = importlib.util.spec_from_file_location("installer", ROOT / "scripts/install-gemini-context.py")
     module = importlib.util.module_from_spec(spec)
