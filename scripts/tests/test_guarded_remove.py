@@ -11324,6 +11324,36 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(make(), checkout=make not in (outside, outside_next)), needle)
         self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
 
+    def test_names_next_pages_bound_and_removed(self):
+        root = self.js_checkout('routes', '.next')
+        page = 'server/app/tools/1password.html'
+        self.put_tree(root, {page: 'one', 'server/pages/token.meta': '{}',
+                             'server/app/secret.rsc': 'x', 'server/app/credentials.body': 'x'})
+        entry = self.entry(root)
+        preview = self.eligible(entry)
+        victim = root / page
+        before = victim.stat()
+        victim.write_text('two')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(root.exists())
+
+    def test_names_next_pages_limits(self):
+        for i, path in enumerate(('static/password.html', 'server/password.html', 'server/app/token.json',
+                                  'server/pages/token.txt', 'server/app/token.env', 'server/app/token',
+                                  'server/app/id_token.html', 'server/app/token.html/child')):
+            with self.subTest(path):
+                root = self.js_checkout(f'webroot{i}', '.next')
+                self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        path = 'server/app/password.html'
+        root = self.js_checkout('wrong-root', 'dist')
+        self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        root = self.js_checkout('bad-page', '.next')
+        self.assert_refused(self.entry(self.put_tree(root, {path: self.KEY_PEM})), 'contains PEM private key')
+
     def test_names_next_chunks_pass_and_twins_refuse(self):
         chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'
         self.eligible(self.entry(self.put_tree(self.js_checkout('web', '.next'), {chunk: 'export {}', chunk + '.map': '{}'})))

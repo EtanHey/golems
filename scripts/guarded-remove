@@ -1091,7 +1091,10 @@ class NameRules:
             scan = 'credentials'
         if words or lifted:
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
-            if code or self.index_record(dirs, name):
+            page = (words and words <= WORD_PATTERNS and not lifted and self.kind == 'build-output'
+                    and self.base[-1:] == ('.next',) and dirs[:2] in (['server', 'app'], ['server', 'pages'])
+                    and folded.endswith(('.html', '.rsc', '.body', '.meta')))
+            if code or page or self.index_record(dirs, name):
                 cleared |= words
                 scan = 'credentials'
             elif lifted:

@@ -399,6 +399,10 @@ and no other kind changes.
   A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
   inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
 
+  When the `build-output` row removes a proven `.next`, regular files below `server/app/` or
+  `server/pages/` ending in `.html`, `.rsc`, `.body` or `.meta` get the same full credential scan,
+  preview digest and removal check if they match only `*token*`, `*secret*`, `*credential*` or `*password*`.
+
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
