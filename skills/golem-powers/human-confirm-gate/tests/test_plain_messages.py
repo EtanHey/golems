@@ -101,11 +101,7 @@ def test_plain_denial(tmp_path, command, action):
     assert reason == expected
 
 
-@pytest.mark.parametrize('request_args', [
-    'PUT user/starred/o/r', 'DELETE user/starred/o/r', 'PATCH user',
-    'POST user/ssh_signing_keys', 'POST user/gpg_keys', 'PUT user/starred/o/secrets',
-])
-def test_account_change_denial(tmp_path, request_args):
+def assert_account_denial(tmp_path, request_args):
     command = f'gh api -X {request_args}'
     result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
         input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
@@ -116,6 +112,17 @@ def test_account_change_denial(tmp_path, request_args):
     assert output['permissionDecisionReason'] == (
         "Blocked: this changes Etan's own GitHub account, so Etan has to do it or approve it. "
         "Ask the lead to route it to him.")
+
+
+@pytest.mark.parametrize('request_args', [
+    'PUT user/starred/o/r', 'DELETE user/starred/o/r', 'PUT user/starred/o/secrets'])
+def test_star_change_denial(tmp_path, request_args):
+    assert_account_denial(tmp_path, request_args)
+
+
+@pytest.mark.parametrize('request_args', ['PATCH user', 'POST user/ssh_signing_keys', 'POST user/gpg_keys'])
+def test_account_change_denial(tmp_path, request_args):
+    assert_account_denial(tmp_path, request_args)
 
 
 @pytest.mark.parametrize('tool', ['Bash', 'Monitor'])
