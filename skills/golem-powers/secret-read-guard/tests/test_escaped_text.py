@@ -6,7 +6,9 @@ from pathlib import Path
 
 GUARD = Path(__file__).resolve().parents[1]
 SEPARATORS = ("", '"', "=", ":", r"\n", r"\t", r"\r", r"\u003d", r"\x3d",
-              "%0A", "%3D", "\x1b[31m", r"\033[0m", r"\\n", "%253D")
+              "%0A", "%3D", "\x1b[31m", r"\033[0m", r"\\n", "%253D",
+              r"\b", r"\f", r"\u0022", r"\u0026", r"\u2028", r"\x20", r"\012",
+              "%20", "%22", "%26", "%2F", "%3A")
 
 
 def sample():
@@ -20,6 +22,15 @@ def test_readable_text_preserves_separators():
         actual = reader["mask_text"](sep + value + " end")
         if actual != sep + reader["redact"](value) + " end":
             raise AssertionError("unexpected mask or changed surrounding text")
+
+
+def test_named_value_ends_at_a_written_line_break():
+    judge = runpy.run_path(str(GUARD / "hooks/secret_write.py"))["credential_kind"]
+    line = "api_key=" + "".join(random.Random(2006).choices(string.ascii_letters + string.digits, k=40))
+    kind = judge(line)
+    assert kind
+    for end in (r"\n", r"\nnext=1", r"\u000a", "\\"):
+        assert judge(line + end) == kind
 
 
 def test_write_keeps_rule_name():

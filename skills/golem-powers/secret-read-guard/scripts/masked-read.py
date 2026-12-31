@@ -67,9 +67,12 @@ SHAPES = re.compile("|".join([
     # A long random-looking word (letters AND digits), not a path segment.
     r"(?<![A-Za-z0-9_\-/.])(?=[A-Za-z0-9_\-]*[0-9])(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}(?![A-Za-z0-9_\-])",
 ]))
+# A written code for a space, a control or a sign (never a letter, a digit, `-`
+# or `_`) and a colour code: each leaves a letter or a digit before the next word.
+SIGN = r"(?:[01][0-9a-f]|2[0-9a-cef]|3[a-f]|40|5[b-e]|60|7[b-f])"
 ESCAPED_SEPARATOR = re.compile(
     r"(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
-    r"|\\(?:[nrt]|u00(?:09|0a|0d|3d)|x(?:09|0a|0d|3d))|%(?:25){0,3}(?:09|0a|0d|3d)", re.I)
+    rf"|\\(?:[bfnrtv]|u00{SIGN}|u202[89]|x{SIGN}|0[0-4][0-7])|%(?:25){{0,3}}{SIGN}", re.I)
 NOT_TAG = r"(?!<redacted)"
 URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*:)([^@/\s]+)(@)")
 URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s'\"]+")
