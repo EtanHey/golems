@@ -61,6 +61,21 @@ test.each([
   expect(classify(join(repo, 'docs.local/2026-01-01-run')).reasons).toEqual({ 'scan-unsupported-encoding': 1 });
   expect(plan(repo).upload).toEqual([]);
 });
+const wide = (text, bytes) => Buffer.concat([...text].map(c => bytes(c.charCodeAt(0))));
+test.each([
+  ['UTF-16 text that opens like an MP3 frame', Buffer.from(`\ufbffGITHUB_TOKEN=${value}`, 'utf16le')],
+  ['an MP3 tag in little-endian UTF-16', Buffer.concat([Buffer.from('ID3\x03\0\0\0\0\x01\0COMM', 'latin1'), Buffer.from(`\ufeff${value}`, 'utf16le')])],
+  ['an MP3 tag in big-endian UTF-16', Buffer.concat([Buffer.from('ID3\x03\0\0\0\0\x01\0COMM', 'latin1'), Buffer.from(`\ufeff${value}`, 'utf16le').swap16()])],
+  ['a JPEG note in UTF-32', Buffer.concat([Buffer.from('ffd8ffe1', 'hex'), wide(` ${value} `, c => Buffer.from([c, 0, 0, 0]))])],
+])('a credential in wide text inside media holds: %s', (_kind, content) => {
+  const repo = fixture({ '2026-01-01-run/clip.mp3': content });
+  expect(classify(join(repo, 'docs.local/2026-01-01-run')).reasons).toHaveProperty('github', 1);
+  expect(plan(repo).upload).toEqual([]);
+});
+test('an MP3 with clean UTF-16 tags stays clear', () => {
+  const content = Buffer.concat([Buffer.from('ID3\x03\0\0\0\0\x01\0TIT2', 'latin1'), Buffer.from('\ufeffA plain song title', 'utf16le')]);
+  expect(plan(fixture({ '2026-01-01-run/clip.mp3': content })).held).toEqual([]);
+});
 test.each(['fb', 'fa', 'f3', 'f2'])('MP3 frame header ff%s still counts as sound and is scanned', header => {
   const frame = Buffer.concat([Buffer.from(`ff${header}9064`, 'hex'), Buffer.alloc(64)]);
   expect(plan(fixture({ '2026-01-01-run/clip.mp3': frame })).held).toEqual([]);

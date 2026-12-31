@@ -39,6 +39,11 @@ export function mediaMagic(b) {
     // FF FE opens UTF-16 text; its zero bytes hide every credential shape from a raw scan.
     (b.length >= 4 && b[0] === 0xff && b[1] !== 0xfe && (b[1] & 0xe0) === 0xe0 && (b[1] & 6) !== 0);
 }
+// UTF-16 and UTF-32 text inside media (sound tags, or text whose first bytes look
+// like media) keeps zero bytes between its letters. Read those runs without them.
+function wideText(data) {
+  return (data.toString('latin1').match(/(?:[\t\n\r\x20-\x7e]\0{1,3}){8,}[\x20-\x7e]?/g) ?? []).join('\n').replaceAll('\0', '');
+}
 function compression(b) {
   const hex = b.subarray(0, 8).toString('hex');
   if (hex.startsWith('1f8b')) return 'gz';
@@ -115,7 +120,8 @@ export async function scanData(data, abs = '', { history = false } = {}) {
     if (mediaMagic(data)) {
       if (history) return {shapes:['scan-unsupported-encoding']};
       const scan = scanner(); scan.push(data);
-      return {shapes:scan.result()};
+      const wide = scanner(); wide.push(Buffer.from(wideText(data), 'latin1'));
+      return {shapes:[...new Set([...scan.result(), ...wide.result()])]};
     }
     const format = compression(data);
     if (format === 'unsupported' || /\.(zip|xz|bz2|7z|tar|tgz|taz|br|lz4|rar)$/i.test(abs)) throw new Error('scan-unsupported-decoder');
