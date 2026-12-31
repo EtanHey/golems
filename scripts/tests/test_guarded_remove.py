@@ -11573,6 +11573,20 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertFalse(modules.exists())
 
+    def test_names_db_script_change_after_preview_refuses(self):
+        modules = self.js_checkout('changed-runner')
+        script = 'pkg/runner.db-hash.js'
+        self.put_tree(modules, {'pkg/package.json': '{}', script: 'one'})
+        entry = self.entry(modules)
+        preview = self.eligible(entry)
+        victim = modules / script
+        before = victim.stat()
+        victim.write_text('two')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        self.assertEqual(victim.read_text(), 'two')
+
     def test_names_db_script_limits(self):
         script = 'runner.db-hash.js'
         for i, path in enumerate(('pkg/x.db-wal', 'pkg/x.db-shm', 'pkg/x.db-journal', 'pkg/x.db-old',
