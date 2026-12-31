@@ -1056,6 +1056,19 @@ class CondenseCLI(unittest.TestCase):
                 self.assertTrue(out == name + "<redacted:bare-secret:%d>" % len(value))
                 self.assertEqual(counts, {"bare-secret": 1})
 
+    def test_1600_reader_defaults_stay_hidden(self):
+        module = self.module()
+        for quote in ("'", '"'):
+            for space in (" ", "", "\n    "):
+                default = quote + "invented-default-value" + quote
+                call = f"os.getenv({quote}GITHUB_TOKEN{quote},{space}{default})"
+                with self.subTest(call=call):
+                    counts = Counter()
+                    prefix = "tok" + "en="
+                    self.assertEqual(module.redact(prefix + call, counts),
+                                     prefix + "<redacted:bare-secret:%d>" % len(call))
+                    self.assertEqual(counts, {"bare-secret": 1})
+
     def test_1599_extra_jwt_segments(self):
         jwt = self.synthetic_values()["jwt"][1]
         values = [jwt + "." + self.TAIL[:16] + suffix for suffix in ("", "." + self.TAIL[:12])]

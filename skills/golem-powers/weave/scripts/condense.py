@@ -196,6 +196,11 @@ _QUOTED = r"""(?:[^\r\n"'\\]|(?!(?P=esc)(?P=q))\\*["']|\\+(?![\\"']))+"""
 # or a URL password already replaced by an earlier rule as a new value.
 _UNQUOTED = r"""(?!["']|<redacted:[a-z-]+:\d+>@)\S+"""
 _VALUE = r"(?P<val>(?(q)" + _QUOTED + "|" + _UNQUOTED + "))"
+_READER = r"(?:os\.getenv|getenv|os\.environ\.get|environ\.get|env|process\.env)"
+# A space after the comma would otherwise end the value before the default.
+_READER_DEFAULT = (_READER + r"""\((?:"[A-Z_]+"|'[A-Z_]+'),\s*"""
+                   r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\S*""")
+_BARE_VALUE = r"(?P<val>(?(q)" + _QUOTED + "|(?:" + _READER_DEFAULT + "|" + _UNQUOTED + ")))"
 # Try each scheme run only once, including on long strings with no colon.
 _SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
 
@@ -234,7 +239,7 @@ SECRET_PATTERNS = (
     ("bare-secret", re.compile(
         r"(?P<name>(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
         r"(?i:(?:password|passwd|secret|token|api[-_]?key)(?:[-_](?:access[-_])?key)?)"
-        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
+        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _BARE_VALUE)),
 )
 SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
 PLACEHOLDER = re.compile(
