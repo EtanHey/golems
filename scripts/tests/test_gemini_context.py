@@ -379,6 +379,24 @@ def test_symlinks_are_rows_and_other_repos_continue(tmp_path, mode, parent):
     assert (other / "GEMINI.md").exists() == (mode == ("--apply",))
 
 
+@pytest.mark.parametrize("line", ["**First Boot:** start", "- First boot: start", "On First Boot: start"])
+def test_first_boot_directives(tmp_path, line):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text("Intro\n" + line)
+    assert run(home, registry, "--check").returncode == 1
+
+
+@pytest.mark.parametrize("line", [
+    "it fails on the first boot of a new Mac", "measured first boot time",
+    "See First Boot: setup", "- First boot of the device", "**First Boot** the machine",
+    "On first boot a disk check runs",
+])
+def test_first_boot_prose(tmp_path, line):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text(line)
+    assert run(home, registry, "--check").returncode == 0
+
+
 def installer():
     spec = importlib.util.spec_from_file_location("installer", ROOT / "scripts/install-gemini-context.py")
     module = importlib.util.module_from_spec(spec)

@@ -11,7 +11,13 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-RITUAL = re.compile(r"\bbrain_recall\s*\(\s*mode\s*=|^\s*(?:#+\s*)?first\s+boot\b(?!\s+(?:of|the)\b)|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M)
+RITUAL = re.compile(
+    r"\bbrain_recall\s*\(\s*mode\s*="
+    r"|^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
+    r"|^[ \t]*(?:[-+*][ \t]+)?(?:\*\*|__)?(?:on[ \t]+)?first[ \t]+boot\b"
+    r"(?:\*\*|__)?[ \t]*(?::|\r?$)"
+    r"|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M,
+)
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
 
 
