@@ -11480,6 +11480,22 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(cache, 'cache'), needle)
                 path.unlink()
 
+    def test_names_homebrew_parts_go_one_by_one(self):
+        cache = self.put_tree(self.homebrew_row(), {'downloads/x.tar.gz': 'x', 'pip_cache/http-v2/a/b': 'x',
+                                                    'pip_cache/wheels/tokenizers-1.whl': 'x'})
+        result = self.apply_with([self.entry(cache / part, 'cache')
+                                  for part in ('downloads', 'cargo_cache', 'pip_cache/http-v2')])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([str(path.relative_to(cache)) for path in cache.rglob('*')],
+                         ['pip_cache', 'pip_cache/wheels', 'pip_cache/wheels/tokenizers-1.whl'])
+
+    def test_names_homebrew_part_keeps_its_own_refusal(self):
+        cache = self.put_tree(self.homebrew_row(), {'pip_cache/wheels/tokenizers-1.whl': 'x', 'downloads/token.rs': 'x'})
+        self.assert_refused(self.entry(cache, 'cache'), 'contains secret (')
+        self.assert_refused(self.entry(cache / 'downloads', 'cache'), 'contains secret (token.rs)')
+        for part in ('pip_cache', 'pip_cache/wheels', 'cargo_cache/registry'):
+            self.assert_refused(self.entry(cache / part, 'cache'), 'closed cache list')
+
     def test_names_homebrew_backup_of_links_refuses_with_advice(self):
         cache = self.homebrew_row()
         (cache / 'Backup').mkdir()
