@@ -427,6 +427,7 @@ and no other kind changes.
   The same checks apply below `server/route-cache/<kind>/<hash>/$/` for those four lowercase endings.
   The kind must be `APP_PAGE` or `PAGES`, the hash must be exactly 64 lowercase hexadecimal digits,
   and `$` is a literal directory name.
+  Neither page rule applies inside a package subfolder cleared by name, such as `pkg/tokens/` in `node_modules`.
 
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
