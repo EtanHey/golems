@@ -350,6 +350,8 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   `build.db`.
 - **Deeper folders** such as `.build.noindex/run/x/build` need the same proof. Select the build folder itself,
   leaving its parents and siblings in place. Deeper names already on the trim list keep their own rules.
+  The SwiftPM rule refuses a deeper target if its own name ends in `.app` or the path to it passes through
+  `docs.local/worktrees-closed/` or `docs.local/worktree-archive/`.
   The closed-worktree exception still applies only to direct children of `.build.noindex`.
 
 The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
