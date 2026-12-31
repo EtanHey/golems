@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { buildGenerated } from "../repogolem/repogolem-config";
 import { filterMcpJson, runtimeMcpConfig } from "../repogolem/runtime-reader";
@@ -62,13 +62,25 @@ test("Codex global and explicit-profile aliases receive disabling overrides", ()
   }
 });
 
+// Git ignores docs.local, so a fresh checkout does not have it.
+function makeScratch(checkout: string) {
+  mkdirSync(join(checkout, "docs.local"), { recursive: true });
+  return mkdtempSync(join(checkout, "docs.local/mcp-trim-launch-"));
+}
+
+test("a checkout without docs.local still gets a scratch folder", () => {
+  const checkout = makeScratch(join(import.meta.dir, "../.."));
+  try {
+    expect(existsSync(makeScratch(checkout))).toBe(true);
+  } finally { rmSync(checkout, { recursive: true, force: true }); }
+});
+
 // Run the real dispatcher with only the final CLI replaced by a capture function.
 for (const client of ["claude", "codex"]) for (const lane of ["golems", "coach", "orc"])
 for (const stagingFails of client === "claude" ? [false, true] : [false]) {
   test(`${client} ${lane} preserves discovery (staging failure=${stagingFails})`, () => {
     const root = join(import.meta.dir, "../..");
-    mkdirSync(join(root, "docs.local"), { recursive: true });
-    const dir = mkdtempSync(join(root, "docs.local/mcp-trim-launch-"));
+    const dir = makeScratch(root);
     try {
       for (const part of ["home/.codex", "project", "standards"]) mkdirSync(join(dir, part), { recursive: true });
       writeFileSync(join(dir, "home/.claude.json"), JSON.stringify({ mcpServers: servers }));
