@@ -7870,16 +7870,22 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(cache, 'cache'), needle)
                 self.assertTrue(cache.exists())
 
-    def test_packaged_model_outside_kind_cache_is_refused(self):
+    def test_packaged_model_outside_proven_install_is_refused(self):
         model = self.torch_save_bytes()
         dist = self.fresh('proj/dist')
         self.wheel(dist / 'archive-v0/w1', {self.MODEL_REL: model})
         venv = self.fresh('proj/.venv')
-        self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        record = self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        with self.module.check_path(venv, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, 'contains model'):
+                self.module.inspect_tree(bound, self.home, None)
+        other = venv / 'lib/python3.13/site-packages'
+        other.mkdir(parents=True)
+        record.parent.rename(other / record.parent.name)
         for target in (dist, venv):
             with self.subTest(target.name):
                 self.assert_refused(self.entry(target), 'contains model')
-        # The RECORD rule is for kind cache alone, even on a uv cache path.
+        # A uv archive still needs kind cache.
         cache = self.fresh('.cache/uv')
         self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: model})
         with self.module.check_path(cache, self.home) as bound:
@@ -11539,6 +11545,82 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                     needle = {'database': 'contains database', 'credential content': 'contains PEM private key'}.get(
                         case, 'contains backup')
                     self.check_evaluation(self.entry(root), needle)
+
+    def test_names_venv_model_record(self):
+        data = self.torch_save_bytes()
+        for case in ('exact', 'no size', 'no row', 'no hash', 'wrong size', 'changed', 'duplicate',
+                     'linked record', 'unreadable', 'linked file', 'credential content'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/net.onnx' if case == 'credential content' else self.MODEL_REL
+                record = self.wheel(site, {rel: self.KEY_PEM if case == 'credential content' else data})
+                row = record.read_text().splitlines()[0]
+                if case == 'no row':
+                    record.write_text('')
+                elif case == 'no hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case in ('wrong size', 'no size'):
+                    record.write_text(row.rsplit(',', 1)[0] + (',1\n' if case == 'wrong size' else ',\n'))
+                elif case == 'changed':
+                    (site / rel).write_bytes(data[::-1])
+                elif case == 'duplicate':
+                    record.write_text(row + '\n' + f'{rel},sha256={"A" * 43},{len(data)}\n')
+                elif case in ('linked record', 'linked file'):
+                    link = record if case == 'linked record' else site / rel
+                    link.symlink_to(link.rename(root.parent / 'outside'))
+                elif case == 'unreadable':
+                    record.chmod(0)
+                refusal = {'exact': None, 'no size': None, 'credential content': 'contains PEM private key',
+                           'changed': 'bytes differ from RECORD'}.get(case, 'contains model')
+                self.check_evaluation(self.entry(root), refusal)
+
+    def test_names_venv_model_boundaries(self):
+        cases = {'pkg/token.pth': 'model', 'pkg/state.sqlite.onnx': 'database', 'pkg/backup.pt': 'model',
+                 'pkg/Backup/x.pt': 'backup', 'pkg/x.mlmodel.pem': 'model', 'pkg/x.mlmodel.db': 'database',
+                 'pkg/models/data.bin': 'model', 'pkg/node_modules/foo/x.pt': 'model', 'x.onnx': 'model'}
+        cases.update({f'{folder}/x.pt': 'model' for folder in self.module.MODEL_DIRS})
+        cases.update({'pkg/' + pattern.replace('*', 'x') + ('.pt' if pattern.endswith('*') else ''):
+                      'model' if pattern.endswith('*') else 'secret'
+                      for pattern in self.module.NEVER_EXEMPT})
+        for i, (rel, label) in enumerate(cases.items()):
+            with self.subTest(rel):
+                root = self.home / str(i) / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: self.torch_save_bytes()})
+                self.check_evaluation(self.entry(root), 'contains ' + label)
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {self.MODEL_REL: self.torch_save_bytes()})
+                self.check_evaluation(self.entry(root, kind), 'contains model')
+
+    def test_names_venv_model_and_backup_external_links(self):
+        for rel in ('pkg/backup.sh', 'pkg/network.onnx'):
+            with self.subTest(rel):
+                root = self.home / Path(rel).stem / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                self.wheel(site, {rel: b'package bytes'})
+                outside = root.parent / 'outside'
+                os.link(site / rel, outside)
+                applied = self.apply_with([self.entry(root)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(root.exists())
+                self.assertEqual(outside.read_bytes(), b'package bytes')
+
+    def test_names_venv_model_change_after_preview(self):
+        root = self.home / 'project/.venv'
+        site = root / 'lib/python3.12/site-packages'
+        self.wheel(site, {self.MODEL_REL: self.torch_save_bytes()})
+        entry = self.entry(root)
+        preview = self.eligible(entry)
+        victim = site / self.MODEL_REL
+        before = victim.stat()
+        changed = victim.read_bytes()[::-1]
+        victim.write_bytes(changed)
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+        self.assertEqual(victim.read_bytes(), changed)
 
     def test_names_backup_and_id_twins_still_refuse(self):
         cases = [
