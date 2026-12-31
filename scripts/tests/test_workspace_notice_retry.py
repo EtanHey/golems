@@ -23,13 +23,9 @@ def notices(monkeypatch):
         home = Path(directory)
         repo, state, inbox = home / "sample", home / "state", home / "inbox"
         inbox.touch()
-        read_text = Path.read_text
-
-        def read_fixture(path, *args, **kwargs):
-            if path.name == "worktree-gc-notify.json":
-                assert path.is_relative_to(home)
-                return json.dumps(dict(inbox=str(inbox), default="@fixture", leads={}))
-            return read_text(path, *args, **kwargs)
+        settings = home / ".config/golems/worktree-gc-notify.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text(json.dumps(dict(inbox=str(inbox), default="@fixture", leads={})))
 
         def command(action, *args, census=""):
             try:
@@ -38,7 +34,6 @@ def notices(monkeypatch):
                     call.setenv("WORKTREE_GC_NOTICE_DIR", str(state))
                     call.setenv("WORKTREE_GC_NOTICE_NOW", "1700000000")
                     call.setenv("TZ", "UTC")
-                    call.setattr(Path, "read_text", read_fixture)
                     call.setattr(sys, "stdin", StringIO(census))
                     call.setattr(sys, "argv", [str(NOTICE), action, str(repo), *args])
                     runpy.run_path(str(NOTICE), run_name="__main__")
