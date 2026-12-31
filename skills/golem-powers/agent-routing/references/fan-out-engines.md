@@ -1,6 +1,6 @@
 # Fan-out engines
 
-Grok Build uses the scoped T3 child route in `/agent-routing`. Bugbot stays retired.
+Grok Build is not a fan-out engine (`/agent-routing` § Grok Build). Bugbot stays retired.
 Historical Cursor timing evidence remains in [fan-out-head-to-head.md](fan-out-head-to-head.md), not as routing authority.
 
 Use T3 `delegate_task` for independent child work, with one file-backed brief per child and normal role pins. The brief says `Report to <collab path>, not to the lead thread.`

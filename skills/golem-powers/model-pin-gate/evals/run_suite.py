@@ -385,7 +385,7 @@ def spawn_cases(unread: dict[str, dict]) -> list[tuple[str, str, dict, str | Non
     # Calls in the shape the routing docs show must keep passing.
     docs = [
         ("doc: Codex worker", CODEX_TARGET),
-        ("doc: Grok Build", {"providerInstanceId": "cursor", "model": "grok-4.7", "options": {"fastMode": False, "reasoning_effort": "high"}}),
+        ("doc: Grok Build, end-of-week burn",{"providerInstanceId": "cursor", "model": "grok-4.7", "options": {"fastMode": False, "reasoning_effort": "high"}}),
         ("doc: other Mac", {**CLAUDE_TARGET, "environmentId": "env-other-mac"}),
         ("doc: Antigravity thought level", {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}),
         ("model listed with no effort option", {"providerInstanceId": "antigravity", "model": "gemini-pro-orchestrator-neon", "options": {}}),

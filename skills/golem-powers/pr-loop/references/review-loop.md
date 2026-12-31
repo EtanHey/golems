@@ -77,7 +77,7 @@ gh pr comment <N> --body "@codex review"
 [the bots table](#what-each-bot-does-after-the-flip). One pass per bot; answer a duplicate finding once and link the others to it. Bots stay advisory, and the routed
 other-vendor reviewer stays required.
 
-No Cursor diff pass and no Bugbot, at any size, and nothing replaces them. This is not about Grok Build: see `/agent-routing` § Grok Build.
+No Cursor diff pass and no Bugbot, at any size, and nothing replaces them. Grok Build: `/agent-routing` § Grok Build.
 
 Sign bot-invocation comments like any other comment.
 

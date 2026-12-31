@@ -32,7 +32,7 @@ adapters:
     full_loop: partial               # Missing native review tooling + post-merge tracking
 
   cursor:
-    retired: true # No Cursor worker or Bugbot route; the Grok Build review child is /agent-routing § Grok Build.
+    retired: true # No Cursor worker, reviewer or Bugbot route. Grok Build: /agent-routing § Grok Build.
 
 # Role/model ownership lives in one canonical skill section.
 routing_policy: "/agent-routing § Routing rules (SSOT)"

@@ -55,7 +55,7 @@ gh pr comment <N> --body "@coderabbitai review"
 gh pr comment <N> --body "@codex review"
 ```
 
-Never dispatch Cursor or request Bugbot. The lead routes any Grok Build review (`/agent-routing` § Grok Build).
+Never dispatch Cursor or request Bugbot. Nor Grok Build: `/agent-routing` § Grok Build.
 
 ## CI + Review Waiting (Codex — NO sleep-poll loops)
 
