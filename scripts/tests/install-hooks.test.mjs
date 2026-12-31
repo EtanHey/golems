@@ -1762,6 +1762,7 @@ test("apply preserves a settings edit made during live checkout", () => {
   fx.env = { GOLEMS_HEAVY_MAX_LOAD: "1000" };
   git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), "HEAD");
   git(fx.repo, "commit", "--allow-empty", "-qm", "next pin");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
   const sha = git(fx.repo, "rev-parse", "HEAD");
   const hooks = path.join(fx.root, "checkout-hooks");
   mkdirSync(hooks);
@@ -1799,6 +1800,7 @@ for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
     const testFile = path.join(fx.repo, "scripts/tests/test_codex_policy_hook.py");
     writeFileSync(testFile, `import os, py_compile\nfrom pathlib import Path\ndef test_concurrent_cache():\n    live=Path(os.environ['HOME']).parent/'golems/.worktrees/hooks-live'\n    cache=live/'skills/golem-powers/demo-gate/hooks/__pycache__'\n    assert not cache.exists(), 'pre-gate purge missing'\n    py_compile.compile(str(live/'skills/golem-powers/demo-gate/hooks/demo-gate.py'), doraise=True)\n    assert cache.exists()\n`);
     git(fx.repo, "add", testFile); git(fx.repo, "commit", "-qm", "gate cache writer");
+    if (mode === "new-sha" || mode === "gate-refused") git(fx.repo, "push", "-q", "origin", "HEAD:master");
     const next = git(fx.repo, "rev-parse", "HEAD");
     // Keep and same-sha still exercise a concurrent write through the private stage.
     const privateRoot = path.join(fx.repo, "docs.local/private-guard-suites");
@@ -1811,8 +1813,10 @@ for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
     if (mode === "new-sha") { m.fixtures.pop(); m.expectedCases--; writeFileSync(path.join(privateRoot, "manifest.json"), JSON.stringify(m)); }
     const current = git(live(fx), "rev-parse", "HEAD");
     const result = run(fx, ...(mode === "keep" ? [] : ["--update", mode === "same-sha" ? current : next]), "--apply");
-    if (mode === "gate-refused") expect(result.status).not.toBe(0);
-    else expect(result.status).toBe(0);
+    if (mode === "gate-refused") {
+      expect(result.status).not.toBe(0);
+      expect(result.out).toContain("private regression gate refused");
+    } else expect(result.status).toBe(0);
     expect(existsSync(cache)).toBe(false);
     expect(git(live(fx), "rev-parse", "HEAD")).toBe(mode === "new-sha" ? next : current);
   });
