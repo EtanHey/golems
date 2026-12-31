@@ -103,12 +103,17 @@ export function contentRules() {
   ];
 }
 // A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
-// as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read.
-const ESCAPES = /(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf])|%([2-7][0-9a-f]|0[9ad])/gi;
-export const unescaped = text => text.replace(ESCAPES, (_, ...codes) => {
+// as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
+// again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
+const ESCAPES = /(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+const undo = (_, ...codes) => {
   const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
   return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';
-});
+};
+export function unescaped(text) {
+  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, undo)];
+  return text;
+}
 export function scanner() {
   const rules = contentRules();
   const chunks = [];
@@ -123,7 +128,7 @@ export function scanner() {
       // A whole bounded text catches even unbounded policy spans across chunks.
       const text = Buffer.concat(chunks).toString('latin1');
       const plain = unescaped(text);
-      return rules.filter(([, re]) => re.test(text) || re.test(plain)).map(([name]) => name);
+      return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
     },
   };
 }

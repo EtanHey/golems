@@ -123,6 +123,9 @@ const wrapped = {
   'a colour code in a session file': k => JSON.stringify({ text: `\x1b[1;32m${k}\x1b[0m` }),
   'an equals sign written as a code': k => `{"text":"NAME\\u003d${k}"}`,
   'a line break in a link': k => `https://example.org/?q=a%0A${k}`,
+  'a line break in a link inside a link': k => `https://example.org/?q=a%250A${k}`,
+  'a line break whose backslash is a code': k => `{"text":"first\\u005cn${k}"}`,
+  'a session line break in a link': k => `https://example.org/?q=first%5Cn${k}`,
 };
 test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap) => {
   const { scanData } = await import('./scan-content.mjs');
