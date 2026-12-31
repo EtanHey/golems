@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -338,6 +339,31 @@ class RescoreCLI(unittest.TestCase):
         metrics = LedgerCLI.ledger(self, rows, strict=True)["metrics"]
         self.assertEqual(metrics["disposition_violations"], 3)
         self.assertEqual((metrics["open"], metrics["dropped"], metrics["confirmations"]), (1, 1, 1))
+
+    def test_all_final_dispositions_with_and_without_updates(self):
+        rows = []
+        for label in runpy.run_path(str(LEDGER))["DISPOSITION_CLASS"]:
+            fields = dict(fable_final_disposition=label, reason="Reviewed",
+                          applied_receipt=dict(receipt(), guard=GUARD))
+            rows.append(row(label, "KEEP", **fields))
+            rows.append(row("late-" + label, "KEEP", track="original"))
+            rows.append(dict(id="update-" + label, update=True, base_row_id="late-" + label, **fields))
+        doc = LedgerCLI.ledger(self, rows)
+        states = dict(converged="landed", confirm="excluded", dropped="rejected", open="open")
+        built = {r["id"]: states[r["conversion_class"]] for r in doc["findings"]}
+        scored = {r["id"]: r["state"] for r in self.score(rows)["rows"]}
+        self.assertEqual(built["SKILL-NEW"], "landed")
+        self.assertEqual(built, scored)
+        self.assertEqual(doc["metrics"]["raw"], len(rows))
+        self.assertEqual(doc["metrics"]["by_track"]["original"], len(rows) // 3)
+
+    def test_build_retains_replaced_skill_label(self):
+        rows = [row("one", "SKILL-NEW", applied_receipt=receipt()),
+                dict(id="edit", update=True, base_row_id="one", disposition="PR-FIX")]
+        finding, = LedgerCLI.ledger(self, rows)["findings"]
+        self.assertEqual(finding["disposition"], "PR-FIX")
+        self.assertEqual(finding["conversion_class"], "open")
+        self.assertTrue(finding["held_open"])
 
     def test_build_and_rescore_agree_on_the_same_rows(self):
         def applied(**extra):
