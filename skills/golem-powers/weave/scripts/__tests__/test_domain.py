@@ -421,6 +421,40 @@ class Domain(unittest.TestCase):
                 self.partition_discover("--t3-metadata", self.export, code=2)
                 self.assertFalse(self.work.exists())
 
+    def test_partition_allows_local_claude_tools(self):
+        names = ("TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop",
+                 "ListAgents", "mcp__t3-code__send_to_user", "mcp__t3-code__task_status", "mcp__exa__agent_run")
+        self.x.mkdir(parents=True)
+        self.write(self.c / "primary.jsonl",
+                   dict(type="assistant", sessionId="root", timestamp=START, cwd="/plugin",
+                        isSidechain=False, message=dict(content=[
+                            dict(type="tool_use", name=name, id=name, input={}) for name in names])),
+                   dict(type="user", sessionId="root", timestamp=END, message=dict(content=[
+                       dict(type="tool_result", tool_use_id=name, content="ok") for name in names])))
+        self.select()
+        self.partition_ledger(["primary"])
+        self.partition_discover("--t3", "unavailable")
+
+    def test_partition_allows_local_codex_tools(self):
+        calls = []
+        for name in ("mcp__t3-code__send_to_user", "wait_agent", "close_agent"):
+            calls.extend([dict(type="response_item", timestamp=END, payload=payload) for payload in (
+                dict(type="function_call", name=name, arguments="{}", call_id=name),
+                dict(type="function_call_output", call_id=name, output="ok"))])
+        self.partition_fixture(export=False, extra=calls)
+        self.partition_ledger(["alpha", "beta"])
+        self.partition_discover("--t3", "unavailable")
+
+    def test_partition_keeps_unknown_family_tools(self):
+        for name in ("SendMessage", "mcp__other__send_to_user", "mcp__other__task_status",
+                     "mcp__other__agent_run", "mcp__other__wait_agent", "TaskCreate", "wait_agent_v2"):
+            with self.subTest(name=name):
+                call = dict(type="response_item", timestamp=END, payload=dict(
+                    type="function_call", name=name, arguments="{}", call_id="link"))
+                self.partition_fixture(export=False, extra=[call])
+                self.partition_ledger(["alpha", "beta"])
+                self.partition_discover("--t3", "unavailable", code=2)
+
     def test_partition_native_calls_bound_whole_family(self):
         def item(kind, **payload):
             return dict(type="response_item", timestamp=END, payload=dict(type=kind, call_id="link", **payload))

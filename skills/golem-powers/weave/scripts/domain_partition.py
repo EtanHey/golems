@@ -70,9 +70,20 @@ def _join(graph, a, b):
 
 # Only structured tool calls and their own returns constitute evidence.
 # Task handles, names in prose and a caller's asserted bound are insufficient.
+_NON_FAMILY = {
+    "claude": {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "TaskOutput", "TaskStop",
+               "ListAgents", "mcp__t3-code__send_to_user", "mcp__t3-code__task_status", "mcp__exa__agent_run"},
+    "codex": {"mcp__t3-code__send_to_user", "wait_agent", "close_agent"},
+}
 _FAMILY_TOOL = re.compile(r"launch|spawn|delegate|handoff|transfer|create_threads|workflow|agent|task|send", re.I)
 _TARGETS = ("agent_id", "agentId", "childThreadId", "child_thread_id", "threadId", "thread_id",
             "sessionId", "session_id", "child_session_id", "childSessionId", "newThreadId")
+
+
+def _family_tool(harness, name):
+    if name in _NON_FAMILY.get(harness, ()):
+        return False
+    return bool(_FAMILY_TOOL.search(re.split(r"__|[./]", name or "")[-1]))
 
 
 def _targets(body, details):
@@ -161,8 +172,7 @@ def _native(key, provider, copy, cutoff, state):
             if kind == "tool_call":
                 if string(ident):
                     calls[ident] += 1
-                base = re.split(r"__|[./]", name or "")[-1]
-                if _FAMILY_TOOL.search(base):
+                if _family_tool(harness, name):
                     if not stamp or not string(ident):
                         bad = True
                     else:
