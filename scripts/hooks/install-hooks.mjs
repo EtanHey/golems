@@ -398,7 +398,7 @@ function pinLive(o, live, sha, dirs = []) {
   }
   if (!current) {
     if (spawnSync("python3", [path.join(here, "../repogolem/worktree-disk-floor.py"), live], { stdio: "inherit" }).status !== 0) die("worktree creation refused: disk floor");
-    if (existsSync(live)) {
+    if (lstatSync(live, { throwIfNoEntry: false })) { // also a link to a removed release
       const aside = moveAside(live);
       console.log(`hooks-live: not a worktree; moved aside to ${aside}`);
     }

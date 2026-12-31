@@ -1125,11 +1125,11 @@ test("pin checks: --source still checks release integrity independently of check
   expect(result.stdout + result.stderr).not.toContain("recorded pin");
 });
 
-test("pin checks: a symlink to a non-Git release still follows first-install handling", () => {
+test.each([["a non-Git release", true], ["nothing", false]])("pin checks: a symlink to %s still follows first-install handling", (_, exists) => {
   const fx = pinFixture();
   git(fx.repo, "worktree", "move", live(fx), path.join(fx.root, "old"));
   const source = path.join(fx.root, "release");
-  mkdirSync(source);
+  if (exists) mkdirSync(source);
   symlinkSync(source, live(fx));
   writeFileSync(fx.pin, "stale\n");
   const result = run(fx, "--apply");
