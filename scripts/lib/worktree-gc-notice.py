@@ -83,11 +83,12 @@ def delivery():
     inbox = Path(config["inbox"])
     if not inbox.is_absolute() or not re.fullmatch(r"@[^\s]+", tag):
         raise ValueError("invalid notification inbox or tag")
-    return inbox, tag
+    return inbox, tag, config.get("create") is True
 
 
-def check_or_append(inbox, text=None):
-    fd = os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK)
+def check_or_append(inbox, create, text=None):
+    # "create": an outbox that a carrier takes away, so it may have to be made again.
+    fd = os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | (os.O_CREAT if create else 0), 0o644)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o222:
@@ -124,8 +125,8 @@ def gate(path, branch, admin, head, phase):
             if phase == "final":
                 # Check append access without adding a line to the shared inbox.
                 try:
-                    inbox, _ = delivery()
-                    check_or_append(inbox)
+                    inbox, _, create = delivery()
+                    check_or_append(inbox, create)
                 except Exception:
                     invalidate()
                     raise
@@ -169,7 +170,7 @@ def finish(start, stop, only):
         save(state, dict(repo=str(repo), entries=entries))
         return pending.unlink()
     if fresh or removed:
-        inbox, tag = delivery()
+        inbox, tag, create = delivery()
         os.environ["TZ"] = "Asia/Jerusalem"
         time.tzset()
         stamp = time.strftime("%H:%M IST %a %d %b", time.localtime(now()))
@@ -184,7 +185,7 @@ def finish(start, stop, only):
             lines.append(f"- Removed · {detail}")
         lines.append("For .worktrees/ use golems-keep.json in the worktree Git admin directory. "
                      'For T3 use git worktree lock --reason "why" <path>.')
-        check_or_append(inbox, "\n" + "\n".join(lines) + "\n")
+        check_or_append(inbox, create, "\n" + "\n".join(lines) + "\n")
         posted = now()
         for path, row in fresh.items():
             entries[path] = dict(identity=row["identity"], posted=posted)
