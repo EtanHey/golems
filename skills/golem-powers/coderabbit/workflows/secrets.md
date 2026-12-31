@@ -28,11 +28,6 @@ This outputs a Markdown report with secret detection results and remediation ste
 ./scripts/secrets.sh
 ```
 
-**Manual alternative:**
-```bash
-cr review --prompt-only | grep -iE "secret|api.?key|token|password|credential|private.?key|auth|bearer|jwt"
-```
-
 ### Step 2: Manual pattern check
 
 Also grep the codebase directly:
@@ -91,5 +86,6 @@ Don't wire `op run` into dev commands: each `op` call asks Etan for Touch ID.
 
 Add to pre-commit hook to catch before commit:
 ```bash
-./scripts/secrets.sh | grep -q "🚨" && echo "BLOCKED: Potential secret detected" && exit 1
+scan=$(./scripts/secrets.sh) || { echo "BLOCKED: the secret scan did not finish"; exit 1; }
+if grep -q "🚨" <<< "$scan"; then echo "BLOCKED: Potential secret detected"; exit 1; fi
 ```

@@ -28,11 +28,6 @@ This outputs a Markdown report with a11y findings and checklist.
 ./scripts/accessibility.sh
 ```
 
-**Manual alternative:**
-```bash
-cr review --prompt-only | grep -iE "accessibility|a11y|aria|alt|label|focus|keyboard|screen.?reader|contrast|role"
-```
-
 ### Step 2: Accessibility checklist
 
 | Check | What to Look For |

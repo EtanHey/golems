@@ -81,7 +81,7 @@ No Cursor diff pass and no Bugbot, at any size, and nothing replaces them. This 
 
 Sign bot-invocation comments like any other comment.
 
-Reviewer roster reality can degrade. If Greptile is unavailable or CodeRabbit is rate-limited, do not burn dead mentions. For a missing routed reviewer, use `/agent-routing` to select a replacement reviewer; retain Macroscope + `cr review --plain` pre-commit checks (not a substitute for the routed pair review), and document which reviewers were unavailable in the PR.
+Reviewer roster reality can degrade. If Greptile is unavailable or CodeRabbit is rate-limited, do not burn dead mentions. For a missing routed reviewer, use `/agent-routing` to select a replacement reviewer; retain Macroscope + `cr review` pre-commit checks (not a substitute for the routed pair review), and document which reviewers were unavailable in the PR.
 
 ### For private repos (no bot reviewers):
 
@@ -345,7 +345,7 @@ collection path does not reply to a thread; use `/replies` or the documented
 
 | Source | Type | How to Trigger / Check |
 |--------|------|----------------------|
-| CodeRabbit | AI review + auto-summaries | Auto on PR. Also: CodeRabbit plugin or `coderabbit review --agent` in Codex env (`cr review --plain` for human terminal use) |
+| CodeRabbit | AI review + auto-summaries | Auto on PR. Also: CodeRabbit plugin or `coderabbit review --agent` in Codex env (`cr review` for human terminal use) |
 | Codex Cloud | AI code review | `gh pr comment <N> --body "@codex review"` or comment manually on GitHub. Auto-reviews if enabled in Codex settings. Reads AGENTS.md "Review guidelines". Flags P0/P1 by default. |
 | Greptile | AI review + codebase understanding | Comment `@greptileai review`. Needs OSS activation. |
 | DeepSource | Static analysis | DeepSource findings: use `deepsource-issues <owner/repo> <pr>`, or the `deepsource-io[bot]` inline comments via `gh api`. The token comes from `DEEPSOURCE_TOKEN` or the 0600 file `~/.config/deepsource/deepsource.env` (override: `DEEPSOURCE_TOKEN_FILE`). Never a browser, never op |

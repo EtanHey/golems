@@ -41,15 +41,15 @@ echo "### Full Review (vs main)"
 echo ""
 echo "\`\`\`"
 source "$SCRIPT_DIR/review-output.sh"
-finished_review --plain --base main
+finished_review --base main
 echo "\`\`\`"
 echo ""
 
 echo "---"
 echo ""
 
-# All three checks use the same prompt-only review.
-REVIEW=$(finished_review --prompt-only)
+# All three checks use the same default review.
+REVIEW=$(review_findings)
 
 # Security check
 echo "### Security Check"
