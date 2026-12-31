@@ -8,7 +8,7 @@
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -32,7 +32,6 @@ export const E1_DELETED = [
 ];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WRAPPER_SRC = path.join(here, "fail-open.py");
 const LOCK_REASON = "GO-5 pinned hook source; move only with scripts/hooks/install-hooks.sh --update";
 // Protocol 2 = --budget watchdog (#656 R1 F2); an older launcher would read --budget as the hook path.
 const supportsFailClosed = (bytes) => /^FAIL_CLOSED_PROTOCOL = 2\b/m.test(bytes.toString());
@@ -90,6 +89,13 @@ function stamp() {
 
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
 const tried = (o) => (o.python ? [o.python] : [...HOOK_PYTHON_CANDIDATES, "PATH python3"]).join(", ");
+
+function pinnedLauncher(repo, sha) {
+  const file = "scripts/hooks/fail-open.py";
+  const result = gitProcess(repo, ["show", `${sha}:${file}`], { encoding: null });
+  if (result.status !== 0) die(`cannot read pinned launcher ${file} at ${sha}`);
+  return result.stdout;
+}
 
 function context(o, sha) {
   const retiredHooks = retiredHookNames(git(o.repo, "show", sha + ":" + retiredList));
@@ -575,8 +581,9 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: missing=${linkCatalog(false)}`);
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
-  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(readFileSync(WRAPPER_SRC))) {
-    die("REFUSED: source launcher lacks fail-closed protocol; update the installer checkout before applying");
+  const source = pinnedLauncher(o.repo, sha);
+  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(source)) {
+    die("REFUSED: pinned launcher lacks fail-closed protocol; select a compatible pin before applying");
   }
   console.log(`hook python: ${ctx.hookPython.python} (${ctx.hookPython.version})`);
   const settings = readSettings(ctx.settingsPath);
@@ -661,8 +668,8 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {
-    copyFileSync(WRAPPER_SRC, wrapper);
+  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(source)) {
+    writeFileSync(wrapper, source);
     chmodSync(wrapper, 0o755);
   }
   for (const e of refused) {
@@ -785,7 +792,7 @@ async function status(o) {
   } else if (codexStatus(ctx.codex)) bad = true;
   for (const gate of ctx.codex?.refused ?? []) console.log(`codex ${gate} refused(unpinned)`);
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  const source = readFileSync(WRAPPER_SRC);
+  const source = pinnedLauncher(o.repo, sha);
   const wrapperState = !existsSync(wrapper) ? "dangling" : readFileSync(wrapper).equals(source) ? "ok" : "stale";
   const managed = [...ctx.golems, ...ctx.wrapped];
   for (const e of ctx.entries) {

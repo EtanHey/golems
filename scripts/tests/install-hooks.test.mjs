@@ -204,6 +204,7 @@ function buildSeed(root) {
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo-gate.py"), "print('{}')\n");
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo.mjs"), "process.stdout.write('{}');\n");
   mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
+  cpSync(wrapper, path.join(repo, "scripts/hooks/fail-open.py"));
   writeFileSync(path.join(repo, "scripts/hooks/codex-policy-hook.py"), "# synthetic candidate adapter\n");
   cpSync(path.join(here, "../hooks/codex-gate.sh"), path.join(repo, "scripts/hooks/codex-gate.sh"));
   for (const file of boundaryFiles) {
@@ -988,16 +989,20 @@ test("--status: ok, drift, then copy(not link) and dangling exit nonzero; missin
 
 function pinFixture() {
   const fx = fixture();
+  isolateInstaller(fx);
+  fx.pin = path.join(fx.home, ".claude/hooks/golems-hooks-live.sha");
+  fx.first = git(fx.repo, "rev-parse", "HEAD");
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), fx.first);
+  return fx;
+}
+
+function isolateInstaller(fx) {
   const tmp = path.join(fx.root, "tmp");
   mkdirSync(tmp);
   fx.env = { TMPDIR: tmp };
   const bin = path.join(fx.root, "machine-bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  fx.pin = path.join(fx.home, ".claude/hooks/golems-hooks-live.sha");
-  fx.first = git(fx.repo, "rev-parse", "HEAD");
-  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), fx.first);
-  return fx;
 }
 
 function homeSnapshot(home) {
@@ -2476,16 +2481,33 @@ test("policy status rejects missing fail-closed registration and stale launcher;
   expect(run(open, "--status").status).not.toBe(0);
 });
 
-test("installer refuses a legacy source launcher paired with fail-closed before pin or settings writes", () => {
+test("selected launcher: apply and status use the live commit byte for byte", () => {
+  const fx = pinFixture();
+  const file = "scripts/hooks/fail-open.py";
+  const bytes = "# pinned launcher\n\n";
+  writeFileSync(path.join(live(fx), file), bytes);
+  git(live(fx), "commit", "-qm", "different launcher", "--", file);
+  git(live(fx), "update-ref", "refs/remotes/origin/master", "HEAD");
+  const applied = run(fx, "--apply");
+  expect(applied.status, applied.out).toBe(0);
+  const installed = path.join(fx.home, ".claude/hooks/golems-fail-open.py");
+  expect(readFileSync(installed, "utf8")).toBe(bytes);
+  const status = run(fx, "--status");
+  expect(status.status, status.out).toBe(0);
+  cpSync(wrapper, installed);
+  expect(run(fx, "--status").out).toContain("stale");
+});
+
+test("selected launcher: installer refuses a legacy source launcher paired with fail-closed before pin or settings writes", () => {
   const fx = closedFixture();
-  const source = path.join(fx.root, "installer/scripts/hooks"); mkdirSync(source, { recursive: true });
-  copyInstallerSupport(path.resolve(source, "../.."));
-  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs"]) cpSync(path.join(path.dirname(installer), name), path.join(source, name));
-  writeFileSync(path.join(source, "fail-open.py"), legacyLauncher);
+  isolateInstaller(fx);
+  const file = "scripts/hooks/fail-open.py";
+  writeFileSync(path.join(fx.repo, file), legacyLauncher);
+  git(fx.repo, "commit", "-qm", "legacy launcher", "--", file);
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
   const before = readFileSync(fx.settingsPath, "utf8");
-  const result = spawnSync("node", [path.join(source, "install-hooks.mjs"), "--repo", fx.repo,
-    "--manifest", fx.manifest, "--host", "mbp", "--apply"], { encoding: "utf8", env: fixtureEnv(fx) });
-  expect(result.status).not.toBe(0); expect(result.stderr).toContain("fail-closed protocol");
+  const result = run(fx, "--apply");
+  expect(result.status).not.toBe(0); expect(result.out).toContain("fail-closed protocol");
   expect(readFileSync(fx.settingsPath, "utf8")).toBe(before); expect(existsSync(live(fx))).toBe(false);
 });
 
