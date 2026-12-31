@@ -174,7 +174,7 @@ def safe_tool(tool):
     return "<unknown MCP tool>"
 
 
-def main():
+def main(registered_event="PostToolUse"):
     raw, state, error = b"", Inspection(), False
     try:
         # One lookahead byte distinguishes an exact-cap input from truncation;
@@ -212,12 +212,15 @@ def main():
     if error:
         ledger("parse-error", raw, tool)
     output = {}
-    if state.kind and state.event in ("PostToolUse", "PostToolUseFailure"):
+    if state.kind:
         ledger("mcp-result-value", raw, tool, state.kind)
+        # A partial envelope can still contain a finding. Use the launcher's
+        # event only for the warning, preserving the parse diagnostic above.
+        event = state.event if state.event in ("PostToolUse", "PostToolUseFailure") else registered_event
         message = mask_values(
             f"a key-shaped value ({state.kind}) arrived from {tool}; "
             "do not reuse or repeat it; tell the lead so the owner can rotate it")
-        output = {"hookSpecificOutput": {"hookEventName": state.event, "additionalContext": message}}
+        output = {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
     print(json.dumps(output))
     return 0
 
