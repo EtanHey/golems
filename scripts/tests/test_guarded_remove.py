@@ -10936,6 +10936,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertFalse(folder.exists())
                 self.assertTrue(evidence.exists())
 
+    def test_noindex_deep_build_in_nested_checkout_refuses(self):
+        folder = self.swiftpm_folder('inner/.build.noindex/run/build')
+        inner = folder.parents[2]
+        self.fixture_git('init', '-q', inner)
+        (inner / '.gitignore').write_text('.build.noindex/\n')
+        self.assert_refused(self.entry(folder), 'nested checkout or archive inside a build folder')
+
     def test_noindex_nested_folder_limits(self):
         folder = self.swiftpm_folder('run/x/build')
         empty = folder.parent / 'empty'
