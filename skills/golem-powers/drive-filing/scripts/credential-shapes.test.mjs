@@ -113,3 +113,22 @@ test.each(forms)('a %s key cut short, or its start inside another word, stays cl
   const { scanData } = await import('./scan-content.mjs');
   for (const text of [`the form begins with ${start}`, `see ${start}${rest.slice(0, 12)} here`, `x${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([]);
 });
+
+const before = [['github', 'gh' + 'p_', mixed(36)], ['google', 'AI' + 'za', mixed(35)], ['aws', 'AK' + 'IA', 'QZ3X5V7T2R4P6N8M'], ['supabase', 'sb' + 'p_', hex(40)]];
+const wrapped = {
+  'a line break in a session file': k => JSON.stringify({ text: `first\n${k}\nlast` }),
+  'a line break written twice over': k => JSON.stringify({ text: JSON.stringify({ text: `first\n${k}\nlast` }) }),
+  'a tab in a session file': k => JSON.stringify({ text: `name\t${k}` }),
+  'a colour code in a log': k => `\x1b[32m${k}\x1b[0m`,
+  'a colour code in a session file': k => JSON.stringify({ text: `\x1b[1;32m${k}\x1b[0m` }),
+  'an equals sign written as a code': k => `{"text":"NAME\\u003d${k}"}`,
+  'a line break in a link': k => `https://example.org/?q=a%0A${k}`,
+};
+test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const [rule, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest)), 'session.jsonl')).shapes).toContain(rule);
+});
+test.each(Object.entries(wrapped))('a key cut short after %s stays clear', async (_, wrap) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const [, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest.slice(0, 8))), 'session.jsonl')).shapes).toEqual([]);
+});
