@@ -44,7 +44,7 @@ echo "\`\`\`"
 
 source "$SCRIPT_DIR/review-output.sh"
 rc=0
-finished_review --plain 2>&1 || rc=$?
+finished_review || rc=$?
 echo "\`\`\`"
 if (( rc != 0 )); then
     exit "$rc"

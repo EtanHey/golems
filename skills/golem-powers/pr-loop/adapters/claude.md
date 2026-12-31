@@ -11,7 +11,7 @@ Claude Code has everything needed for the complete loop:
 | Branch | `git checkout -b feat/name` via Bash | Full git access |
 | Implement | Edit/Write tools + cheapest real proof | See the proof rule in `/pr-loop` |
 | Test | `bun test` via Bash | Full shell access |
-| Commit | `cr review --plain`, then `git commit` | CodeRabbit CLI available |
+| Commit | `cr review`, then `git commit` | CodeRabbit CLI available |
 | Push | `git push -u origin feat/name` | |
 | PR | `gh pr create` via Bash | `gh` CLI available |
 | Review | `Agent(subagent_type="coderabbit:code-reviewer")` | Subagent spawning |

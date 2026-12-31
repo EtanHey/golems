@@ -20,7 +20,7 @@
 
 | Gap | Impact | Workaround |
 |-----|--------|-----------|
-| No `cr review` pre-commit check | Commits without CodeRabbit pre-screening | Run `cr review --plain` manually if cr is installed |
+| No `cr review` pre-commit check | Commits without CodeRabbit pre-screening | Run `cr review` manually if cr is installed |
 | No `Agent()` tool | Can't spawn coderabbit:code-reviewer subagent | One bounded slim read per wake (see CI + Review Waiting below) |
 | No native `Monitor` | A watch must not be a model loop in this session | T3 `watch_pull_request` and delegate completion wakes first; else one pinned-head `pr-watch` process for CI. No collab-monitor wakes |
 | No BrainLayer MCP | Can't brain_store post-merge | Skip or orchestrate from Claude session |

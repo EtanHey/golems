@@ -34,7 +34,7 @@ echo "### Accessibility Findings"
 echo ""
 
 source "$SCRIPT_DIR/review-output.sh"
-REVIEW=$(finished_review --prompt-only)
+REVIEW=$(review_findings)
 RESULTS=$(grep -iE 'accessibility|a11y|aria|alt|label|focus|keyboard|screen.?reader|contrast|role' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then

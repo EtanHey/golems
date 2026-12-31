@@ -16,10 +16,10 @@ For quick verification, use the review script:
 ./scripts/review.sh
 ```
 
-Or for minimal output (Ralph integration):
+Or for committed changes (Ralph integration):
 
 ```bash
-cr review --prompt-only --type committed
+cr review --committed
 ```
 
 ## Steps
@@ -27,10 +27,10 @@ cr review --prompt-only --type committed
 ### Step 1: Run quick verification
 
 ```bash
-cr review --prompt-only --type committed
+cr review --committed
 ```
 
-This outputs minimal, token-efficient results.
+Stop if the review is incomplete.
 
 ### Step 2: Parse results
 
@@ -59,22 +59,7 @@ CodeRabbit pre-check passed. Proceeding to full verification.
 
 Add to acceptance criteria:
 ```json
-{"text": "CodeRabbit pre-check passes (cr review --prompt-only)", "checked": false}
-```
-
-## Output Format for Agents
-
-When using `--prompt-only`, output is structured for AI parsing:
-- One issue per line
-- Severity prefix
-- File:line reference
-- Brief description
-
-Example:
-```
-[HIGH] src/auth.ts:45 - Potential SQL injection
-[MEDIUM] src/utils.ts:12 - Unused import
-[LOW] src/index.ts:3 - Consider using const
+{"text": "CodeRabbit pre-check passes (cr review --committed)", "checked": false}
 ```
 
 ## Related Scripts

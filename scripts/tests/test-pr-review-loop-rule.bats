@@ -40,24 +40,107 @@ teardown() {
 
 run_review_wrapper() {
   printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
-  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE"' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  printf '%s\n' '#!/bin/bash' 'if [[ -n "$STRICT" ]]; then case "$*" in review|"review --base main") ;; *) echo "error: unknown option $2" >&2; exit 1 ;; esac; fi' \
+    'printf "%s" "$MESSAGE"' 'exit "$CODE"' > "$TEST_ROOT/cr"
   chmod +x "$TEST_ROOT/git" "$TEST_ROOT/cr"
-  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" CODE="$2" MESSAGE="$3" \
+  bats_require_minimum_version 1.5.0
+  run --separate-stderr env -i PATH="$TEST_ROOT:/usr/bin:/bin" STRICT="${4:-}" CODE="$2" MESSAGE="$3" \
     bash "$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$1.sh"
+}
+
+@test "all review scripts use current options and show findings about sign-in" {
+  for kind in accessibility security secrets review pr-ready; do
+    run_review_wrapper "$kind" 0 $'Rate limit exceeded: check auth token label at sign-in\n1 finding ✔' strict
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Rate limit exceeded: check auth token label at sign-in"* ]] || return 1
+  done
+}
+
+@test "all review scripts reject empty or unfinished output" {
+  for kind in accessibility security secrets review pr-ready; do
+    for body in "" $'Starting\nLoading\nConnecting\nPlease sign in\nRetrying\nStopped' $'No findings ✔\nStopped'; do
+      run_review_wrapper "$kind" 0 "$body"
+      [ "$status" -ne 0 ]
+      [[ "$stderr" == *"Review incomplete"* ]] || return 1
+      [[ "$stderr" == *"$body"* ]] || return 1
+      [[ "$output" != *"✅"* ]] || return 1
+    done
+  done
+}
+
+@test "review accepts the CLI summary followed by file counts and the prompt hint" {
+  run_review_wrapper review 0 $'Review complete\n1 finding ✔\n\nMinor    1\n\n19 files reviewed:\n  - example.md\n\nPrint all AI prompts: coderabbit review --show-prompts'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"19 files reviewed:"* ]] || return 1
+}
+
+@test "word filters ignore branch and file names but keep the findings" {
+  local names=$'Compare   : fix/auth-token-label → main\nDirectory : auth-token-label\n\n  minor [Functional Correctness]\n  → scripts/secrets-auth-label.sh:52\n\n  %s\n\nReview complete\n1 finding ✔\n\n1 file reviewed:\n  - scripts/secrets-auth-label.sh'
+  for kind in accessibility security secrets; do
+    run_review_wrapper "$kind" 0 "${names/\%s/Remove the unmatched fi.}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"✅"* ]] || return 1
+    run_review_wrapper "$kind" 0 "${names/\%s/The auth token label is hardcoded.}"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"The auth token label is hardcoded."* ]] || return 1
+    [[ "$output" != *"✅"* ]] || return 1
+  done
+}
+
+@test "review requires success even with a completion line" {
+  for body in "No changes detected" "No committed changes detected" "No uncommitted changes detected" "3 findings ✔" "No new findings ✔ · 2 previous findings"; do
+    run_review_wrapper review 0 "$body"
+    [ "$status" -eq 0 ]
+    run_review_wrapper review 1 "$body"
+    [ "$status" -ne 0 ]
+  done
+}
+
+@test "secrets rejects unfinished reviews" {
+  for code in 1 0; do
+    run_review_wrapper secrets "$code" "Please sign in"
+    [ "$status" -ne 0 ]
+    [[ "$stderr" == *"Review incomplete"* ]] || return 1
+    [[ "$output" != *"No hardcoded secrets detected"* ]] || return 1
+  done
+}
+
+@test "the documented commit hook blocks findings and unfinished scans" {
+  mkdir -p "$TEST_ROOT/scripts"
+  awk '/^## Pre-commit Integration/ { part = 1 } part && /^```$/ { exit } code { print } part && /^```bash$/ { code = 1 }' \
+    "$REPO_ROOT/skills/golem-powers/coderabbit/workflows/secrets.md" > "$TEST_ROOT/hook"
+  while IFS='|' read -r code text want; do
+    printf '#!/bin/bash\necho "%s"\nexit %s\n' "$text" "$code" > "$TEST_ROOT/scripts/secrets.sh"
+    chmod +x "$TEST_ROOT/scripts/secrets.sh"
+    cd "$TEST_ROOT"
+    run bash hook
+    [ "$status" -eq "$want" ]
+  done <<< $'0|clean|0\n0|🚨 found|1\n1|Review incomplete|1'
 }
 
 @test "review rejects unfinished reviews and closes the fence" {
   for code in 1 0; do
     run_review_wrapper review "$code" "Rate limit exceeded"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$stderr" == *"Review incomplete"* ]] || return 1
     [[ "$output" != *"Review completed"* ]] || return 1
     [ "$(grep -cx '```' <<< "$output")" -eq 2 ]
   done
 }
 
+@test "secrets filters only finished reviews" {
+  run_review_wrapper secrets 0 "No findings ✔"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"No hardcoded secrets detected"* ]] || return 1
+  run_review_wrapper secrets 0 $'Hardcoded token in config\n1 finding ✔'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Potential secrets found"* ]] || return 1
+  [[ "$output" == *"Hardcoded token in config"* ]] || return 1
+  [[ "$output" != *"No hardcoded secrets detected"* ]] || return 1
+}
+
 @test "review shows finished text inside one fence" {
-  for body in "Review complete" "Hardcoded token in config"; do
+  for body in "No findings ✔" $'Hardcoded token in config\n1 finding ✔'; do
     run_review_wrapper review 0 "$body"
     [ "$status" -eq 0 ]
     [[ "$output" == *$'```\n'"$body"$'\n```'* ]] || return 1
@@ -66,7 +149,7 @@ run_review_wrapper() {
 }
 
 @test "filtered reviews report interrupted checks" {
-  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE" >&2' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  printf '%s\n' '#!/bin/bash' 'if [[ "$MESSAGE" == "No findings ✔" ]]; then echo "$MESSAGE"; else echo "$MESSAGE" >&2; fi' 'exit "$CODE"' > "$TEST_ROOT/cr"
   printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
   chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
   for kind in accessibility security pr-ready; do
@@ -82,7 +165,7 @@ run_review_wrapper() {
     run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Server unavailable" CODE=1 bash "$script"
     [ "$status" -ne 0 ]
     [[ "$output" == *"Server unavailable"* ]] || return 1
-    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Review complete" CODE=0 bash "$script"
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="No findings ✔" CODE=0 bash "$script"
     [ "$status" -eq 0 ]
     [[ "$output" == *"✅"* ]] || return 1
   done
@@ -91,8 +174,10 @@ run_review_wrapper() {
 @test "review diagnostics respect streams and reuse the filtered review" {
   printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
   printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$LOG"' \
-    'if [[ "$*" == *--plain* && -n "$FULL" ]]; then echo "$FULL" >&2; exit 1; fi' \
-    'if [[ "$*" == *--prompt-only* ]]; then printf "%b\\n" "$BODY"; fi' > "$TEST_ROOT/cr"
+    'if [[ "$*" == "review --base main" ]]; then' \
+    '  if [[ -n "$FULL" ]]; then echo "$FULL" >&2; exit 1; fi' \
+    '  echo "No findings ✔"' \
+    'else printf "%b\\n" "$BODY"; fi' > "$TEST_ROOT/cr"
   chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
   script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/pr-ready.sh"
   run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" FULL="Full review stopped" bash "$script"
@@ -105,10 +190,10 @@ run_review_wrapper() {
     [[ "$output" == *"Review incomplete"* ]] || return 1
     [[ "$output" != *"✅"* ]] || return 1
   done
-  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="requests are not authenticated" bash "$script"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY='requests are not authenticated\n1 finding ✔' bash "$script"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Security issues found"* ]] || return 1
-  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/count" BODY='Rate limit exceeded\nauth\ntoken\naria\nmore\ndone' bash "$script"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/count" BODY='Rate limit exceeded\nauth\ntoken\naria\nmore\n3 findings ✔' bash "$script"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Security issues found"* ]] || return 1
   [[ "$output" == *"Potential secrets found"* ]] || return 1

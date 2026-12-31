@@ -34,7 +34,7 @@ echo "### Security Findings"
 echo ""
 
 source "$SCRIPT_DIR/review-output.sh"
-REVIEW=$(finished_review --plain)
+REVIEW=$(review_findings)
 RESULTS=$(grep -iE 'security|inject|xss|csrf|auth|secret|password|token|credential|vulnerab' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then
