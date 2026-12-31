@@ -1790,6 +1790,12 @@ def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
     return dict(units=units, totals=diagnostic_counts(totals))
 
 
+def domain_map_digest(config, mac, roots):
+    # Legacy receipts hashed only the domain map.
+    inputs = config if roots is None else dict(config=config, mac=mac, roots=roots)
+    return digest(json.dumps(inputs, sort_keys=True))
+
+
 def domain_census(args, roots, out, stage, state):
     config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
@@ -1885,6 +1891,8 @@ def domain_census(args, roots, out, stage, state):
     valid = not counts["parse_errors"]
     unmatched = tracked.keys() - grouped.keys()
     future = sum(bool(outside_dates.get(key)) for key in unmatched)
+    sources = {provider: [str(path) for path, kind in roots if kind == provider]
+               for provider in ("claude", "codex")}
     coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, mac=args.mac, **counts,
                     complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
                     and not counts["unresolved_edges"] and not outside and not unmatched,
@@ -1894,7 +1902,8 @@ def domain_census(args, roots, out, stage, state):
                     unmatched=len(unmatched) if args.t3_metadata else None,
                     future_only=future if args.t3_metadata else None,
                     unexplained=len(unmatched) - future if args.t3_metadata else None,
-                    decoders=["jsonl", "jsonl.gz"], map_sha256=digest(json.dumps(config, sort_keys=True)),
+                    decoders=["jsonl", "jsonl.gz"], roots=sources,
+                    map_sha256=domain_map_digest(config, args.mac, sources),
                     sha256=digest((stage / "domain-units.jsonl").read_text()),
                     groups=[dict(mac=args.mac, provider=p, kind=k, month=m, count=n)
                             for (p, k, m), n in sorted(groups.items())])

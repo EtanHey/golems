@@ -202,7 +202,12 @@ For a whole-corpus pass, `scripts/condense.py inventory-census --mac m1
 --output-dir /private/run/census-m1` streams the native Claude/Codex JSONLs once
 into `session-inventory.jsonl` and `census.json`. The individual `inventory` and
 `census` modes are also available; repeated `--claude-root` / `--codex-root`
-select inputs. `condense` writes `sessions.jsonl`, an owner-only `owner.jsonl`,
+select inputs. For domain inventories, `discover` reads the resolved Claude and
+Codex roots from `coverage.json`, where `map_sha256` binds them to the Mac and
+domain map. If supplied, `--claude-root` must match the recorded Claude roots.
+Older receipts still use the flag or default to `~/.claude/projects`.
+
+`condense` writes `sessions.jsonl`, an owner-only `owner.jsonl`,
 and `outcomes.jsonl` with raw file/line citations. Tools stay in the evidence;
 relays and exact owner repeats remain counted as relay rows. Usage counters are
 recorded tokens, with missing coverage and the separate bytes/4 estimate stated.
