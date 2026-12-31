@@ -88,7 +88,8 @@ def delivery():
 
 def check_or_append(inbox, create, text=None):
     # "create": an outbox that a carrier takes away, so it may have to be made again.
-    fd = os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | (os.O_CREAT if create else 0), 0o644)
+    making = os.O_CREAT | os.O_NOFOLLOW if create else 0
+    fd = os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK | making, 0o644)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o222:
@@ -99,6 +100,9 @@ def check_or_append(inbox, create, text=None):
         if os.write(fd, raw) != len(raw):
             raise OSError("short inbox write")
         os.fsync(fd)
+        # Carried away between open and write: its copy may lack these lines, so nobody was told.
+        if not os.path.samestat(info, os.stat(inbox)):
+            raise OSError("inbox was replaced during the write")
     finally:
         os.close(fd)
 

@@ -1,6 +1,7 @@
 """Run the nightly notice CLI against one synthetic inbox and queue."""
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import runpy
 import sys
@@ -91,3 +92,35 @@ def test_undelivered_archive_retries_without_linked_worktrees(notices):
     text = notices.inbox.read_text()
     assert "0 removed today, 1 removed earlier" in text
     assert text.count("archived at fixture/first") == 1
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_notice_written_to_a_carried_inbox_is_not_delivered(notices, monkeypatch, replaced):
+    write = os.write
+
+    def carried_first(fd, raw):
+        if b"### worktree-gc" in raw:
+            notices.inbox.rename(notices.inbox.with_name("carried"))
+            if replaced:
+                notices.inbox.touch()
+        return write(fd, raw)
+
+    with monkeypatch.context() as race:
+        race.setattr(os, "write", carried_first)
+        with pytest.raises(SystemExit, match="replaced during the write|No such file"):
+            notices.finish()
+    notices.inbox.touch()
+    notices.begin()
+    notices.finish()
+    assert "archived at fixture/first" in notices.inbox.read_text()
+
+
+def test_outbox_is_never_made_through_a_link(notices):
+    settings = notices.inbox.parent / ".config/golems/worktree-gc-notify.json"
+    settings.write_text(json.dumps(json.loads(settings.read_text()) | {"create": True}))
+    elsewhere = notices.inbox.with_name("elsewhere")
+    notices.inbox.unlink()
+    notices.inbox.symlink_to(elsewhere)
+    with pytest.raises(SystemExit, match="symbolic links"):
+        notices.finish()
+    assert not elsewhere.exists()
