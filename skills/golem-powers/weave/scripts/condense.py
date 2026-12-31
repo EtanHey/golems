@@ -1366,14 +1366,20 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                 yield "adjudicate"
 
 
+class MacMismatch(ValueError):
+    """The supplied Mac differs from a configured name only by case."""
+
+
 def scoped_value(entry, field, mac):
     """Compile one rule against this host and an inclusive evidence span."""
     spec = entry if isinstance(entry, dict) else {field: entry}
     if spec.keys() - {field, "mac", "start", "end"}:
         raise ValueError("unknown scope field")
     host = spec.get("mac", mac)
-    if not (string(host) or "").strip() or (host != mac and host.casefold() == mac.casefold()):
+    if not (string(host) or "").strip():
         raise ValueError("invalid mac")
+    if host != mac and host.casefold() == mac.casefold():
+        raise MacMismatch(f"--mac {mac!r} must match the configured spelling {host!r}")
     lo = utc(spec["start"]) if spec.get("start") is not None else None
     hi = utc(spec["end"]) if spec.get("end") is not None else None
     if lo and hi and lo >= hi:
@@ -2046,8 +2052,8 @@ def main():
         if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
                 and (args.claude_root or args.codex_root)):
             parser.error("domain inventory requires explicit roots, domain, config and cutoff")
-        if not args.mac.strip():
-            parser.error("--mac must not be empty")
+        if not args.mac.strip() or args.mac != args.mac.strip():
+            parser.exit(2, f"--mac must not be empty or padded with whitespace (got {args.mac!r})\n")
     # Explicit roots select just those sources; absent roots select all defaults.
     if args.claude_root is None and args.codex_root is None:
         args.claude_root = [Path.home() / ".claude/projects"]
@@ -2059,6 +2065,8 @@ def main():
         return 2
     try:
         return run(args)
+    except MacMismatch as error:
+        parser.exit(2, f"{error}\n")
     except (OSError, EOFError, ValueError, sqlite3.Error, KeyError, TypeError, AttributeError, OverflowError):
         print('{"run_errors":1}')
         return 1

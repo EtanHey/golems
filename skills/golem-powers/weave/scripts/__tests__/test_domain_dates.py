@@ -261,7 +261,18 @@ class DomainDates(unittest.TestCase):
 
     def test_mac_case_mismatch_rejected(self):
         self.config["aliases"] = [dict(WINDOW, path="/old")]
-        self.select("EAST", code=1)
+        error = self.select("EAST", code=2)
+        self.assertEqual(len(error.splitlines()), 1)
+        self.assertIn("EAST", error)
+        self.assertIn("east", error)
+
+    def test_mac_padding_rejected(self):
+        self.config["aliases"] = [dict(WINDOW, path="/old")]
+        for mac in (" east", "east "):
+            with self.subTest(mac=mac):
+                error = self.select(mac, code=2)
+                self.assertEqual(len(error.splitlines()), 1)
+                self.assertIn(repr(mac), error)
 
     def test_rename_and_family(self):
         self.config["tools"] = {"old_fetch": dict(WINDOW, operation="answers"),
