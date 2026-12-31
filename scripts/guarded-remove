@@ -5651,7 +5651,9 @@ def store_copy_listing(bound, live, backup, *, retry):
             raise Refused(f'contains a hard link: {rel}')
         if stat.S_ISLNK(info.st_mode):
             check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'store-work-copy', 'work copy')
-        label = deny_class(name, rel.split('/')[:-1], info.st_size, regular, DENY_CLASSES - {'database', 'secret'})
+        skip = ('*backup*',) if regular and name.endswith('.py') else ()
+        label = deny_class(name, rel.split('/')[:-1], info.st_size, regular,
+                           DENY_CLASSES - {'database', 'secret'}, skip=skip)
         if label and not (label == 'backup' and regular and name == '.backup.lock' and info.st_size == 0):
             raise Refused(f'contains {label}: {rel}')
         if regular:

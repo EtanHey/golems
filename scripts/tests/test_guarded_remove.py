@@ -2612,6 +2612,31 @@ class GuardedRemoveTests(unittest.TestCase):
         (self.copy / 'alias').symlink_to(self.live)
         self.assert_refused(entry, 'symlink leaves the work copy (alias)')
 
+    def test_store_copy_python_backup_name(self):
+        entry = self.store_copy('brainlayer-replay1')
+        source = self.copy / 'src/backup_daily.py'
+        source.parent.mkdir()
+        source.touch()
+        os.utime(source, (100, 100))
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_python_backup_limits(self):
+        entry = self.store_copy()
+        for name in ('backup.db.zst', 'store-backup.db', 'backup.sqlite', 'backup.dump', 'backup.gz',
+                     'backup.tar', 'backup.zip', 'backup.bak', 'backup', 'backup.py.gz', 'backup.js'):
+            with self.subTest(name=name):
+                path = self.copy / name
+                path.touch()
+                self.assert_refused(entry, f'contains backup: {name}')
+                path.unlink()
+        link = self.copy / 'backup.py'
+        link.symlink_to('nested/copy.db')
+        self.assert_refused(entry, 'contains backup: backup.py')
+        link.unlink()
+        link.mkdir()
+        self.assert_refused(entry, 'contains backup: backup.py')
+
     def test_store_copy_preserves_other_name_denials(self):
         entry = self.store_copy()
         for name, reason in (('first.bak', 'backup'), ('weights.gguf', 'model'), ('sessions/x.jsonl', 'session history')):

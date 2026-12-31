@@ -1305,9 +1305,10 @@ then reopens the same directory and rechecks the external files before removal.
 
 The remover never reads the contents of files in this directory. Only this kind permits
 database and secret names together without a content scan. A rehearsal may leave
-an empty regular file named exactly `.backup.lock`. Only `store-work-copy` allows
-this exception. The backup must still be newer than the lock. All other backup names
-remain blocked, and the model and session history checks still apply.
+an empty regular file named exactly `.backup.lock` or regular Python files such as
+`backup_daily.py`. Only this kind allows that lock and skips the `*backup*` pattern
+for regular files ending in `.py`. The backup must still be newer than all of them.
+Other backup patterns and all model and session history checks still apply.
 Preview reports the regular file count,
 their total size by name and allocated bytes. Shared blocks and snapshots can reduce
 the space actually recovered.
