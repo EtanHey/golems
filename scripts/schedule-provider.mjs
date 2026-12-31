@@ -21,7 +21,6 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './ci/check-model-role-drift.mjs';
-import { isModelRoleExpired } from './model-roles.mjs';
 
 const RANK = { ok: 0, unknown: 1, exhausted: 2, unavailable: 3 };
 
@@ -66,7 +65,6 @@ function accountFreeAt(account, atMs) {
 export const VENDOR_INSTANCES = {
   codex: ['codex', 'codex-worker'],
   antigravity: ['antigravity'],
-  cursor: ['cursor'],
   kiro: ['kiro'],
 };
 
@@ -197,13 +195,11 @@ function vendorOf(candidate, ag) {
   if (candidate.provider === 'claudeAgent' || (candidate.provider === 'antigravity' && ag.claude.includes(candidate.model))) return 'claude';
 }
 
-/** A candidate that needs `use` before it can be checked: Cursor, or anything on Antigravity outside its Claude pool. */
-function needsUse(candidate, ag) {
-  if (candidate.provider === 'cursor') return true;
-  return candidate.provider === 'antigravity' && !ag.claude.includes(candidate.model);
-}
+// Owner ruling, 31 Dec 2026. An end-of-week burn is dispatched by hand on orc's word, so it is refused here too.
+const CURSOR_REFUSAL = 'no Cursor candidate is ever scheduled, Grok Build included: /agent-routing § Grok Build';
 
-function ineligibleReason(candidate, use, atMs, grok, ag) {
+function ineligibleReason(candidate, use, ag) {
+  if (candidate.provider === 'cursor') return CURSOR_REFUSAL;
   const builder = /^(claude|codex)-(.+-)?pr-(first-)?review(-|$)/.exec(use ?? '')?.[1];
   if (builder && builder === vendorOf(candidate, ag)) {
     return `${use} needs another vendor: ${candidate.provider} would review its own vendor's work`;
@@ -230,10 +226,6 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
     if (NEON_AMONG_GEMINI_USES.includes(use) && !ag.neon.includes(candidate.model)) {
       return `${use} is Neon's alone among the Gemini models: use a model from gemini.judgment (${ag.neon.join(', ')}) or a normal builder`;
     }
-  } else if (candidate.provider === 'cursor') {
-    if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
-    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: its only uses are ${grok.use_only.join(', ')}`;
-    if (isModelRoleExpired(grok, atMs)) return `the cursor.grok role expired at ${grok.expires_at}`;
   }
 }
 
@@ -241,13 +233,11 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
  * Pick the first candidate (in preference order) with known usage at fire time `at`, plus the next
  * usable one as the fallback the scheduled brief must name. Candidates with unknown usage come after
  * every known-usable one; picking one sets `unverified: true` and a `reason` the caller must show.
- * `opts.use` names the work. Cursor candidates and Antigravity Gemini (or unknown) candidates require
- * it; every candidate is checked for eligibility before usage. A Claude model on Antigravity needs no
- * use (normal Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
- * Cursor also requires the configured Grok model, and refuses it past an expires_at if the role carries one.
- * For claude-non-core-pr-review-codex-out it does not look at Codex's usage: the lead checks that Codex is out.
+ * `opts.use` names the work. Antigravity Gemini (or unknown) candidates require it; every candidate is
+ * checked for eligibility before usage. A Claude model on Antigravity needs no use (normal
+ * Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
+ * A Cursor candidate is always refused, Grok Build included.
  * A use that names a PR's builder (claude-…-pr-review, codex-…-pr-review) refuses that builder's own vendor.
- * `opts.config` replaces standards/model-roles.json for that role (tests).
  * None usable -> { ok: false, refusal, retry_after }.
  */
 export function pickScheduleProvider(usage, candidates, at, opts = {}) {
@@ -260,19 +250,14 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
   if (use !== undefined && (typeof use !== 'string' || !use)) throw new Error('use must be a non-empty string');
   const ag = candidates.some(c => c.provider === 'antigravity') || NEON_ONLY_USES.includes(use)
     ? antigravityModels() : { gemini: [], claude: [], neon: [] };
-  const restricted = candidates.find(c => needsUse(c, ag));
-  if (use === undefined && restricted) {
-    if (restricted.provider === 'antigravity') {
-      throw new Error(`an antigravity candidate needs a use (--use): the Antigravity Gemini quota has six uses only (${ANTIGRAVITY_USES.join(', ')})`);
-    }
-    throw new Error('a cursor candidate needs a use (--use)');
+  if (use === undefined && candidates.some(c => c.provider === 'antigravity' && !ag.claude.includes(c.model))) {
+    throw new Error(`an antigravity candidate needs a use (--use): the Antigravity Gemini quota has six uses only (${ANTIGRAVITY_USES.join(', ')})`);
   }
-  const grok = candidates.some(c => c.provider === 'cursor') ? (opts.config ?? loadConfig()).roles['cursor.grok'] : undefined;
   const neonModels = NEON_ONLY_USES.includes(use) ? ag.neon : undefined;
   const usable = [];
   const skipped = [];
   for (const c of candidates) {
-    const reason = ineligibleReason(c, use, atMs, grok, ag);
+    const reason = ineligibleReason(c, use, ag);
     if (reason) {
       skipped.push({ ...c, state: 'ineligible', resets_at: null, reason });
       continue;
@@ -286,7 +271,7 @@ export function pickScheduleProvider(usage, candidates, at, opts = {}) {
       const neon = neonModels?.length ? `; list a Gemini 4 Neon candidate (${neonModels.join(', ')})` : '';
       return {
         ok: false,
-        refusal: `no eligible candidate for ${use}: ${[...new Set(skipped.map(s => s.reason))].join('; ')}${neon}`,
+        refusal: `no eligible candidate${use ? ` for ${use}` : ''}: ${[...new Set(skipped.map(s => s.reason))].join('; ')}${neon}`,
         retry_after: null,
         skipped,
       };
@@ -319,7 +304,7 @@ export function checkScheduleCaller(usage, caller, at, extra = {}) {
   if (!caller || typeof caller.provider !== 'string' || !caller.provider) throw new Error('caller needs a provider');
   const fireMs = ms(at, 'at');
   if (caller.provider === 'cursor') {
-    return { decision: 'refuse', caller, at: iso(fireMs), reason: 'Grok Build runs only as a T3 child; schedule from an eligible caller' };
+    return { decision: 'refuse', caller, at: iso(fireMs), reason: CURSOR_REFUSAL };
   }
   let atMs = fireMs;
   for (let hop = 0; hop < 8; hop++) {

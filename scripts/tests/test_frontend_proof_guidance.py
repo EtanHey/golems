@@ -27,7 +27,7 @@ def test_visual_flow_preserves_cross_vendor_review():
     for source in (text, design):
         assert 'explicitly overrides the other-vendor reviewer requirement' not in source
         assert 'Ratified sequence:' not in source
-    assert "A Claude-implemented visual slice gets the red-team Claude (taste, BOTH skills) plus the table's Codex reviewer (cross-vendor, canon #1); Codex plumbing gets Grok Build first, then the red-team Claude as the required review. Both reviews cite the Visual proof." in flow
+    assert "A Claude-implemented visual slice gets the red-team Claude (taste, BOTH skills) plus the table's Codex reviewer (cross-vendor, canon #1); Codex plumbing gets the red-team Claude, which is already the other vendor. Both reviews cite the Visual proof." in flow
     for required in ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng']:
         assert required in text
     assert 'Sequence (lead guidance):' in design
