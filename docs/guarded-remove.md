@@ -94,7 +94,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. A `.venv` can also pass with a packaged model or a credential example whose bytes match the installation record. Direct installs cannot clear credential hits. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. In a `.venv`, installation records can also prove packaged models, backup scripts, files with secret-like names and credential examples. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache allows its two regular indexes `manifests/manifest.db` and `package-collection.db` and their `-wal` and `-shm` files at those exact paths only. The collection sidecars require the main index. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
@@ -409,17 +409,15 @@ and no other kind changes.
     `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
     them.
 
-  A regular file matching only `*backup*` or only model name patterns can also pass without
-  a listed code ending, for example `pkg/launchd/backup-daily.sh` or `pkg/assets/mnist_model.pth`
-  in a `build-output` environment. It must be inside a package
-  under `.venv/lib/python3.X/site-packages/`. A `*.dist-info/RECORD` there must list its exact
-  relative path with a matching URL-safe base64 SHA-256 and, if present, matching size. Links
-  to records, duplicate rows within a record, conflicting rows and malformed records cannot
-  prove it. The hash is checked during the credential scan. The record shows the installed
-  bytes are unchanged, assuming the record itself is trustworthy. It cannot clear a folder,
-  another deny class, or an editable source outside that site. The model exception excludes
-  `node_modules`, top-level model stores such as `site-packages/weights`, and files refused
-  because of a folder or size rule. An outside hard link stays in place.
+  For `build-output`, the remover can check a regular package file under `.venv/lib/python3.N/site-packages/`
+  against that site's `*.dist-info/RECORD`. The exact path, whole-file SHA-256 and any stated size
+  must match. A packaged model or `*backup*` file also needs a clean credential scan. A secret-like
+  name, data in a folder named like a secret, or a credential hit such as `test.key` requires exactly
+  one matching row, one owner and no `direct_url.json` beside its RECORD. Every file in a namespace
+  such as `tiktoken_ext/` needs that proof. Apply rechecks the file and its owning RECORD against
+  the preview. This trusts local installation records. Links,
+  never-exempt names, certificates, bytecode hits, model stores and unrelated refusals keep
+  their checks. The model and secret exceptions exclude `node_modules`.
 
   A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
   inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
@@ -453,8 +451,9 @@ and no other kind changes.
   bound by its target text, never followed.
 - **A deeper folder inside a package** with such a name (`css-tree/lib/tokenizer`, a crate's
   `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
-  the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
-  (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`). A folder in a package slot
+  the first rule clears. It needs a listed ending or the Python proof above, and its bytes get the scan below.
+  Other data refuses (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`).
+  A folder in a package slot
   that is not a package (no `package.json`) is not cleared, and neither is a folder named exactly `Backup` or
   `backups` (any case), wherever it sits.
 - **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
@@ -490,15 +489,6 @@ and no other kind changes.
   last `node_modules/` and its whole-file SHA-256. Only the published `bun-types` 1.3.11 page at
   `bun-types/docs/runtime/secrets.mdx` is listed. Preview and unlink checks still apply. A missing or
   empty list, a malformed line or a duplicate refuses the run.
-
-  In a `build-output` environment, an existing scan can also find a credential example in a package
-  under `.venv/lib/python3.N/site-packages/`. Exactly one readable, regular `*.dist-info/RECORD`
-  there must list the exact path once. Its SHA-256 must match the whole file in the same read
-  as the scan, and any stated size must match. Any `direct_url.json` beside that record, even
-  an empty file or dangling link, rules the package out. Apply checks the file and RECORD again
-  against the preview. This assumes trustworthy installation records. It cannot clear a refused
-  name such as `test.key`, a certificate, a backup or model that needed RECORD to pass, a file
-  inside `node_modules`, or a bytecode hit. A timestamp header leaves the compiled body unchecked.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
@@ -523,7 +513,7 @@ What is lost: a package-shaped folder goes whole, as a build folder always has f
 and files of your own placed inside a package folder go with it, `file:` and `workspace:` packages and patched
 packages included. This is a stated limit, not a refusal (owner ruling, 23 Dec 2026).
 
-Still refused without the backup file proof above: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
+Still refused without the Python proof above: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
 `secrets.txt`, `backup.sql`, `x.backup`, `backup.tar.gz`, `id_rsa`, a name with no ending), any such name outside a
 dependency folder, the never-exempt names even with a code ending (`.env*`, `.netrc`, `.npmrc`, `.pypirc`,
 `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`, and a

@@ -876,8 +876,8 @@ class NameRules:
     """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
     hits only the place patterns (PLACE_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
     header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
-    index record. A venv backup or model name can also pass by exact RECORD hash. A folder with such a name is cleared
-    when it is a package folder, and every file below it is then
+    index record. A venv backup, model or secret name can also pass by exact RECORD hash. A folder with such
+    a name is cleared when it is a package folder, and every file below it is then
     scanned; one deeper inside a package is cleared too, and every file below it must then be such a file. A link with
     such a name is cleared in a package slot (pnpm and bun link dependencies by name). A certificate file (*.pem,
     *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
@@ -890,12 +890,14 @@ class NameRules:
 
     def __init__(self, root_fd, base, kind, homebrew=False, products=None):
         self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
+        self.venv = kind == 'build-output' and self.base[-1:] == ('.venv',)
         self.products = products
         self.compiled = set()  # names cleared as compiler products: the removal asks Git about their sources again
         self.files, self.listings = {}, {}
         self.site_rows = {}
         self.record_hashes = {}
         self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
+        self.namespaces = set()  # named Python folders without __init__.py: require a row for every file
         self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
         self.cleared = set()  # files and links this rule newly clears (Git must not track them)
         # rel -> (unlink_key, sha512) of each file the scan read: apply unlinks it only while it is still exactly that
@@ -1054,16 +1056,19 @@ class NameRules:
                 return folder
         return None
 
+    def installed_records(self, site):
+        if site not in self.site_rows:
+            self.site_rows[site] = PackageRecords(self.root_fd, 0).read((), site=site)
+        return self.site_rows[site]
+
     def recorded_hash(self, rel, parts, info):
         """Only the exact site can vouch for this path. Check its hash during the bound credential scan."""
-        if (self.kind != 'build-output' or self.base[-1:] != ('.venv',) or len(parts) < 5
+        if (not self.venv or len(parts) < 5
                 or parts[0] != 'lib' or not re.fullmatch(r'python3\.[0-9]+t?', parts[1])
                 or parts[2] != 'site-packages' or 'site-packages' in parts[3:-1]):
             return None
-        site = tuple(parts[:3])
-        if site not in self.site_rows:
-            self.site_rows[site] = PackageRecords(self.root_fd, 0).read((), site=site)
-        row = self.site_rows[site][0].get(rel)
+        rows, _ = self.installed_records(tuple(parts[:3]))
+        row = rows.get(rel)
         if row and len(row) == 2 and not row[1]:
             row = (row[0], str(info.st_size))  # RECORD size is optional. The hash is mandatory.
         want = usable_row(row)
@@ -1076,19 +1081,35 @@ class NameRules:
         self.record_hashes[rel] = (label, digest)
         return True
 
-    def published_python(self, rel, info, digest):
-        """Only a unique installed row can explain a hit. A pyc header cannot prove its body."""
+    def published_python(self, rel, info):
+        """Bind the unique owning RECORD and return the sha256 the whole-file scan must match."""
         parts = rel.split('/')
         if (len(parts) < 5 or not re.fullmatch(r'python3\.[0-9]+', parts[1])
                 or parts[-1].casefold().endswith(('.pyc', '.pyo'))
-                or any(part.casefold() in ('node_modules', '__pycache__') for part in parts[3:-1])
-                or self.recorded_hash(rel, parts, info) != digest):
-            return False
-        owner = self.site_rows[tuple(parts[:3])][1].get(rel)
+                or any(part.casefold() in ('node_modules', '__pycache__') for part in parts[3:-1])):
+            return None
+        digest = self.recorded_hash(rel, parts, info)
+        if digest is None:
+            return None
+        _, owners = self.installed_records(tuple(parts[:3]))
+        owner = owners.get(rel)
         if owner is None:
-            return False
+            return None
         record, proof = owner
         self.proofs[record] = proof
+        return digest
+
+    def published_name(self, rel, parts, info):
+        """Only a secret name or the file type restriction in a secret folder can yield to this proof."""
+        name = parts[-1]
+        if (len(parts) < 5 or parts[3].casefold() in MODEL_DIRS or name.casefold().endswith(CERT_SUFFIXES)
+                or any('backup' in part.casefold() for part in parts[3:-1])
+                or deny_class(name, self.base + tuple(parts[:-1]), info.st_size, True, skip=DENY_PATTERNS['secret'])):
+            return False
+        digest = self.published_python(rel, info)
+        if digest is None:
+            return False
+        self.record_hashes[rel] = ('secret', digest)
         return True
 
     def recorded_model(self, rel, parts, info):
@@ -1149,7 +1170,20 @@ class NameRules:
             if not self.in_slot(full, len(full) - 1) and self.in_package(dirs):
                 self.lifted.add(rel)
                 return words, None
+            if (self.venv and len(parts) == 4 and '*backup*' not in words
+                    and parts[0] == 'lib' and re.fullmatch(r'python3\.[0-9]+', parts[1])
+                    and parts[2] == 'site-packages'):
+                _, owners = self.installed_records(tuple(dirs))
+                if any(path.startswith(rel + '/') for path in owners):
+                    self.namespaces.add(rel)
+                    return words, None
             return frozenset(), None
+        namespace = self.holder(dirs, self.namespaces) if self.namespaces else None
+        if namespace:
+            if not stat.S_ISREG(mode) or not self.published_name(rel, parts, info):
+                raise Refused(f'contains secret ({namespace}): no unique package record for {rel}')
+            self.cleared.add(rel)
+            return frozenset(DENY_PATTERNS['secret']), 'credentials'
         if stat.S_ISLNK(mode):
             # pnpm and bun link each dependency into a package slot under its package name (js-tokens). Any other link
             # below a folder cleared by its name goes only because of that folder. Either way the link is never
@@ -1169,13 +1203,16 @@ class NameRules:
         if not words and '.db-' in folded and folded.endswith(CODE_SUFFIXES) and self.in_package(dirs):
             cleared.add('*.db-*')  # Only this pattern. A second deny match still refuses the file.
             scan = 'credentials'
-        if words or lifted:
+        if words or lifted or (self.venv and folded.endswith('.key')):
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
             page = words and words <= WORD_PATTERNS and not lifted and self.next_page(dirs, name)
             if (code or page or self.index_record(dirs, name)
                     or (words == {'*backup*'} and not lifted and not folded.endswith(CERT_SUFFIXES)
                         and self.recorded_file(rel, parts, info, 'backup'))):
                 cleared |= words
+                scan = 'credentials'
+            elif self.venv and self.published_name(rel, parts, info):
+                cleared.update(DENY_PATTERNS['secret'])
                 scan = 'credentials'
             elif lifted:
                 raise Refused(f'contains secret ({lifted}): a folder named like a secret is cleared inside a package '
@@ -1205,8 +1242,7 @@ class NameRules:
             return
         expected = self.record_hashes.get(rel)
         # A model or backup cleared only by RECORD still owes an independent clean scan.
-        example = (scan == 'credentials' and expected is None and self.kind == 'build-output'
-                   and self.base[-1:] == ('.venv',))
+        example = self.venv and scan == 'credentials' and (expected is None or expected[0] == 'secret')
         inode = (info.st_dev, info.st_ino, package_path, expected, rel if example else None)
         known = self.by_inode.get(inode)
         if (known is not None and known[0] == unlink_key(info) and scan != 'dependency'
@@ -2152,7 +2188,7 @@ def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None, pyt
     if expected is not None and package_hash.digest() != expected[1]:
         raise Refused(f'contains {expected[0]} ({rel}): bytes differ from RECORD')
     if (hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path))
-            and not (python_example and python_example(package_hash.digest()))):
+            and not (python_example and python_example() == package_hash.digest())):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
 

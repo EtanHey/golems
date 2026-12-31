@@ -11624,8 +11624,109 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         for i, name in enumerate(sorted(names)):
             with self.subTest(name):
                 root = self.home / str(i) / '.venv'
-                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/' + name: self.TOKEN})
+                record = self.wheel(root / 'lib/python3.12/site-packages', {'pkg/' + name: self.TOKEN})
+                if name in ('id_x', 'x.key', 'xcredentialx', 'xpasswordx', 'xsecretx', 'xtokenx'):
+                    self.check_evaluation(self.entry(root))
+                    record.with_name('direct_url.json').touch()
                 self.check_evaluation(self.entry(root), 'contains provider token' if name == 'x.pem' else 'contains secret')
+
+    def test_names_venv_secret_record(self):
+        for rel in ('pkg/iamcredentials.v1.json', 'pkg/tokenizers.abi3.so', 'pkg/tests/id_1/a.json.gz',
+                    'pkg/tokens/doc.so', 'tiktoken_ext/openai_public.py'):
+            with self.subTest(rel):
+                root = self.home / Path(rel).name / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: b'package bytes'})
+                result = self.apply_with([self.entry(root)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
+
+    def test_names_venv_secret_record_and_credential(self):
+        root = self.home / 'project/.venv'
+        site = root / 'lib/python3.12/site-packages'
+        rel = 'pkg/test/test.key'
+        data = self.KEY_PEM + b' ' * self.module.SCAN_CHUNK
+        self.wheel(site, {rel: data})
+        self.check_evaluation(self.entry(root))
+        (site / rel).write_bytes(data[:-1] + b'!')
+        self.check_evaluation(self.entry(root), 'contains secret')
+
+    def test_names_venv_secret_record_limits(self):
+        rel = 'pkg/secret.json'
+        for case in ('unlisted neighbour', 'changed', 'size', 'direct', 'duplicate', 'two owners',
+                     'link', 'unlisted link', 'hard link', 'namespace', 'inner folder'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                record = self.wheel(site, {rel: b'data', 'tiktoken_ext/mod.py': b'pass', 'pkg/tokens/a.so': b'a'})
+                if case == 'unlisted neighbour':
+                    self.put(site / 'pkg/token.json', b'data')
+                elif case == 'changed':
+                    (site / rel).write_bytes(b'datB')
+                elif case == 'size':
+                    record.write_text(record.read_text().replace(',4\n', ',5\n'))
+                elif case == 'direct':
+                    record.with_name('direct_url.json').touch()
+                elif case == 'duplicate':
+                    record.write_text(record.read_text() + self.record_line(rel, b'data'))
+                elif case == 'two owners':
+                    self.put(site / 'other.dist-info/RECORD', self.record_line(rel, b'data').encode())
+                elif case == 'link':
+                    (site / rel).symlink_to((site / rel).rename(site / 'pkg/plain'))
+                elif case == 'unlisted link':
+                    (site / 'pkg/token.json').symlink_to('secret.json')
+                elif case == 'hard link':
+                    os.link(site / rel, site / 'pkg/token.json')
+                elif case == 'namespace':
+                    self.put(site / 'tiktoken_ext/extra.py', b'pass')
+                else:
+                    self.put(site / 'pkg/tokens/extra.so', b'a')
+                self.check_evaluation(self.entry(root), 'contains secret')
+
+    def test_names_venv_secret_record_scope(self):
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/secret.json': b'data'})
+                self.check_evaluation(self.entry(root, kind), 'contains secret')
+        root = self.home / 'project/.venv'
+        self.wheel(root / 'lib/python3.12/site-packages', {'pkg/secret.json': b'data'})
+        with self.module.check_path(root, self.home) as bound:
+            for kind in set(self.module.KINDS) - {'build-output'}:
+                with self.subTest(kind), self.assertRaisesRegex(self.module.Refused, 'contains secret'):
+                    self.module.inspect_tree(bound, self.home, None, name_rules=kind)
+
+    def test_names_venv_secret_record_other_rules(self):
+        cases = {'pkg/backup/secret.json': 'backup', 'pkg/backup-token.sh': 'backup',
+                 'pkg/backup/data.gz': 'backup', 'pkg/db_backup/data.gz': 'secret',
+                 'pkg/secret.sqlite': 'database', 'pkg/tokens/a.onnx': 'secret', 'pkg/secret.pt': 'model',
+                 'pkg/models/token.bin': 'secret', 'weights/secret.json': 'secret', 'pkg/sessions/token.jsonl': 'secret',
+                 'pkg/node_modules/lib/secret.json': 'secret', 'pkg/token.keychain': 'secret',
+                 'pkg/.env.local/x.py': 'secret', 'pkg/token.pem': 'secret'}
+        for i, (rel, label) in enumerate(cases.items()):
+            with self.subTest(rel):
+                root = self.home / str(i) / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: b'data'})
+                self.check_evaluation(self.entry(root), 'contains ' + label)
+
+    def test_names_venv_secret_record_change_after_preview(self):
+        for case in ('new file', 'changed file', 'changed record'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'tiktoken_ext/module.py'
+                record = self.wheel(site, {rel: b'pass'})
+                entry = self.entry(root)
+                preview = self.eligible(entry)
+                if case == 'new file':
+                    self.put(site / 'tiktoken_ext/other.py', b'pass')
+                else:
+                    path = record if case == 'changed record' else site / rel
+                    before = path.stat()
+                    path.write_bytes(record.read_bytes().replace(b'RECORD', b'OTHERX') if path == record else b'true')
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+                self.assertTrue((site / rel).exists())
 
     def test_names_venv_published_bytecode(self):
         # Even an exact timestamp header can be followed by unrelated bytes.
