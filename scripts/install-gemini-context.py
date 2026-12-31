@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,30 @@ def safe_path(path):
 def read(path):
     safe_path(path)
     return path.read_bytes() if path.exists() else b""
+
+
+LINK_LIMIT = 1024 * 1024
+
+
+def read_link(path, name):
+    def validate(info):
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("target is not a regular file")
+        if info.st_size > LINK_LIMIT:
+            raise ValueError("target too large")
+
+    try:
+        validate(path.stat())
+        # Recheck the open file and bound the read in case the target changed.
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+            validate(os.fstat(stream.fileno()))
+            data = stream.read(LINK_LIMIT + 1)
+            if len(data) > LINK_LIMIT:
+                raise ValueError("target too large")
+            return data
+    except (OSError, ValueError) as error:
+        print(f"{name}: SKIP-SYMLINK: {error}", file=sys.stderr)
+        return b""
 
 
 def writable(path):
@@ -260,7 +285,7 @@ def main():
         if not repo.is_absolute():
             raise ValueError(f"unresolved project path: {name}; use the generated registry")
         dest = repo / "GEMINI.md"
-        if any(path.is_symlink() for path in (dest, *dest.parents)):
+        if any(path.is_symlink() for path in dest.parents):
             row(name, "SKIP-SYMLINK", b"", b"")
             continue
         if not repo.is_dir():
@@ -269,6 +294,10 @@ def main():
         canonical = (repo.stat().st_dev, repo.stat().st_ino)
         if canonical in excluded:
             row(name, "SKIP-EXCLUDED", b"", b"")
+            continue
+        if dest.is_symlink():
+            before = read_link(dest, name)
+            found_ritual |= row(name, "SKIP-SYMLINK", before, before)
             continue
         before = read(dest)
         if canonical in seen:

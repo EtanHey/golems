@@ -20,9 +20,9 @@ def fixture(tmp_path):
     return home, repo, registry
 
 
-def run(home, registry, *args):
+def run(home, registry, *args, timeout=None):
     return subprocess.run(["bash", str(SCRIPT), "--host", "mbp", "--home", str(home),
-                           "--registry", str(registry), *args], capture_output=True, text=True)
+                           "--registry", str(registry), *args], capture_output=True, text=True, timeout=timeout)
 
 
 def git(repo, *args, check=True):
@@ -413,7 +413,59 @@ def test_recall_arguments(tmp_path, call, expected):
 def test_unclosed_recall_calls(tmp_path):
     home, repo, registry = fixture(tmp_path)
     (repo / "GEMINI.md").write_text("brain_recall(" * 80000)
-    assert run(home, registry, "--check").returncode == 0
+    assert run(home, registry, "--check", timeout=10).returncode == 0
+
+
+@pytest.mark.parametrize("mode, expected", [("--check", 1), ("--apply", 0)])
+def test_linked_ritual(tmp_path, mode, expected):
+    home, repo, registry = fixture(tmp_path)
+    target = tmp_path / "target"
+    target.write_bytes(b"# First Boot\n")
+    link = repo / "GEMINI.md"
+    link.symlink_to(target)
+    result = run(home, registry, mode, "--force-repo", "example")
+    assert result.returncode == expected
+    assert "example\tSKIP-SYMLINK\t1\t1\tyes" in result.stdout
+    assert link.is_symlink() and target.read_bytes() == b"# First Boot\n"
+
+
+@pytest.mark.parametrize("kind, reason", [
+    ("broken", "No such file"), ("loop", "Too many levels"),
+    ("directory", "regular file"), ("pipe", "regular file"), ("large", "too large"),
+])
+def test_skipped_link_reason(tmp_path, kind, reason):
+    home, repo, registry = fixture(tmp_path)
+    target = tmp_path / "target"
+    link = repo / "GEMINI.md"
+    link.symlink_to(target)
+    if kind == "loop":
+        target.symlink_to(link)
+    elif kind == "directory":
+        target.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(target)
+    elif kind == "large":
+        with target.open("wb") as stream:
+            stream.truncate(1024 * 1024 + 1)
+    result = run(home, registry, "--check", timeout=10)
+    assert result.returncode == 0 and "example\tSKIP-SYMLINK" in result.stdout
+    assert "example" in result.stderr and reason in result.stderr
+
+
+def test_link_device_is_rejected_before_open(tmp_path, monkeypatch, capsys):
+    module = installer()
+    link = tmp_path / "GEMINI.md"
+    link.symlink_to(tmp_path / "device")
+    original = Path.stat
+
+    def device_stat(path, **kwargs):
+        if path == link:
+            return os.stat_result((module.stat.S_IFCHR,) + (0,) * 9)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", device_stat)
+    assert module.read_link(link, "example") == b""
+    assert "not a regular file" in capsys.readouterr().err
 
 
 def installer():
