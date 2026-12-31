@@ -569,32 +569,61 @@ function repointedPlist(c, launcher, { bytes, args, associations }) {
 const RETIRED = '.zip';
 function assertRemovableBundle(c, app) {
   // Only this job's verified JobLauncher bundle, a real directory directly in an approved folder that is not the
-  // active app; file by file, never following a symlink (never a recursive force delete).
+  // active app. Removal checks the entries separately below.
   const dir = path.dirname(app);
   if (![...c.formerAppsDirs, c.appsDir].includes(dir)) throw Error(`refusing to remove ${app}: outside the apps folders`);
   assertNoSymlinks(c.home, app);
   if (!verifiedJobApp(app, c.id)) throw Error(`refusing to remove ${app}: not a complete, signed job app ${c.id}`);
   if (realpathSync(app) !== path.join(realpathSync(dir), path.basename(app)) || (c.app && existsSync(c.app) && realpathSync(app) === realpathSync(c.app))) throw Error(`refusing to remove ${app}: it resolves to another bundle`);
 }
-/** Remove a folder file by file, never following a symlink (never a recursive force delete). */
-function removeTree(d) {
-  for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) removeTree(f); else unlinkSync(f); }
-  rmdirSync(d);
+// Record only the entries we saw, treating symlinks as leaves. Check the whole plan before
+// deleting anything, then the path again per operation. Node has no unlinkat: a concurrent
+// rename between these last lstat calls and unlink/rmdir can still redirect a pathname.
+function planRemoval(root) {
+  const entries = [];
+  function visit(file, checkParent) {
+    const before = lstatSync(file, { bigint: true });
+    const directory = before.isDirectory();
+    if (file === root && !directory) throw Error(`refusing to remove ${file}: not a directory`);
+    const check = () => {
+      checkParent?.();
+      const now = lstatSync(file, { bigint: true });
+      if (now.dev !== before.dev || now.ino !== before.ino || now.isDirectory() !== directory) throw Error(`${file} was replaced`);
+    };
+    if (directory) {
+      check();
+      for (const name of readdirSync(file)) visit(path.join(file, name), check);
+    }
+    entries.push({ file, check, directory });
+  }
+  visit(root);
+  return entries;
+}
+function removeTree(dir, entries = planRemoval(dir)) {
+  for (const entry of entries) entry.check();
+  for (const { file, check, directory } of entries) {
+    check();
+    if (directory) rmdirSync(file); else unlinkSync(file);
+  }
 }
 function retire(c, app, log, { beforeUnregister, beforeRemoval }) {
   assertRemovableBundle(c, app);
-  const before = lstatSync(app);
+  const entries = planRemoval(app);
   assertNoSymlinks(c.home, c.retiredDir);
   mkdirSync(c.retiredDir, { recursive: true, mode: 0o700 });
   const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}.${randomBytes(3).toString('hex')}${RETIRED}`);
   archiveApp(app, target);
-  assertRemovableBundle(c, app);
-  beforeUnregister();
-  const after = lstatSync(app);
-  if (before.dev !== after.dev || before.ino !== after.ino) throw Error(`${app} was replaced during archiving; archive kept at ${target}`);
-  spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
-  beforeRemoval?.();
-  removeTree(app);
+  try {
+    assertRemovableBundle(c, app);
+    beforeUnregister();
+    entries.at(-1).check(); // The root is last in removal order. Check it before unregistering too.
+    spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
+    beforeRemoval?.();
+    assertNoSymlinks(c.home, path.dirname(app));
+    removeTree(app, entries);
+  } catch (error) {
+    throw Error(`${error.message}; retirement stopped, remaining entries left at ${app}; archive kept at ${target}`);
+  }
   log(`retired ${app} -> ${target}`);
   const dir = path.dirname(app);
   if (c.formerAppsDirs.includes(dir) && !readdirSync(dir).length) { rmdirSync(dir); log(`removed empty ${dir}`); }
