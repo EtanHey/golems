@@ -249,6 +249,9 @@ PLACEHOLDER = re.compile(
 WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
 _CALL_ARG = r"""(?:%s|"[^"]{0,11}"|'[^']{0,11}'|[0-9]{1,6})""" % WORDISH.pattern
 CALL_ARGS = re.compile(r"(?:%s(?:,%s)*)?" % (_CALL_ARG, _CALL_ARG))
+# Only a reader's sole argument is a setting name. Wrappers and defaults
+# can hold passphrases with exactly the same spelling.
+SETTING_READ = re.compile(_READER + r"""\((["'])(?=[A-Z_]{1,64}\1)[A-Z]+(?:_[A-Z]+)+\1\)""")
 PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
 PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
 META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
@@ -289,6 +292,8 @@ def keep(kind, match):
         # A wrapper can contain a literal secret. Only exempt complete calls
         # with simple identifiers or short literals, even for a short wrapper.
         if kind == "bare-secret" and not match.group("q") and "(" in value:
+            if SETTING_READ.fullmatch(value):
+                return True
             head, _, rest = value.rstrip(",;]}'\"").partition("(")
             if rest.endswith(")") and WORDISH.fullmatch(head):
                 return not head.lower().startswith("your") and bool(CALL_ARGS.fullmatch(rest[:-1]))
