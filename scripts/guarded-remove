@@ -144,6 +144,7 @@ BUILD_OUTPUT_NAMES = frozenset(
 # goes as one row; a folder below it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
+SOURCE_COPY_PARENTS = (NOINDEX, '.build')
 # model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
 # tlatools/org.lamport.tlatools/src/tlc2: util/DotStateWriter.java writes the header in its constructor and an initial
 # state in writeState(TLCState): the fingerprint (a Java long), then the state's text through states2dot, which doubles
@@ -1389,8 +1390,8 @@ def validate_entry(entry, home):
         raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
     if kind == 'codeql-database' and NOINDEX not in rel.parts[1:-1]:
         raise Refused(f'codeql-database: name only the database directory below <checkout>/{NOINDEX}/')
-    if kind == 'source-copy' and NOINDEX not in rel.parts[1:-1]:
-        raise Refused(f'source-copy: name the top folder of one copy below <checkout>/{NOINDEX}/')
+    if kind == 'source-copy' and not any(parent in rel.parts[1:-1] for parent in SOURCE_COPY_PARENTS):
+        raise Refused(f'source-copy: name the top folder of one copy below <checkout>/{NOINDEX}/ or <checkout>/.build/')
     if kind == 'model-graph' and target.suffix == '.json' and not (
             target.name == 'graph.json' or target.name.endswith('-graph.json')):
         raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
@@ -6409,8 +6410,9 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
 def source_copy_place(target, *, kind='source-copy', name='copy'):
     """The top of the checkout around the copy, which ignores the copy. No checkout around it tracks anything in it."""
     top, tracked = tracked_inside(target, committed=True)
-    if top is None or inside_archive(top) or not target.parent.is_relative_to(top / NOINDEX):
-        raise Refused(f'{kind}: name one {name} below {NOINDEX} at the top of its Git checkout')
+    parents = SOURCE_COPY_PARENTS if kind == 'source-copy' else (NOINDEX,)
+    if top is None or inside_archive(top) or not any(target.parent.is_relative_to(top / p) for p in parents):
+        raise Refused(f'{kind}: name one {name} below {" or ".join(parents)} at the top of its Git checkout')
     if tracked:
         raise Refused(f'{kind}: Git tracks content here. Leave this folder in place.')
     try:

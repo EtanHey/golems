@@ -493,6 +493,37 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def test_source_copy_build_parent(self):
+        self.repo = self.home / 'project'
+        self.fixture_git('init', '-q', self.repo)
+        (self.repo / 'file.txt').write_text('known')
+        (self.repo / '.gitignore').write_text('/.build/\n/.build.noindex/\n/other/\n/sub/.build/\n')
+        self.commit_all(self.repo)
+        oid = self.repo_git('rev-parse', 'HEAD').decode().strip()
+        untagged = self.repo / '.build/unreachable'
+        self.put(untagged / 'file.txt', b'known')
+        with self.subTest('untagged'):
+            self.check_evaluation(self.entry(untagged, 'source-copy', commits=[oid]), 'no tag or remote-tracking branch')
+        self.repo_git('tag', 'fixture')
+        for place, refusal in (('.build.noindex/run', None), ('.build/run', None), ('.build/deep/run', None),
+                               ('sub/.build/run', 'top of its Git checkout'), ('other/run', 'top folder'),
+                               ('.build/edited', 'no listed commit'), ('.build/metadata', 'Git metadata'),
+                               ('.build/tracked', 'Git tracks content'), ('.build/visible', 'does not ignore')):
+            with self.subTest(place):
+                target = self.repo / place
+                self.put(target / 'file.txt', b'edited' if target.name == 'edited' else b'known')
+                if target.name == 'metadata':
+                    self.put(target / 'nested/.git', b'fixture')
+                elif target.name == 'tracked':
+                    self.repo_git('add', '-f', place)
+                elif target.name == 'visible':
+                    (self.repo / '.gitignore').write_text('/.build/tracked/\n/.build/unreachable/\n')
+                entry = self.entry(target, 'source-copy', commits=[oid])
+                self.check_evaluation(entry, refusal)
+        self.check_evaluation(self.entry(self.repo / '.build', 'source-copy', commits=[oid]), 'top folder')
+        with self.assertRaisesRegex(self.module.Refused, 'below .build.noindex'):
+            self.module.source_copy_place(self.repo / '.build/run', kind='unreleased-bundle', name='app')
+
     def codeql_database(self, run='f0'):
         self.repo = self.home / 'project'
         self.fixture_git('init', '-q', self.repo)

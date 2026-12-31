@@ -112,7 +112,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
-| `source-copy` | One [unpacked copy of known commits](#source-copy) below a checkout's ignored `.build.noindex/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
+| `source-copy` | One ignored [unpacked copy of known commits](#source-copy) below a checkout's `.build.noindex/` or `.build/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -1180,8 +1180,9 @@ commits its files come from.
 }]
 ```
 
-- **The place.** The copy is below `.build.noindex` at the top of its nearest Git
-  checkout. That checkout ignores it, and no checkout around it tracks anything in
+- **The place.** The copy is below `.build.noindex` or `.build` at the top of its nearest Git
+  checkout. Select the copy itself. Neither parent qualifies as a copy. That checkout ignores the copy,
+  and no checkout around it tracks anything in
   it. The current user owns every entry. A `.git` file or folder anywhere inside
   refuses, so a clone or a worktree is never a source copy.
 - **`commits`.** One to five full 40-character commit ids of that checkout. A tag or
