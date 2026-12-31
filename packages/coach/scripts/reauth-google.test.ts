@@ -1,5 +1,7 @@
 import { describe, it, expect, mock } from "bun:test";
-import { handleCallback } from "./reauth-google";
+import * as reauth from "./reauth-google";
+
+const { handleCallback, startCallback } = reauth;
 
 const STATE = "a".repeat(64);
 
@@ -93,4 +95,104 @@ describe("Google reauth callback", () => {
     expect(await result.response.text()).toBe("Token exchange failed: Error: fake failure");
     expect(result.exit).toEqual({ code: 1, delay: 100 });
   });
+});
+
+const hosts = ["127.0.0.1", "::1"] as const;
+
+function bind(hostname: string, port: number) {
+  return Bun.serve({ hostname, port, fetch: () => new Response("occupied") });
+}
+
+async function expectReleased(port: number) {
+  for (const host of hosts) {
+    const probe = bind(host, port);
+    await probe.stop(true);
+  }
+}
+
+async function answer(port: number, host: string, query: string) {
+  const address = host === "::1" ? "[::1]" : host;
+  const res = await fetch(`http://${address}:${port}/?${query}`, { keepalive: false });
+  await res.text();
+  return res.status;
+}
+
+describe("Google reauth listeners", () => {
+  for (const host of hosts) {
+    it(`accepts the shared state on ${host} and releases both addresses`, async () => {
+      const exchange = mock(async (_code: string) => {});
+      const listener = startCallback(0, STATE, exchange);
+      const { port } = listener;
+      try {
+        for (const address of hosts) {
+          expect(await answer(port, address, "state=wrong&code=no")).toBe(400);
+          expect(await answer(port, address, `state=${STATE}`)).toBe(200);
+        }
+        expect(await answer(port, host, `state=${STATE}&code=yes`)).toBe(200);
+        expect(exchange).toHaveBeenCalledTimes(1);
+        expect(exchange).toHaveBeenCalledWith("yes");
+        expect(await listener.done).toBe(0);
+        await expectReleased(port);
+      } finally {
+        await listener.stop();
+      }
+    });
+
+    it(`refuses startup when ${host} is occupied`, async () => {
+      const busy = bind(host, 0);
+      let listener: ReturnType<typeof startCallback> | undefined;
+      try {
+        expect(() => {
+          listener = startCallback(busy.port!, STATE, async () => {});
+        }).toThrow(host);
+        if (host === "::1") await bind("127.0.0.1", busy.port!).stop(true);
+      } finally {
+        await listener?.stop();
+        await busy.stop(true);
+      }
+    });
+  }
+
+  it("refuses a second answer while the first exchange is pending", async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const exchange = mock(async (_code: string) => {
+      started.resolve();
+      await release.promise;
+    });
+    const listener = startCallback(0, STATE, exchange);
+    try {
+      const first = answer(listener.port, "::1", `state=${STATE}&code=first`);
+      await started.promise;
+      expect(await answer(listener.port, "127.0.0.1", `state=${STATE}&code=second`)).toBe(409);
+      release.resolve();
+      expect(await first).toBe(200);
+      expect(exchange).toHaveBeenCalledTimes(1);
+      expect(exchange).toHaveBeenCalledWith("first");
+      expect(await listener.done).toBe(0);
+      await expectReleased(listener.port);
+    } finally {
+      release.resolve();
+      await listener.stop();
+    }
+  });
+
+  for (const reason of ["denial", "exchange failure", "timeout"]) {
+    it(`releases both addresses after ${reason}`, async () => {
+      const listener = startCallback(0, STATE, async () => {
+        throw new Error("fake failure");
+      }, reason === "timeout" ? 50 : undefined);
+      try {
+        if (reason !== "timeout") {
+          const denied = reason === "denial";
+          const query = denied ? "error=access_denied" : "code=bad";
+          expect(await answer(listener.port, "::1", `state=${STATE}&${query}`)).toBe(denied ? 400 : 500);
+        }
+        expect(await listener.done).toBe(1);
+        await expectReleased(listener.port);
+      } finally {
+        await listener.stop();
+      }
+    });
+  }
 });
