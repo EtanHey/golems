@@ -37,7 +37,7 @@
       "version": "1.0.0",
       "dependencies": {
         "@golems/shared": "workspace:*",
-        "@remotion/google-fonts": "4.0.421",
+        "@remotion/google-fonts": "4.0.550",
         "@stable-canvas/comfyui-client": "^1.5.9",
         "sharp": "^0.35.5",
         "zod": "^4.3.6",
@@ -49,7 +49,7 @@
       "peerDependencies": {
         "react": "18.3.1",
         "react-dom": "18.3.1",
-        "remotion": "4.0.421",
+        "remotion": "4.0.550",
       },
     },
     "packages/golem-skills": {
@@ -259,7 +259,7 @@
 
     "@pkgjs/parseargs": ["@pkgjs/parseargs@0.11.0", "", {}, "sha512-+1VkjdD0QBLPodGrJUeqarH8VAIvQODIbwh9XpP5Syisf7YoQgsJKPNFoqqLQlu+VQ/tVSshMR6loPMn8U+dPg=="],
 
-    "@remotion/google-fonts": ["@remotion/google-fonts@4.0.421", "", { "dependencies": { "remotion": "4.0.421" } }, "sha512-PRJJKq2nZ6MOXibUWNCnXzEySFovvg5GdCNyxaRZYDnSUX5otT2w53A4/Fu7h7vXWVceew2OhZD8pOv/md+87A=="],
+    "@remotion/google-fonts": ["@remotion/google-fonts@4.0.550", "", { "dependencies": { "remotion": "4.0.550" } }, "sha512-C1V74zsaWwzDRDkXY7oOMCFf8Yyg6/I3Wy6xAFNElaeFVPnfd4IU4u44EFrmyNxIvFtHFp1/ZrLV4h9NWxpc9A=="],
 
     "@stable-canvas/comfyui-client": ["@stable-canvas/comfyui-client@1.5.9", "", {}, "sha512-20SaRj8CfBms5ucfUHPwX5uhSuWaSjNCNSVFgTQ/cBq0A8myZiyFmP3k9IF1uisshVwOwdFEsdNLIbr3DnszUA=="],
 
@@ -595,7 +595,7 @@
 
     "react-reconciler": ["react-reconciler@0.29.2", "", { "dependencies": { "loose-envify": "^1.1.0", "scheduler": "^0.23.2" }, "peerDependencies": { "react": "^18.3.1" } }, "sha512-zZQqIiYgDCTP/f1N/mAR10nJGrPD2ZR+jDSEsKWJHYC7Cm2wodlwbR3upZRdC3cjIjSlTLNVyO7Iu0Yy7t2AYg=="],
 
-    "remotion": ["remotion@4.0.421", "", { "peerDependencies": { "react": ">=16.8.0", "react-dom": ">=16.8.0" } }, "sha512-j64KtcwObNYpxskxBPd7zDXVOwSHxH31RIM6Vs/+rUj/NBry/LXc8cNWDwFC4fYaJweOAeM7zXY16kW/9t3X+w=="],
+    "remotion": ["remotion@4.0.550", "", { "peerDependencies": { "react": ">=16.8.0", "react-dom": ">=16.8.0" } }, "sha512-deDNDfUVpCmhvgG+lB6xSC6cXtrHCno09wZprw149F80P4evbjbIEfeKXaYjyRB8FgXM7Ml6tFpfrJOl84UtIA=="],
 
     "require-from-string": ["require-from-string@2.0.2", "", {}, "sha512-Xf0nWe6RseziFMu+Ap9biiUbmplq6S9/p+7w7YXP/JBHhrUDDUhwa+vANyubuqfZWTveU//DYVGsDG7RKL/vEw=="],
 
