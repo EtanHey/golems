@@ -126,8 +126,10 @@ After the last record, every free-text string must appear, as a substring,
 in text a projected record carries: an event body (user text, assistant text
 or a tool result) or any string inside a tool call's arguments, which the view shows
 JSON-encoded. Thinking never counts: the projection excludes it, so a reader
-never sees it (a thinking block that also has a `text` or `refusal` key holds
-with `unsupported_block`). Text from skipped rows does not count. A record later in the
+never sees it. On a thinking block, the producer checks for a nonempty
+`refusal` first and holds the unit with `refused_span` if it finds one.
+Otherwise, a `text` or `refusal` key holds the unit with
+`unsupported_block`. Text from skipped rows does not count. A record later in the
 unit can cover a skipped record that came before it. Any string not found holds
 the whole unit with `uncovered_text` at the `covered` site. The record type is
 `api-request-shape` if any `shape` text is uncovered, otherwise `api-request`.

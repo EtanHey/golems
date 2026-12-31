@@ -608,15 +608,20 @@ class ClaudeProducer(unittest.TestCase):
         # The selector prefers a thinking block's text over its thinking, and the projection drops the block.
         marker = "hidden marker"
         shape = dated("api-request-shape", shape={"t": marker})
-        for label, block in [("text", dict(type="thinking", thinking="other", text=marker)),
-                             ("empty_refusal", dict(type="thinking", thinking=marker, refusal=""))]:
+        for label, block, reason, site in [
+                ("text", dict(type="thinking", thinking="other", text=marker),
+                 "unsupported_block", "validate_blocks"),
+                ("empty_refusal", dict(type="thinking", thinking=marker, refusal=""),
+                 "unsupported_block", "validate_blocks"),
+                ("nonempty_refusal", dict(type="thinking", thinking=marker, refusal="declined"),
+                 "refused_span", "intact")]:
             with self.subTest(sibling=label):
                 case = ClaudeProducer()
                 case.setUp()
                 self.addCleanup(case.doCleanups)
                 report = case.invoke(ASK, shape, message("assistant", [block, dict(type="text", text="rain")]),
-                                     reason="unsupported_block")
-                self.assertRegex(report["at"], r"^validate_blocks:\d+$")
+                                     reason=reason)
+                self.assertRegex(report["at"], rf"^{site}:\d+$")
                 self.assertEqual(report["block_type"], "thinking")
                 self.assertNotIn("marker", case.stdout.decode())
         # Controls (without the sibling, and the marker in thinking alone): test_coverage_admission_table.
