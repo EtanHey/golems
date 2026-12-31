@@ -109,7 +109,7 @@ class ClaudeProducer(unittest.TestCase):
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
     def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
-               encode_row=json.dumps, folders=None, pin_cwd="/sample", tools=None):
+               encode_row=json.dumps, folders=None, pin_cwd="/sample", tools=None, pin_unit="U0001"):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -137,7 +137,7 @@ class ClaudeProducer(unittest.TestCase):
             coverage.write_text(json.dumps(dict(json.loads(coverage.read_bytes()), sha256=digest(units))))
         pin = self.root / "pin"
         prior = self.root / "prior/session-inventory.jsonl"
-        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd=pin_cwd, domain="sample",
+        info = dict(unit=pin_unit, unit_id=unit["unit_id"], cwd=pin_cwd, domain="sample",
                     inventory=str(inv), coverage_sha256=digest(inv / "coverage.json"),
                     edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
@@ -1179,6 +1179,11 @@ print(json.dumps(obj))
 """)
         self.versions["hotvals"] = digest(script)
         self.invoke(ASK, reason="hotvals")
+
+    def test_non_string_unit_pin_is_a_scope_hold(self):
+        for unit in (None, 7):
+            with self.subTest(unit=unit):
+                self.invoke(ASK, ANSWER, pin_unit=unit, reason="scope")
 
     def test_non_string_folder_pin_is_a_scope_hold(self):
         for cwd in (None, 7):
