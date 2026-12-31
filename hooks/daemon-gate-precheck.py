@@ -82,7 +82,8 @@ def merge_commands(command: str, start: Path):
     """Yield the working directory, repository and selector for each merge."""
     if "gh" not in command or "merge" not in command:
         return
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|\n")
+    separators = ";&|()\n"
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=separators)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -93,7 +94,7 @@ def merge_commands(command: str, start: Path):
 
     words = []
     for token in [*tokens, ";"]:
-        if not token or token.strip(";&|\n"):
+        if not token or token.strip(separators):
             words.append(token)
             continue
         args, words = words, []
@@ -103,41 +104,40 @@ def merge_commands(command: str, start: Path):
                 start = directory
             continue
 
-        target = None
-        while args:
-            name, equals, value = args[0].partition("=")
-            if equals and name.isidentifier():
-                if name == "GH_REPO":
-                    target = value
-            elif args[0] not in ("env", "command", "exec", "time", "sudo"):
-                break
-            args.pop(0)
-        if not args or Path(args[0]).name != "gh":
+        if not args or (args[0] in ("echo", "printf", "rg", "grep") and "--admin" not in args):
             continue
 
-        positional = []
-        options = iter(args[1:])
-        for option in options:
-            if option in ("--help", "-h", "--disable-auto"):
-                break
-            if option in ("--repo", "-R"):
-                target = next(options, None)
-            elif option.startswith("--repo="):
-                target = option.split("=", 1)[1]
-            elif option.startswith("-R"):
-                target = option[2:].removeprefix("=")
-            elif option in (
-                "--match-head-commit", "--author-email", "-A", "--body", "-b",
-                "--body-file", "-F", "--subject", "-t",
-            ):
-                next(options, None)
-            elif option == "--":
-                positional.extend(options)
-            elif not option.startswith("-"):
-                positional.append(option)
-        else:
-            if positional[:2] == ["pr", "merge"]:
-                yield start, target, positional[2] if len(positional) > 2 else None
+        target = None
+        for i, word in enumerate(args):
+            if word.startswith("GH_REPO="):
+                target = word.split("=", 1)[1]
+            elif Path(word).name == "gh":
+                yield from merge_target(args[i + 1 :], start, target)
+
+
+def merge_target(args: list[str], start: Path, target: str | None):
+    positional = []
+    options = iter(args)
+    for option in options:
+        if option in ("--help", "-h", "--disable-auto"):
+            return
+        if option in ("--repo", "-R"):
+            target = next(options, None)
+        elif option.startswith("--repo="):
+            target = option.split("=", 1)[1]
+        elif option.startswith("-R"):
+            target = option[2:].removeprefix("=")
+        elif option in (
+            "--match-head-commit", "--author-email", "-A", "--body", "-b",
+            "--body-file", "-F", "--subject", "-t",
+        ):
+            next(options, None)
+        elif option == "--":
+            positional.extend(options)
+        elif option != "}" and not option.startswith("-"):
+            positional.append(option)
+    if positional[:2] == ["pr", "merge"]:
+        yield start, target, positional[2] if len(positional) > 2 else None
 
 
 def daemon_path(path: str) -> bool:

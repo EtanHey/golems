@@ -124,6 +124,42 @@ class DaemonGatePrecheckTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(self.invoke(command).returncode, 2)
 
+    def test_merge_command_forms(self):
+        self.commit_file("src/daemon.ts")
+        for form in [
+            "( gh pr merge 5 --admin )",
+            "! gh pr merge 5 --admin",
+            "timeout 60 gh pr merge 5 --admin",
+            "sudo -u x gh pr merge 5 --admin",
+            "nice -n 5 gh pr merge 5 --admin",
+            "env -i gh pr merge 5 --admin",
+            "nohup gh pr merge 5 --admin",
+            "time -p gh pr merge 5 --admin",
+            "command -p gh pr merge 5 --admin",
+            "stdbuf -oL gh pr merge 5 --admin",
+            "xargs -n1 gh pr merge --admin",
+            "if true; then gh pr merge 5 --admin; fi",
+            'for n in 5; do gh pr merge "$n" --admin; done',
+            "if false; then true; else gh pr merge 5 --admin; fi",
+            "{ gh pr merge --admin; }",
+            "(gh pr merge --admin)",
+            "env TOOL=gh gh pr merge 5 --admin",
+        ]:
+            for command in (form, form.replace("--admin", "--squash")):
+                with self.subTest(command=command):
+                    result = self.invoke(command)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("src/daemon.ts", json.loads(result.stdout)["reason"])
+
+    def test_merge_text_commands(self):
+        self.commit_file("src/daemon.ts")
+        for program in ("echo", "printf", "rg", "grep"):
+            with self.subTest(program=program):
+                command = f"{program} gh pr merge 5"
+                self.assertEqual(self.invoke(command + " --squash").returncode, 0)
+                self.assertEqual(self.invoke(command + " --admin").returncode, 2)
+        self.assertEqual(self.invoke("gh pr merge 5 --admin '").returncode, 0)
+
     def test_skips_non_merges_and_other_targets(self):
         self.commit_file("src/daemon.ts")
         for command in [
