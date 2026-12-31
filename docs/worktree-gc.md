@@ -206,7 +206,7 @@ requires a new notice. For a tree under `.worktrees/`, use `golems-keep.json`
 as above. For T3, use `git worktree lock --reason "why" <path>`.
 Configure `~/.config/golems/worktree-gc-notify.json` with
 `{"inbox":"/absolute/path/to/existing/inbox","leads":{"sample":"@team"},"default":"@fallback"}`.
-Without that file the night prints `NOTICE-SKIPPED` and keeps the tree. Any other delivery fault also fails the night.
+Without that file, a night with a tree ready to go prints `NOTICE-SKIPPED` and keeps it. Any other delivery fault also fails the night.
 Notice files live under `~/.local/state/golems/worktree-gc/`
 (`WORKTREE_GC_NOTICE_DIR` overrides it). Explicit close and manual sweeps are unchanged.
 

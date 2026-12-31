@@ -118,7 +118,7 @@ def gate(path, branch, admin, head, phase):
     data = read_state(pending)
     key = identity(admin, head)
     old = data["entries"].get(path)
-    if old and old["identity"] == key:
+    if old and old["identity"] == key and os.path.lexists(settings):
         age = now() - old["posted"]
         if 20 * 3600 <= age <= 7 * 86400:
             if phase == "final":
@@ -164,9 +164,10 @@ def finish(start, stop, only):
             fresh[path] = row
     removed = queued_removals()
     if (fresh or removed) and not os.path.lexists(settings):
-        # Nobody was told, so nothing gains permission. Undelivered removals stay queued.
+        # Nobody was told, so nothing gains permission. Unvisited notices and undelivered removals stay.
         print(f"NOTICE-SKIPPED {repo}: no {settings}, so {len(fresh)} worktrees stay without a notice")
-        return invalidate()
+        save(state, dict(repo=str(repo), entries=entries))
+        return pending.unlink()
     if fresh or removed:
         inbox, tag = delivery()
         os.environ["TZ"] = "Asia/Jerusalem"
