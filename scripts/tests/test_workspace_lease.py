@@ -54,11 +54,11 @@ def lease(tmp_path, monkeypatch, durable_ledger):
             assert (result.returncode == 0) is ok, result.stderr
             return result
 
-        def reserve(self, ownership="created", lease_id="sample"):
+        def reserve(self, ownership="created", lease_id="sample", repo_path=repo, **kwargs):
             return self.run(
                 "reserve", "--lease-id", lease_id, "--allocator", "direct-git",
-                "--owner", "parent-task", "--repo", repo, "--kind", "worktree",
-                "--ownership", ownership,
+                "--owner", "parent-task", "--repo", repo_path, "--kind", "worktree",
+                "--ownership", ownership, **kwargs,
             )
 
         def bind(self):
@@ -89,6 +89,25 @@ def lease(tmp_path, monkeypatch, durable_ledger):
             return json.loads(result.stdout)["close_token"]
 
     return Lease()
+
+
+def test_reserve_uses_git_common_dir_despite_ambient_git(lease, tmp_path):
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", "-q", bare], check=True)
+    nested = lease.path / "nested"
+    nested.mkdir()
+    common = lease.common_dir
+    env = dict(os.environ, GIT_DIR=str(bare), GIT_COMMON_DIR=str(bare))
+    for index, path in enumerate((common.parent, lease.path, nested, common, bare)):
+        result = lease.reserve(lease_id=str(index), repo_path=path, env=env)
+        assert json.loads(result.stdout)["repo_common_dir"] == str(bare if path == bare else common)
+
+
+def test_reserve_refuses_non_repository(lease, tmp_path):
+    for path in (tmp_path / "missing", Path(os.devnull).parent, ""):
+        result = lease.reserve(repo_path=path, ok=False)
+        assert "do not allocate: not a Git repository" in result.stderr
+        assert not (lease.ledger / "sample.json").exists()
 
 
 def test_reserved_crash_is_visible_in_audit(lease):

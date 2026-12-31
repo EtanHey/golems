@@ -36,6 +36,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 
@@ -52,6 +53,23 @@ def utc_now():
 
 def canonical(path):
     return str(Path(path).expanduser().resolve())
+
+
+def git_path(repo, option="--git-common-dir"):
+    if not repo:
+        raise ValueError("not a Git repository: empty path")
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        result = subprocess.run(
+            ["git", "-C", canonical(repo), "rev-parse", "--path-format=absolute", option],
+            capture_output=True, env=env, timeout=5,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("Git repository lookup timed out") from error
+    path = Path(os.fsdecode(result.stdout).removesuffix("\n"))
+    if result.returncode or not path.is_absolute():
+        raise ValueError("not a Git repository or unavailable: " + str(repo))
+    return str(path.resolve(strict=True))
 
 
 def ledger_directory():
@@ -280,7 +298,7 @@ def mutate(directory, args):
             record = {
                 "schema": SCHEMA, "lease_id": args.lease_id,
                 "host_environment": socket.gethostname(),
-                "repo_common_dir": canonical(args.repo), "resource_kind": args.kind,
+                "repo_common_dir": git_path(args.repo), "resource_kind": args.kind,
                 "ownership": args.ownership, "allocator": args.allocator, "owner": args.owner,
                 "requested_branch": args.branch, "requested_base_sha": args.base_sha,
                 "path": None, "state": "reserved", "created_at": now,
