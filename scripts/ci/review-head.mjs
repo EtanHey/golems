@@ -19,6 +19,7 @@ export function vendor(name) {
 }
 
 const unreadable = 'Could not read all PR comments, so restore comment access and retry.';
+const extraRead = 'Ask Claude or Codex to review because a Grok read is only supplementary.';
 
 function mayReview(comment) {
   return ['OWNER', 'COLLABORATOR'].includes(comment.author_association);
@@ -92,6 +93,7 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
     const problem = allowanceProblem(body, comments, implementer);
     if (problem) return problem;
   }
+  if (reviewerVendor === 'cursor') return extraRead;
   const history = [];
   const eligible = reviewComments(comments);
   if (!eligible) return unreadable;
@@ -106,6 +108,7 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   if (latest.round !== round) return 'Match the verdict round to the inner round in the Loop-record.';
   let reviewed = latest;
   if (latest.kind === 'LEAD-CHECK') {
+    if (vendor(latest.reviewer) === 'cursor') return extraRead;
     reviewed = history.findLast(entry => entry.kind !== 'LEAD-CHECK');
     if (round !== '2' || reviewed?.kind !== 'CHANGES' || reviewed.round !== '2')
       return 'Use LEAD-CHECK only after the reviewer posts round 2 CHANGES.';
