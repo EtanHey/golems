@@ -194,6 +194,19 @@ bad_delivery() {
 @test "missing inbox blocks deletion" { bad_delivery missing; }
 @test "read-only inbox blocks deletion" { bad_delivery readonly; }
 
+@test "a Mac without notice settings keeps every checkout and ends well" {
+  candidate
+  rm "$config"
+  night 0
+  [[ -d "$tree" && "$output" == *"NOTICE-SKIPPED $repo: no $config, so 1 worktrees stay"* ]] || false
+}
+
+@test "notice settings that cannot be read still fail the night" {
+  candidate
+  echo '{' > "$config"
+  night 0 2
+}
+
 fail_append() {
   export REAL_PYTHON="$(command -v python3)"
   mkdir -p "$TEST_ROOT/bin"

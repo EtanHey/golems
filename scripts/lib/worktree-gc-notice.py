@@ -78,7 +78,7 @@ def begin():
 
 
 def delivery():
-    config = json.loads((Path.home() / ".config/golems/worktree-gc-notify.json").read_text())
+    config = json.loads(settings.read_text())
     tag = config["leads"].get(repo.name, config["default"])
     inbox = Path(config["inbox"])
     if not inbox.is_absolute() or not re.fullmatch(r"@[^\s]+", tag):
@@ -163,6 +163,10 @@ def finish(start, stop, only):
         else:
             fresh[path] = row
     removed = queued_removals()
+    if (fresh or removed) and not os.path.lexists(settings):
+        # Nobody was told, so nothing gains permission. Undelivered removals stay queued.
+        print(f"NOTICE-SKIPPED {repo}: no {settings}, so {len(fresh)} worktrees stay without a notice")
+        return invalidate()
     if fresh or removed:
         inbox, tag = delivery()
         os.environ["TZ"] = "Asia/Jerusalem"
@@ -204,6 +208,7 @@ if __name__ == "__main__":
     state = root / ("notice-" + hashlib.sha256(os.fsencode(repo)).hexdigest() + ".json")
     pending = state.with_suffix(".json.pending")
     queue = state.with_suffix(".removed")
+    settings = Path.home() / ".config/golems/worktree-gc-notify.json"
     try:
         if action == "begin":
             begin()
