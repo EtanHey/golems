@@ -67,6 +67,7 @@ for (const client of ["claude", "codex"]) for (const lane of ["golems", "coach",
 for (const stagingFails of client === "claude" ? [false, true] : [false]) {
   test(`${client} ${lane} preserves discovery (staging failure=${stagingFails})`, () => {
     const root = join(import.meta.dir, "../..");
+    mkdirSync(join(root, "docs.local"), { recursive: true });
     const dir = mkdtempSync(join(root, "docs.local/mcp-trim-launch-"));
     try {
       for (const part of ["home/.codex", "project", "standards"]) mkdirSync(join(dir, part), { recursive: true });

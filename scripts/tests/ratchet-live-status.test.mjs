@@ -21,6 +21,7 @@ for (const [line, rc, drift, status] of [
   ["drift=0 behind=3", 1, "0", 1],
 ]) {
   test(`live status ${line}, installer exit ${rc}`, () => {
+    mkdirSync(resolve(".build.noindex"), { recursive: true });
     const path = mkdtempSync(resolve(".build.noindex/live-status-"));
     scratch.push(path);
     const bin = join(path, "bin");
