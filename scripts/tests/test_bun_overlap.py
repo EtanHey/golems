@@ -115,7 +115,7 @@ with open("child.lock", "w") as lock:
     (tmp_path / f"{peer}.sh").write_text(f"touch {peer}.started\necho finished\n")
     manifest = tmp_path / bun_step.split()[-1]
     data = json.loads(manifest.read_text())
-    data["timeoutSeconds"] = 12
+    data["timeoutSeconds"] = 1
     manifest.write_text(json.dumps(data))
     result = subprocess.run(
         ["bash", "-e", "-c", bun_step], cwd=tmp_path,
@@ -124,7 +124,7 @@ with open("child.lock", "w") as lock:
     )
     assert result.returncode == 1, result
     units = {"hooks": "install-hooks", "rest": "release-hooks"}
-    assert f"FAIL {units[hung]}: timed out after 12s" in result.stderr
+    assert f"FAIL {units[hung]}: timed out after 1s" in result.stderr
     assert f"=== {units[hung]} ===\nstarting\nchild waiting\n" in result.stdout
     assert f"=== {units[peer]} ===\nfinished\n" in result.stdout
     with (tmp_path / "child.lock").open() as lock:
