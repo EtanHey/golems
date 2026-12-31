@@ -43,6 +43,10 @@ def test_names_and_addresses_after_a_written_sign():
             line = "a" + sep + before + value + after
             assert judge(line)
             assert value not in reader["mask_text"](line)
+    for sign in (r"\u003d", r"\x3d", "%3D", "%253D", r"\u003a", "%3A"):
+        line = "api_key" + sign + value
+        assert judge(line)
+        assert value not in reader["mask_text"](line)
 
 
 def test_write_keeps_rule_name():

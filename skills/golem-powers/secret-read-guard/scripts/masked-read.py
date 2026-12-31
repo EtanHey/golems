@@ -113,16 +113,27 @@ def mask_text(text):
     text = SCHEME.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = ASSIGN_SECRET.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = FLAG_THEN_VALUE.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
-    # Keep offsets identical so even the spelling of each separator survives.
-    view = ESCAPED_SEPARATOR.sub(lambda m: " " * len(m[0]), text)
+    for pattern, group in ((SCHEME, 3), (ASSIGN_SECRET, 3), (FLAG_THEN_VALUE, 3), (SHAPES, 0)):
+        text = _mask_after_signs(text, pattern, group)
+    return SHAPES.sub(lambda m: redact(m.group(0)), text)
+
+
+def _mask_after_signs(text, pattern, group):
+    """Find with every written sign read as the sign, mask in the text itself."""
+    # The same length, so an offset in the view is an offset in the text.
+    view = ESCAPED_SEPARATOR.sub(lambda m: _sign(m[0]).rjust(len(m[0])), text)
     if view == text:
-        return SHAPES.sub(lambda m: redact(m.group(0)), text)
-    parts = []
-    start = 0
-    for match in SHAPES.finditer(view):
-        parts.extend((text[start:match.start()], redact(text[match.start():match.end()])))
-        start = match.end()
-    return SHAPES.sub(lambda m: redact(m.group(0)), "".join(parts) + text[start:])
+        return text
+    parts, start = [], 0
+    for match in pattern.finditer(view):
+        parts += text[start:match.start(group)], redact(text[match.start(group):match.end(group)])
+        start = match.end(group)
+    return "".join(parts) + text[start:]
+
+
+def _sign(code):
+    """What the view shows for a written code: `=` for `=` and `:`, else a space."""
+    return "=" if code[-2:].lower() in ("3d", "3a") else " "
 
 
 def mask_command_line(text):

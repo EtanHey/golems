@@ -124,9 +124,10 @@ _PREFIXED = tuple((name, re.compile(pattern)) for name, pattern in (
     ("Google API key", r"(?<![A-Za-z0-9_])AIza(?P<body>[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
     # Real or escaped (`\n` in JSON) line breaks, and `Name: value` header
     # lines (Proc-Type, DEK-Info, PGP Version) before the body. Each header
-    # line ends in a line break, so a line splits only one way (linear time).
+    # line ends in a line break and stops before the next key, so a line splits
+    # only one way and is read for one key only (linear time).
     ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
-                    r"(?:(?:\\n|[ \t\r\n])*[A-Za-z][A-Za-z-]*: [^\n\\]*(?:\\n|\n))*"
+                    r"(?:(?:\\n|[ \t\r\n])*[A-Za-z][A-Za-z-]*: (?:[^\n\\-]|-(?!----BEGIN ))*(?:\\n|\n))*"
                     r"(?P<body>(?:[A-Za-z0-9+/=\s]|\\n){64,})"),
 ))
 # Anchored at each literal `://` (a scheme scan from the left would backtrack
@@ -285,6 +286,11 @@ _ESCAPED_SEPARATOR = re.compile(
     r"(?=[a-z0-9_-])", re.I)
 
 
+def _sign(code: re.Match) -> str:
+    """What the second read sees for a written code: `=` for `=` and `:`, else a space."""
+    return "=" if code[0][-2:].lower() in ("3d", "3a") else " "
+
+
 def credential_kind(text: str) -> str | None:
     """The kind of the first real-looking credential in `text`, never the value."""
     if not text:
@@ -292,7 +298,7 @@ def credential_kind(text: str) -> str | None:
     kind = _credential_kind(text)
     if kind or not ("\\" in text or "%" in text or "\x1b" in text):
         return kind
-    view = _ESCAPED_SEPARATOR.sub(" ", text)
+    view = _ESCAPED_SEPARATOR.sub(_sign, text)
     return _credential_kind(view) if view != text else None
 
 
