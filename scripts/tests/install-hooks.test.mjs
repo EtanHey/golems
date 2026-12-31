@@ -1048,6 +1048,8 @@ test("pin checks: refuse explicit update after refreshing stale master", () => {
   git(fx.repo, "commit", "-q", "--allow-empty", "-m", "local");
   const local = git(fx.repo, "rev-parse", "HEAD");
   git(fx.repo, "update-ref", "refs/remotes/origin/master", local);
+  // A narrow clone may not map fetched master to its tracking ref.
+  git(fx.repo, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
   expectPinRefusal(fx, `update target ${local} is not on origin/master`, "--update", local);
   expect(git(fx.repo, "rev-parse", "origin/master")).toBe(fx.first);
 });

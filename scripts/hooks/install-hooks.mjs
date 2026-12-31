@@ -341,10 +341,13 @@ function selectedPin(o, live) {
     if (!o.status && !o.restoreLive) checkPin(o, live, current);
     return current;
   }
-  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin", "master");
+  const explicit = !o.status && o.update && o.update !== "origin/master";
+  // A narrow fetch configuration may otherwise leave origin/master stale.
+  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin",
+    explicit ? "+refs/heads/master:refs/remotes/origin/master" : "master");
   const sha = git(o.repo, "rev-parse", "--verify", `${o.status ? "origin/master" : o.update ?? "origin/master"}^{commit}`);
   if (!sha) die(`cannot resolve selected hook pin in ${o.repo}`);
-  if (!o.status && o.update && o.update !== "origin/master") checkPin(o, live, sha);
+  if (explicit) checkPin(o, live, sha);
   return sha;
 }
 function pinLive(o, live, sha, dirs = []) {
