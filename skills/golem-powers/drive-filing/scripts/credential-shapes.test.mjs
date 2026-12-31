@@ -94,3 +94,22 @@ test('canonical shapes and suspicious word names remain guarded', async () => {
     expect(isCredentialFile(name)).toBe(true);
   }
 });
+
+// Invented values in each service's own form, joined here so that no whole one stands in this file.
+const mixed = n => 'aB3dE5gH7jK9mN2pQ4rS6tU8vW'.repeat(4).slice(0, n), hex = n => '3f9a1c7e5b2d8046'.repeat(3).slice(0, n);
+const uuid = [hex(8), hex(4), hex(4), hex(4), hex(12)].join('-');
+const forms = [
+  ['supabase-secret', 'sb_sec' + 'ret_', mixed(31)], ['google-auth-key', 'AQ' + '.Ab', mixed(48)], ['linear', 'lin' + '_api_', mixed(40)],
+  ['notion', 'nt' + 'n_', mixed(46)], ['groq', 'gs' + 'k_', mixed(52)], ['xai', 'xa' + 'i-', mixed(80)], ['axiom', 'xa' + 'at-', uuid],
+  ['context7', 'ctx' + '7sk-', uuid], ['firecrawl', 'f' + 'c-', hex(32)], ['hugging-face', 'h' + 'f_', mixed(80).replace(/\d/g, '').slice(0, 34)],
+  ['npm', 'np' + 'm_', mixed(36)], ['resend', 'r' + 'e_', mixed(8) + '_' + mixed(24)], ['telegram-bot', '8123456789' + ':AA', mixed(33)],
+  ['1password-service', 'op' + 's_eyJ', mixed(90)],
+];
+test.each(forms)('a %s key alone in a text holds under its own name', async (rule, start, rest) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const text of [`see ${start}${rest} here`, `"${start}${rest}"`, `${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([rule]);
+});
+test.each(forms)('a %s key cut short, or its start inside another word, stays clear', async (rule, start, rest) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const text of [`the form begins with ${start}`, `see ${start}${rest.slice(0, 12)} here`, `x${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([]);
+});
