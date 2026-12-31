@@ -22,9 +22,11 @@ if (part !== undefined && part !== "1/2" && part !== "2/2") {
   throw new Error("Invalid INSTALL_HOOKS_PART: expected 1/2 or 2/2");
 }
 let index = 0;
+const mine = () => part === undefined || index++ % 2 === (part === "1/2" ? 0 : 1);
 function test(...args) {
-  if (part === undefined || index++ % 2 === (part === "1/2" ? 0 : 1)) register(...args);
+  if (mine()) register(...args);
 }
+test.each = rows => (...args) => rows.forEach(row => mine() && register.each([row])(...args));
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const installer = path.join(here, "..", "hooks", "install-hooks.mjs");
