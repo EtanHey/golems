@@ -142,7 +142,7 @@ def cases():
         yield name, FAMILY, metadata, dict(exit=1, coverage=False)
 
 
-def select(rows, metadata, reverse, seed=None):
+def select(inputs, rows, metadata, reverse, seed=None):
     with tempfile.TemporaryDirectory() as folder:
         home = Path(folder)
         out = home / "out"
@@ -156,21 +156,25 @@ def select(rows, metadata, reverse, seed=None):
             args.extend(["--t3-metadata", home / "export"])
         names = {("codex", "gone"), ("codex", "extra"), ("codex", "source"), ("codex", "native"),
                  ("claude", "leaf"), ("claude", "gone")}
-        for i, data in enumerate(reversed(rows) if reverse else rows):
+        roots = {"claude": [], "codex": []}
+        for data in reversed(rows) if reverse else rows:
             records = data if isinstance(data, list) else [data]
             first = records[0]
             provider = "claude" if "sessionId" in first else "codex"
             name = first.get("sessionId") or first["payload"]["id"]
             names.add((provider, name))
-            root = home / str(i)
-            root.mkdir()
+            root = inputs / f"{provider}-{len(roots[provider])}"
+            root.mkdir(exist_ok=True)
+            roots[provider].append(str(root))
             (root / "unit.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
             args.extend(["--" + provider + "-root", root])
         for provider in ("claude", "codex"):
             flag = "--" + provider + "-root"
             if flag not in args:
-                (home / provider).mkdir()
-                args.extend([flag, home / provider])
+                root = inputs / provider
+                root.mkdir(exist_ok=True)
+                roots[provider].append(str(root))
+                args.extend([flag, root])
         updates = {"HOME": folder}
         if seed is not None:
             updates["PYTHONHASHSEED"] = str(seed)
@@ -186,13 +190,25 @@ def select(rows, metadata, reverse, seed=None):
 
         raw = receipt.read_bytes()
         cov = json.loads(raw)
+        assert set(cov) == {
+            "schema_version", "as_of", "domain", "mac", "physical", "admitted", "excluded", "duplicates",
+            "grown_during_scan", "parse_errors", "undated_rows", "open_tail", "uncertain_units", "outside_root",
+            "missing_fork_sources", "unresolved_edges", "complete", "unresolved_edge_reasons",
+            "reconciliation_required", "valid", "t3", "unmatched", "future_only", "unexplained",
+            "decoders", "roots", "map_sha256", "sha256", "groups",
+        }
+        evidence = dict(config=CONFIG, mac="toy", roots=roots)
+        expected_hash = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+        assert cov["mac"] == "toy" and cov["roots"] == roots
+        assert cov["map_sha256"] == expected_hash
+        assert cov["sha256"] == hashlib.sha256((out / "domain-units.jsonl").read_bytes()).hexdigest()
         if seed is not None:
             result["receipt_bytes"] = raw
         lookup = {hashlib.sha256(json.dumps([p, n, None]).encode()).hexdigest(): n for p, n in names}
         units, exclusions = read("domain-units.jsonl"), read("exclusions.jsonl")
         assert len(units) == cov["admitted"] and len(exclusions) == cov["excluded"]
         assert len(units) + len(exclusions) + cov["duplicates"] == len(rows) == cov["physical"]
-        # The units digest includes per-run source paths and mtimes.
+        # Check the units digest above against each run's own paths and mtimes.
         result.update({k: v for k, v in cov.items() if k != "sha256"})
         result.update(members=sorted(lookup[u["unit_id"]] for u in units),
                       gaps=sorted((lookup.get(e["unit_id"], "unknown"), e["uncertainty"]) for e in exclusions),
@@ -208,7 +224,9 @@ def select(rows, metadata, reverse, seed=None):
 class Coverage(unittest.TestCase):
     def test_coverage(self):
         for name, rows, metadata, expected in cases():
-            forward, backward = (select(rows, metadata, reverse) for reverse in (False, True))
+            with tempfile.TemporaryDirectory() as folder:
+                forward, backward = (select(Path(folder).resolve(), rows, metadata, reverse)
+                                     for reverse in (False, True))
             for reverse, actual in ((False, forward), (True, backward)):
                 with self.subTest(case=name, reverse=reverse):
                     wanted = {"exit": 0, "coverage": True, **expected}
@@ -217,13 +235,16 @@ class Coverage(unittest.TestCase):
                 self.assertEqual(forward, backward)
 
     def test_receipt_bytes_across_hash_seeds_and_orders(self):
-        # No admitted units, so the digest is independent of temporary paths.
+        # Roots are part of the receipt. Keep them fixed while reversing the inputs.
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        inputs = Path(folder.name).resolve()
         rows = FAMILY[:2] + [codex("orphan", "gone")]
         receipts = set()
         for seed in (0, 2):
             for reverse in (False, True):
                 with self.subTest(seed=seed, reverse=reverse):
-                    result = select(rows, export(CHILD, DELEGATE), reverse, seed)
+                    result = select(inputs, rows, export(CHILD, DELEGATE), reverse, seed)
                     self.assertEqual(result["exit"], 0)
                     self.assertEqual(result["admitted"], 0)
                     self.assertEqual(result["unresolved_edge_reasons"], {"missing_child": 1, "missing_parent": 1})
