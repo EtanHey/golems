@@ -10904,6 +10904,96 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         files[f'{products}/CoreTests.xctest/Contents/MacOS/CoreTests'] = b'fixture'
         return self.put_tree(folder, files)
 
+    def index_only_build(self, tracked=True):
+        repo = self.noindex_repo('indexed')
+        (repo / '.gitignore').write_text('.build/\n')
+        self.put_tree(repo, {'pkg/Tests/FormatTokenTests.swift': 'struct FormatTokenTests {}'})
+        if tracked:
+            self.fixture_git('-C', repo, 'add', 'pkg/Tests/FormatTokenTests.swift')
+        return self.put_tree(repo / 'pkg/.build', {
+            'index-build/workspace-state.json': json.dumps({'version': 7, 'object': {}}),
+            f'{self.NATIVE_OBJECTS}/FormatTokenTests.d': b'product'})
+
+    def test_package_build_index_only(self):
+        folder = self.index_only_build()
+        with self.subTest('products only'):
+            self.eligible(self.entry(folder))
+        index = folder / 'index-build'
+        (index / 'debug').symlink_to('arm64-apple-macosx/debug')
+        (index / 'build.db').touch()
+        self.eligible(self.entry(folder))
+
+    def test_package_build_index_only_limits(self):
+        folder = self.index_only_build()
+        index = folder / 'index-build'
+        row = self.entry(folder)
+        rel = f'{self.NATIVE_OBJECTS}/FormatTokenTests.d'
+        reason = f'contains secret ({rel})'
+        for path in (folder / 'notes', folder / 'out', folder / 'debug', index / 'notes'):
+            with self.subTest(path.name, parent=path.parent.name):
+                if path.name == 'out':
+                    path.mkdir()
+                elif path.name == 'debug':
+                    path.symlink_to('index-build')
+                else:
+                    path.touch()
+                self.assert_refused(row, reason)
+                if path.name == 'out':
+                    path.rmdir()
+                else:
+                    path.unlink()
+        state = index / 'workspace-state.json'
+        saved = state.rename(folder.parent / 'state')
+        self.assert_refused(row, reason)
+        state.write_text('{}')
+        self.assert_refused(row, reason)
+        state.unlink()
+        state.symlink_to(saved)
+        self.assert_refused(row, reason)
+        state.unlink()
+        saved.rename(state)
+        (folder / rel).write_bytes(self.TOKEN)
+        with self.subTest('credential'):
+            self.assert_refused(row, 'contains provider token')
+        (folder / rel).write_bytes(b'product')
+        (folder.parent.parent / '.gitignore').write_text('')
+        self.assert_refused(row, reason)
+        self.new_home('untracked')
+        self.assert_refused(self.entry(self.index_only_build(tracked=False)), reason)
+
+    def test_package_build_index_only_links_and_missing_products(self):
+        folder = self.index_only_build()
+        index = folder / 'index-build'
+        row = self.entry(folder)
+        product = folder / self.NATIVE_OBJECTS / 'FormatTokenTests.d'
+        product.unlink()
+        product.symlink_to('other.d')
+        self.assert_refused(row, 'contains secret')
+        triple = index / 'arm64-apple-macosx'
+        saved = triple.rename(folder.parent / 'saved')
+        (index / 'build.db').touch()
+        self.assert_refused(row, 'contains database')
+        triple.symlink_to(saved)
+        self.assert_refused(row, 'contains database')
+        triple.unlink()
+        saved.rename(triple)
+        product.unlink()
+        product.write_bytes(b'product')
+        nested = index.rename(folder.parent / 'nested')
+        index.symlink_to(nested)
+        fd = os.open(folder, self.module.DIR_FLAGS)
+        try:
+            self.assertIsNotNone(self.module.swiftpm_layout(fd, allow_index_only=True))
+        finally:
+            os.close(fd)
+        index.unlink()
+        index.mkdir()
+        nested.rename(index / 'index-build')
+        self.assert_refused(row, 'contains secret')
+        link = folder.parent.parent / '.build'
+        link.symlink_to(folder)
+        self.assert_refused(self.entry(link), 'symlink')
+
     def test_package_build_backends(self):
         for backend in ('native', 'swiftbuild'):
             with self.subTest(backend):

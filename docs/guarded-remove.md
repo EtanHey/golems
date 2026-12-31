@@ -341,8 +341,8 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
     they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts
     inside the folder do not count: a clone there has a `.git`, which refuses the row by itself.
 
-  A plain `.build` outside `.build.noindex` has none of these three exceptions, only the
-  [index records](#names-judged-by-place-build-output-and-cache) its own rules clear.
+  Outside `.build.noindex`, the [package build rules](#names-judged-by-place-build-output-and-cache)
+  determine which of these exceptions apply to a `.build`.
 
   The model and session-history lists are never lifted, and every structural refusal still applies, so a
   build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
@@ -423,6 +423,9 @@ and no other kind changes.
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
   An ignored `.build` that passes the [SwiftPM layout checks](#build-output-inside-buildnoindex) gets the same build database, index and compiler product rules, including a full scan of native token-named products matched to tracked Swift sources.
+  When an editor has only built the index, `.build` can contain just the directory `index-build/`.
+  In that case the remover checks the SwiftPM layout inside that directory, including workspace state
+  and a plan or products. A sibling entry or a symlink in place of the directory prevents this shortcut.
 - **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
   `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a

@@ -2902,11 +2902,19 @@ class BuildProof:
             raise Refused(f'build-output: missing release output ({min(self.required)})')
 
 
-def swiftpm_layout(fd, *, archived=False):
+def swiftpm_layout(fd, *, archived=False, allow_index_only=False):
     """Why the open folder is not a SwiftPM build folder, or None when its top level is one: only names SwiftPM
     writes, each with its entry type, a workspace-state.json that reads as SwiftPM workspace state, and a build plan
     or build products (a triple folder holding a configuration folder)."""
     kinds = entry_kinds(fd)
+    # A package indexed before its first build has only the editor's build directory.
+    # Require the full proof one level down, without admitting siblings or another wrapper.
+    if allow_index_only and kinds == {'index-build': _DIR}:
+        index_fd = os.open('index-build', DIR_FLAGS, dir_fd=fd)
+        try:
+            return swiftpm_layout(index_fd)
+        finally:
+            os.close(index_fd)
     why = layout_misfits(kinds, SWIFTPM_TOP)
     if why:
         return why
@@ -7034,7 +7042,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                     result['proof_sha256'], _ = codeql_proof(bound)
                 plain = False
                 if (entry['kind'] == 'build-output' and target.name == '.build' and target.parent.name != NOINDEX
-                        and not swiftpm_layout(bound.root_fd)):
+                        and not swiftpm_layout(bound.root_fd, allow_index_only=True)):
                     try:
                         ignored_output(top, target, target.name)
                         plain = True
