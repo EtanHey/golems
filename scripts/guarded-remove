@@ -3958,14 +3958,19 @@ def check_authority(entry, bound):
 
 
 def check_store(target, home):
-    """The target sits inside an allow-listed rollback store, and not inside another bundle."""
+    """The target sits in a rollback store or ignored build folder, outside any other bundle."""
     rel = target.relative_to(home).parts
+    if any(fold(part).endswith('.app') for part in rel[:-1]):
+        raise Refused('target is inside another app bundle')
     for store in sorted(ROLLBACK_STORES):
         depth = len(Path(store).parts)
         if len(rel) > depth and rel[:depth] == Path(store).parts:
-            if any(fold(part).endswith('.app') for part in rel[depth:-1]):
-                raise Refused('target is inside another app bundle')
             return
+    if NOINDEX in rel[1:-1]:
+        top = source_copy_place(target, kind='unreleased-bundle', name='app')
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{NOINDEX}', codes=(0, 1)).returncode:
+            raise Refused(f'Git must ignore {NOINDEX} itself')
+        return
     raise Refused(f'target is not inside an allow-listed rollback store ({", ".join(sorted(ROLLBACK_STORES))})')
 
 
@@ -6344,17 +6349,17 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
 
 # ---------------------------------------------------------------- source-copy: files unpacked from known commits
 
-def source_copy_place(target):
+def source_copy_place(target, *, kind='source-copy', name='copy'):
     """The top of the checkout around the copy, which ignores the copy. No checkout around it tracks anything in it."""
     top, tracked = tracked_inside(target, committed=True)
     if top is None or inside_archive(top) or not target.parent.is_relative_to(top / NOINDEX):
-        raise Refused(f'source-copy: name one copy below {NOINDEX} at the top of its Git checkout')
+        raise Refused(f'{kind}: name one {name} below {NOINDEX} at the top of its Git checkout')
     if tracked:
-        raise Refused('source-copy: Git tracks content here. Leave this folder in place.')
+        raise Refused(f'{kind}: Git tracks content here. Leave this folder in place.')
     try:
-        ignored_output(top, target, 'copy')
+        ignored_output(top, target, name)
     except Refused as error:
-        raise Refused(f'source-copy: {error}. Leave this folder in place.') from None
+        raise Refused(f'{kind}: {error}. Leave this folder in place.') from None
     return top
 
 

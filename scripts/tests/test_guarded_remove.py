@@ -9492,6 +9492,28 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.assert_refused(self.candidate_entry(app), 'cannot list process executables')
         self.assertTrue(app.exists())
 
+    def test_unreleased_bundle_in_ignored_build(self):
+        repo = self.noindex_repo('trial')
+        app = self.candidate(store=repo / '.build.noindex/run')
+        applied = self.apply_with([self.candidate_entry(app)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(app.exists())
+        self.assertTrue(app.parent.is_dir())
+
+    def test_unreleased_bundle_build_limits(self):
+        repo = self.noindex_repo('trial')
+        parent = repo / '.build.noindex'
+        nested = self.candidate(store=parent / 'Outer.APP/Contents')
+        self.assert_refused(self.candidate_entry(nested), 'inside another app')
+        wrong = self.candidate(store=repo / 'sub/.build.noindex')
+        self.assert_refused(self.candidate_entry(wrong), 'top of its Git checkout')
+        app = self.candidate(store=parent / 'run')
+        (repo / '.gitignore').write_text('*.app/\n')
+        self.assert_refused(self.candidate_entry(app), 'must ignore .build.noindex')
+        (repo / '.gitignore').write_text('.build.noindex/\n')
+        self.fixture_git('-C', repo, 'add', '-f', app / 'Contents/Info.plist')
+        self.assert_refused(self.candidate_entry(app), 'Git tracks content')
+
     def test_unreleased_bundle_outside_the_rollback_store_is_refused(self):
         cases = [
             ('other folder', self.candidate(store='Downloads-old'), 'rollback store'),

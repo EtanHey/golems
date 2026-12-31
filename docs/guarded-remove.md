@@ -1537,9 +1537,11 @@ are not evaluated.
    End the program or restart the computer and preview again. A process
    that exits mid-listing is skipped; any other unreadable process refuses. The `lsof` busy
    check below runs as for every kind.
-5. **`rollback_store`, inside a rollback store.** The target must sit inside a folder on
+5. **`rollback_store`, inside a rollback store or ignored build folder.** The target must sit inside a folder on
    `ROLLBACK_STORES` in the script (relative to the home, exact spelling), today only
-   `VoiceBar-rollback.noindex`, and not inside another `.app` there (the extension compared in
+   `VoiceBar-rollback.noindex`, or below `.build.noindex` at the top of its Git checkout.
+   In the latter case Git must ignore both the build folder and the app, and no enclosing checkout
+   may track anything in the app. Neither location allows another enclosing `.app` (the extension compared in
    any case, so `Outer.APP/Contents/<target>.app` is refused).
 
 The content deny lists stay on for this kind for user data a build never produces
