@@ -736,7 +736,8 @@ class PackageRecords:
         each RECORD read as proof whose own row, the only row any RECORD has for it, is exactly
         <dist-info>/RECORD,,: its lstat when read}). ({}, {}) when the entry's evidence is incomplete:
         any RECORD in it that cannot be read (record) or fails record_rows. Then no file in the entry
-        is proven, by a row, a self-row or the bytecode rule."""
+        is proven, by a row, a self-row or the bytecode rule. For a venv site the second map instead
+        gives each path's sole owning RECORD and its unlink proof, absent for direct installs or ties."""
         stated, candidates, fds = {}, {}, []
         try:
             for part in entry:
@@ -744,43 +745,56 @@ class PackageRecords:
             for pattern in (DIST_INFO_PARENTS if site is None else (site,)):
                 for parent, parent_fd in open_matches(fds[-1] if fds else self.root_fd, pattern):
                     for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
-                        data, record_info = self.record(parent_fd, info_dir)
+                        data, record_info, proof = self.record(parent_fd, info_dir, installed=site is not None)
                         rows = None if data is None else record_rows(data, parent, local_only=site is not None)
                         if rows is None:
                             return {}, {}
                         own = posixpath.join(*parent, info_dir, 'RECORD')
-                        if record_info is not None and own in rows:
+                        if site is None and record_info is not None and own in rows:
                             candidates[own] = record_info
                         for path, row in rows.items():
+                            if site is not None:
+                                if proof and path not in stated:
+                                    candidates[path] = (own, proof)
+                                else:
+                                    candidates.pop(path, None)
                             stated[path] = row if stated.get(path, row) == row else None
         except OSError:
             return {}, {}
         finally:
             for fd in fds:
                 os.close(fd)
+        if site is not None:
+            return stated, candidates
         return stated, {own: info for own, info in candidates.items() if stated.get(own) == ('', '')}
 
     @staticmethod
-    def record(parent_fd, info_dir):
-        """(the bytes of info_dir/RECORD, a regular file reached without links, and its lstat);
-        (b'', None) when the folder info_dir holds no RECORD, which lists nothing; (None, None) when
-        info_dir is not a folder reached without links, or its RECORD is not a readable regular file
-        within MAX_RECORD_BYTES: a RECORD whose rows cannot be read."""
+    def record(parent_fd, info_dir, *, installed=False):
+        """RECORD bytes (empty if missing, None if unsafe), lstat and optional venv proof.
+        A direct install still contributes rows that may contradict another package's claim."""
         try:
             fd = os.open(info_dir, DIR_FLAGS, dir_fd=parent_fd)
         except OSError:
-            return None, None
+            return None, None, None
         try:
             try:
                 info = os.stat('RECORD', dir_fd=fd, follow_symlinks=False)
             except FileNotFoundError:
-                return b'', None
+                return b'', None, None
             if not stat.S_ISREG(info.st_mode):
-                return None, None
-            data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES)
-            return (None, None) if len(data) > MAX_RECORD_BYTES else (data, info)
+                return None, None, None
+            data = read_regular(fd, 'RECORD', info, MAX_RECORD_BYTES, stable=installed)
+            if len(data) > MAX_RECORD_BYTES:
+                return None, None, None
+            proof = None
+            if installed:
+                try:
+                    os.stat('direct_url.json', dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    proof = unlink_key(info), hashlib.sha512(data).hexdigest()
+            return data, info, proof
         except (OSError, Refused):
-            return None, None
+            return None, None, None
         finally:
             os.close(fd)
 
@@ -1040,22 +1054,41 @@ class NameRules:
                 return folder
         return None
 
-    def recorded_file(self, rel, parts, info, label):
-        """Only the exact site can vouch for this name. Check its hash during the bound credential scan."""
+    def recorded_hash(self, rel, parts, info):
+        """Only the exact site can vouch for this path. Check its hash during the bound credential scan."""
         if (self.kind != 'build-output' or self.base[-1:] != ('.venv',) or len(parts) < 5
                 or parts[0] != 'lib' or not re.fullmatch(r'python3\.[0-9]+t?', parts[1])
                 or parts[2] != 'site-packages' or 'site-packages' in parts[3:-1]):
-            return False
+            return None
         site = tuple(parts[:3])
         if site not in self.site_rows:
-            self.site_rows[site] = PackageRecords(self.root_fd, 0).read((), site=site)[0]
-        row = self.site_rows[site].get(rel)
+            self.site_rows[site] = PackageRecords(self.root_fd, 0).read((), site=site)
+        row = self.site_rows[site][0].get(rel)
         if row and len(row) == 2 and not row[1]:
             row = (row[0], str(info.st_size))  # RECORD size is optional. The hash is mandatory.
         want = usable_row(row)
-        if not want or want[0] != info.st_size:
+        return want[1] if want and want[0] == info.st_size else None
+
+    def recorded_file(self, rel, parts, info, label):
+        digest = self.recorded_hash(rel, parts, info)
+        if digest is None:
             return False
-        self.record_hashes[rel] = (label, want[1])
+        self.record_hashes[rel] = (label, digest)
+        return True
+
+    def published_python(self, rel, info, digest):
+        """Only a unique installed row can explain a hit. A pyc header cannot prove its body."""
+        parts = rel.split('/')
+        if (len(parts) < 5 or not re.fullmatch(r'python3\.[0-9]+', parts[1])
+                or parts[-1].casefold().endswith(('.pyc', '.pyo'))
+                or any(part.casefold() in ('node_modules', '__pycache__') for part in parts[3:-1])
+                or self.recorded_hash(rel, parts, info) != digest):
+            return False
+        owner = self.site_rows[tuple(parts[:3])][1].get(rel)
+        if owner is None:
+            return False
+        record, proof = owner
+        self.proofs[record] = proof
         return True
 
     def recorded_model(self, rel, parts, info):
@@ -1171,7 +1204,10 @@ class NameRules:
             self.links[rel] = target.hex()
             return
         expected = self.record_hashes.get(rel)
-        inode = (info.st_dev, info.st_ino, package_path, expected)
+        # A model or backup cleared only by RECORD still owes an independent clean scan.
+        example = (scan == 'credentials' and expected is None and self.kind == 'build-output'
+                   and self.base[-1:] == ('.venv',))
+        inode = (info.st_dev, info.st_ino, package_path, expected, rel if example else None)
         known = self.by_inode.get(inode)
         if (known is not None and known[0] == unlink_key(info) and scan != 'dependency'
                 and (known[2] == scan or known[2] == 'certificate')):
@@ -1197,7 +1233,8 @@ class NameRules:
                               f'alone; this one {why}')
             digest = hashlib.sha512(data).hexdigest()
         else:
-            digest = scan_stream(fd, name, info, rel, self.kind, package_path, expected)
+            check = functools.partial(self.published_python, rel, info) if example else None
+            digest = scan_stream(fd, name, info, rel, self.kind, package_path, expected, check)
         self.by_inode[inode] = (unlink_key(info), digest, scan)
         self.proofs[rel] = (unlink_key(info), digest)
 
@@ -2081,14 +2118,14 @@ def cleared_credential(data, pos=0):
     return None
 
 
-def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None):
+def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None, python_example=None):
     """Read the whole regular file name (opened without following links, and still the file info describes, before
     and after) in SCAN_CHUNK pieces; refuse a cleared_credential hit, also one across a piece edge (SCAN_OVERLAP).
     A listed package file may clear a hit only by matching its whole-file sha256 in this pass.
     Returns the sha512 of the bytes read."""
     context = 8  # bytes of the carried tail that only feed look-behinds: a match there was searched already
     digest, tail, total, hit = hashlib.sha512(), b'', 0, None
-    package_hash = hashlib.sha256() if package_path is not None or expected is not None else None
+    package_hash = hashlib.sha256() if package_path is not None or expected or python_example else None
     changed = Refused(f'{kind}: file changed while it was read ({rel})')
     try:
         handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
@@ -2114,7 +2151,8 @@ def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None):
         raise Refused(f'{kind}: cannot read file ({rel})') from None
     if expected is not None and package_hash.digest() != expected[1]:
         raise Refused(f'contains {expected[0]} ({rel}): bytes differ from RECORD')
-    if hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path)):
+    if (hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path))
+            and not (python_example and python_example(package_hash.digest()))):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
 

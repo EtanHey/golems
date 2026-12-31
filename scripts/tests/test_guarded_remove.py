@@ -11546,6 +11546,134 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                         case, 'contains backup')
                     self.check_evaluation(self.entry(root), needle)
 
+    def test_names_venv_published_example(self):
+        for case in ('exact', 'no size', 'across chunks'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/oauth/credentials.py'
+                data = (b' ' * (self.module.SCAN_CHUNK - 4) if case == 'across chunks' else b'') + self.TOKEN
+                record = self.wheel(site, {rel: data})
+                if case == 'no size':
+                    record.write_text(self.record_line(rel, data).rsplit(',', 1)[0] + ',\n')
+                self.wheel(site, {}, info='other.dist-info').with_name('direct_url.json').touch()
+                result = self.apply_with([self.entry(root)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
+
+    def test_names_venv_published_record_boundaries(self):
+        rel = 'pkg/credentials.py'
+        data = self.TOKEN + b'\n# example'
+        for case in ('unlisted', 'changed byte', 'wrong size', 'missing hash', 'duplicate', 'second owner',
+                     'linked record', 'unreadable', 'other site', 'local', 'archive', 'git', 'empty', 'link',
+                     'directory', 'hard link'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                record = self.wheel(site, {rel: data})
+                marker = record.with_name('direct_url.json')
+                if case == 'unlisted':
+                    record.write_text('')
+                elif case == 'changed byte':
+                    (site / rel).write_bytes(data[:-1] + b'!')
+                elif case == 'wrong size':
+                    record.write_text(self.record_line(rel, data).rsplit(',', 1)[0] + ',1\n')
+                elif case == 'missing hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case == 'duplicate':
+                    record.write_text(record.read_text() + self.record_line(rel, data[::-1]))
+                elif case == 'second owner':
+                    self.put(site / 'other.dist-info/RECORD', record.read_bytes())
+                elif case == 'linked record':
+                    record.symlink_to(record.rename(root.parent / 'elsewhere'))
+                elif case == 'unreadable':
+                    record.chmod(0)
+                elif case == 'other site':
+                    other = root / 'lib/python3.13/site-packages/pkg.dist-info'
+                    other.mkdir(parents=True)
+                    record.rename(other / 'RECORD')
+                elif case in ('local', 'archive', 'git'):
+                    marker.write_text(json.dumps({'url': case}))
+                elif case == 'empty':
+                    marker.touch()
+                elif case == 'link':
+                    marker.symlink_to('missing')
+                elif case == 'directory':
+                    marker.mkdir()
+                elif case == 'hard link':
+                    os.link(site / rel, site / 'pkg/token.py')
+                self.check_evaluation(self.entry(root), 'contains provider token')
+
+    def test_names_venv_published_scope(self):
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/credentials.py': self.TOKEN})
+                self.check_evaluation(self.entry(root, kind), 'contains provider token')
+        root = self.home / 'nested/.venv'
+        self.wheel(root / 'lib/python3.12/site-packages',
+                   {'pkg/node_modules/lib/package.json': b'{}', 'pkg/node_modules/lib/token.py': self.TOKEN})
+        self.check_evaluation(self.entry(root), 'contains provider token')
+        outside = self.home / 'outside/.venv'
+        self.put(outside / 'bin/credentials.py', self.TOKEN)
+        self.check_evaluation(self.entry(outside), 'contains secret')
+
+    def test_names_venv_published_secret_names(self):
+        names = {pattern.replace('*', 'x') for pattern in self.module.DENY_PATTERNS['secret']}
+        names.update(pattern.replace('*', '.py') for pattern in self.module.NEVER_EXEMPT)
+        for i, name in enumerate(sorted(names)):
+            with self.subTest(name):
+                root = self.home / str(i) / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/' + name: self.TOKEN})
+                self.check_evaluation(self.entry(root), 'contains provider token' if name == 'x.pem' else 'contains secret')
+
+    def test_names_venv_published_bytecode(self):
+        # Even an exact timestamp header can be followed by unrelated bytes.
+        for case in ('matching header', 'missing source', 'changed source', 'flags', 'size', 'time', 'listed'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                source = 'pkg/credentials.py'
+                compiled = 'pkg/__pycache__/credentials.cpython-312.pyc'
+                data = b'pass\n'
+                record = self.wheel(site, {source: data})
+                if case == 'changed source':
+                    (site / source).write_bytes(b'true\n')
+                stamp = int((site / source).stat().st_mtime)
+                if case == 'missing source':
+                    (site / source).unlink()
+                fields = (int(case == 'flags'), stamp + (case == 'time'), len(data) + (case == 'size'))
+                body = b'\xcb\r\r\n' + b''.join(n.to_bytes(4, 'little') for n in fields) + self.TOKEN
+                self.put(site / compiled, body)
+                if case == 'listed':
+                    record.write_text(record.read_text() + self.record_line(compiled, body))
+                self.check_evaluation(self.entry(root), 'contains provider token')
+
+    def test_names_venv_published_change_after_preview(self):
+        for case in ('file', 'record', 'direct url', 'new file', 'new record'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/credentials.py'
+                record = self.wheel(site, {rel: self.TOKEN})
+                entry = self.entry(root)
+                preview = self.eligible(entry)
+                if case == 'direct url':
+                    record.with_name('direct_url.json').touch()
+                elif case == 'new file':
+                    self.put(site / 'pkg/other.py', b'pass\n')
+                elif case == 'new record':
+                    self.wheel(site, {}, info='other.dist-info')
+                else:
+                    victim = site / rel if case == 'file' else record
+                    before = victim.stat()
+                    # A different, still parseable self-row leaves the credential hash intact.
+                    victim.write_bytes(self.TOKEN[::-1] if case == 'file' else record.read_bytes().replace(b'RECORD', b'OTHERX'))
+                    os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+                self.assertTrue((site / rel).exists())
+
     def test_names_venv_model_record(self):
         data = self.torch_save_bytes()
         for case in ('exact', 'no size', 'no row', 'no hash', 'wrong size', 'changed', 'duplicate',
