@@ -254,6 +254,20 @@ jobs:
           node --test scripts/tests/grokbot-contract.test.mjs
           node --test scripts/tests/gemini-grounding-contract.test.mjs
           node --test scripts/tests/precommit-identity.test.mjs
+          node --test scripts/tests/actions-minutes-install-routes.test.mjs
+          node --test scripts/tests/actions-minutes-review.test.mjs
+          node --test scripts/tests/actions-minutes.test.mjs
+          node --test scripts/tests/boundary-openssh.test.mjs
+          node --test scripts/tests/ratchet-live-status.test.mjs
+          node --test scripts/tests/scoped-task-reader.test.mjs
+          # Keep these standalone Bun tests on the shorter Node row.
+          bun test --no-env-file ./scripts/tests/launchd-job-transaction.test.mjs
+          bun test --no-env-file ./scripts/tests/launchd-names.test.mjs
+          bun test --no-env-file ./scripts/tests/launchd-release-payload.test.mjs
+          bun test --no-env-file ./scripts/tests/ratchet-batch-cli.test.mjs
+          bun test --no-env-file ./scripts/tests/ratchet-batch-instrument.test.mjs
+          bun test --no-env-file ./scripts/tests/repogolem-install-policy.test.ts
+          bun test --no-env-file ./scripts/tests/repogolem-mcp-trim.test.ts
           node --test scripts/tests/boundary-credentials.test.mjs scripts/tests/boundary-ipv4.test.mjs scripts/tests/boundary-prepush.test.mjs scripts/tests/boundary-upstream.test.mjs
           node --test scripts/tests/boundary-clones-alias.test.mjs
           node --test scripts/tests/install-receipt-status.test.mjs
