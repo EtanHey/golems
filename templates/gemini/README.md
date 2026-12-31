@@ -117,7 +117,9 @@ untouched (`SKIP-EXCLUDED`). Exclusion takes precedence over a forced alias.
 Unknown names and using the same name for both options stop the run.
 
 Missing repos and symlinked repo context or parents get per-repo skip
-rows. Registry aliases for one destination are deduplicated; a force on any
+rows. A linked GEMINI.md is checked for rituals only when its target is a
+regular file of at most 1 MiB and its parents are unlinked. The installer
+never writes through the link. Registry aliases for one destination are deduplicated; a force on any
 alias applies to that destination. Device boot descriptions, bootstrap paths,
 reboot timers, and ordinary `brain_recall` mentions are not agent rituals.
 
@@ -129,8 +131,9 @@ replacement. Every target and backup directory is checked for writability;
 all replacement and rollback files are staged before committing any target.
 Each rename is atomic and writes use mode 0600. If a write or rename fails,
 already-committed targets are restored from verified backups, newly created
-files are removed, and the command exits non-zero with a result table. Backups
-remain available; if rollback itself fails, its destination is explicitly
+files are removed, and the command exits non-zero with a result table.
+Verified backups and directories created during the run remain in place.
+If rollback itself fails, its destination is explicitly
 reported for manual restoration. To restore manually, copy the relevant backup
 to its original destination.
 
