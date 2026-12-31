@@ -221,7 +221,7 @@ function scheduleEmail(fn: () => Promise<unknown>): void {
   };
 
   // Run immediately on startup if within active hours
-  if (isActiveHours() || isLateNightCheck()) {
+  if ((isActiveHours() && !isLunchHour()) || isLateNightCheck()) {
     lastRunKey = `${new Date().toISOString().slice(0, 10)}-${getIsraelHour()}`;
     safeRun("EmailGolem (initial)", fn);
   }
