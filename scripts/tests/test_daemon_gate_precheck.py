@@ -92,14 +92,60 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {})
 
-    def test_ignores_non_admin_merge(self):
+    def test_blocks_squash_without_proof(self):
         self.commit_file("src/mcp-server.ts")
 
         result = self.invoke("gh pr merge 123 --squash --delete-branch")
 
-        self.assertEqual(result.returncode, 0)
-        self.assertEqual(json.loads(result.stdout), {})
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("src/mcp-server.ts", json.loads(result.stdout)["reason"])
 
+    def test_blocks_pinned_merge_without_proof(self):
+        self.commit_file("src/daemon.ts")
+        sha = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
+        result = self.invoke(f"gh pr merge 123 --merge --match-head-commit {sha}")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(f"Verified-Runtime: {sha}", json.loads(result.stdout)["reason"])
+
+    def test_blocks_auto_without_proof(self):
+        self.commit_file("src/daemon.ts")
+        self.assertEqual(self.invoke("gh pr merge 123 --auto").returncode, 2)
+
+    def test_checks_each_merge_in_its_own_context(self):
+        self.commit_file("src/daemon.ts")
+        for command in [
+            "gh pr merge",
+            "cd . && MODE=test gh pr merge 123 --rebase",
+            f'"{self.gh}" pr merge 123',
+            "gh pr merge 42 -R example/other;gh pr merge 123",
+            "gh pr merge --help\ngh pr merge 123 && gh pr merge --disable-auto",
+            "gh pr merge 123 --admin && gh pr view 42 --repo example/other",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(self.invoke(command).returncode, 2)
+
+    def test_skips_non_merges_and_other_targets(self):
+        self.commit_file("src/daemon.ts")
+        for command in [
+            "gh pr merge 123 --disable-auto", "gh pr merge --help", "gh pr merge -h",
+            "gh pr merge 123 --squash -R example/other", "gh --repo=example/other pr merge 123",
+            "echo gh pr merge 123",
+        ]:
+            with self.subTest(command=command):
+                self.assertEqual(self.invoke(command).returncode, 0)
+
+    def test_allows_plain_merge_outside_daemon_files(self):
+        self.commit_file("docs/readme.md")
+        self.assertEqual(self.invoke("gh pr merge 123").returncode, 0)
+
+    def test_cd_selects_the_merge_checkout(self):
+        self.commit_file("src/daemon.ts")
+        other = self.repo / "other checkout"
+        other.mkdir()
+        run(["git", "init", "-b", "main"], other)
+        run(["git", "remote", "add", "origin", "https://github.com/example/other.git"], other)
+        self.assertEqual(self.invoke('cd "other checkout" && gh pr merge 123 --admin').returncode, 0)
+        self.assertEqual(self.invoke('cd "other checkout" && cd .. && gh pr merge 123').returncode, 2)
 
     def test_explicit_target_uses_its_own_diff_and_head(self):
         run(["git", "remote", "set-url", "origin", "https://github.com/example/other.git"], self.repo)
@@ -113,6 +159,9 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         )
         changed = self.repo / "changed"
         changed.write_text("src/daemon.ts\n")
+        pinned = self.invoke(f"gh -R example/voicelayer pr merge --match-head-commit {sha} 123")
+        self.assertEqual(pinned.returncode, 2)
+        self.assertIn(f"Verified-Runtime: {sha}", json.loads(pinned.stdout)["reason"])
         for option in ["--repo example/voicelayer", "-R example/voicelayer", "--repo=example/voicelayer"]:
             command = f"gh pr merge {option} 123 --admin"
             result = self.invoke(command)
