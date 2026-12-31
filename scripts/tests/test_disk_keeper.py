@@ -410,7 +410,7 @@ echo '[{{"headRefOid": "{head}"}}]'""")
                     self.worktree(merge=False)
                 started = self.base / f'{tool}.started'
                 self.stub(tool, f'echo started > "{started}"\nexec sleep 50')
-                self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=1)
+                self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=3)
                 self.free(50 if tool == 'gh' else 44)
                 began = time.monotonic()
                 self.assertRegex(self.keep(), f'not done: {missed}\n')

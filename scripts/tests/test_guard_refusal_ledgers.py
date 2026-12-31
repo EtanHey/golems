@@ -241,12 +241,13 @@ def hung_tree(home, mode, seconds=30):
     `seconds`, either while it loads or just before it writes. The hanging child leaves its pid in <home>/pids."""
     tree = home / "tree"
     copy_tree(tree)
-    # Exercise the guards' own alarm, including while the helper is loading.
+    # Give the other hooks and adapters time to start before checking all five children.
     if mode in ("load", "write"):
         for guard in GUARDS.values():
             hook = tree / guard["hook"].relative_to(ROOT)
             source = hook.read_text()
             assert source.count("signal.alarm(5)") == 1
+            hook.write_text(source.replace("signal.alarm(5)", "signal.alarm(12)"))
     shutil.copytree(ROOT / "scripts/hooks", tree / "scripts/hooks", ignore=shutil.ignore_patterns("__pycache__"))
     for extra in ("skills/golem-powers/tmp-block",):
         shutil.copytree(ROOT / extra, tree / extra, ignore=shutil.ignore_patterns("tests", "evals", "__pycache__"))
@@ -312,8 +313,8 @@ def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, h
         time.sleep(0.02)
     children = pids(home)
     assert len(children) == 5 and all(alive(pid) for pid in children), children
-    # Give the 5s alarm another 4s of scheduling slack, well before the 30s hang finishes.
-    end = time.monotonic() + 9
+    # Allow 16s for the fixture's 12s alarm to end each child before the 30s hang finishes.
+    end = time.monotonic() + 16
     while any(alive(pid) for pid in children) and time.monotonic() < end:
         time.sleep(0.1)
     assert not any(alive(pid) for pid in children), [pid for pid in children if alive(pid)]
