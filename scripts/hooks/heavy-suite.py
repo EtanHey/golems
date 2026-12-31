@@ -514,7 +514,7 @@ class SuiteTree:
             except proc.ProcIdentityUnavailable: runtime_wait(.005)
         return proc.same_process(leader)
 
-    def scan(self, markers=True, cleanup=False, watching=False):
+    def scan(self, markers=True, cleanup=False, watching=False, anchored_pgid=None):
         snapshot = proc.children_snapshot((self.leader.pgid, self.known)) if watching else proc.children_snapshot()
         # A verified foreign incarnation blocks cleanup while alive. Unknown
         # identity/lineage gaps remain sticky, even after the PID disappears.
@@ -523,6 +523,9 @@ class SuiteTree:
         rows = {pid: proc.ProcIdentity(pid, *row[:2], row[3], row[4], row[2]) for pid, row in snapshot.items()}
         leader = rows.get(self.leader.pid) if self.leader else None
         group_live = leader is not None and leader.key == self.leader.key and self.leader_alive(leader)
+        # The unreaped session leader reserves its group even after its children are reparented.
+        if self.leader and self.leader.pid == self.leader.pgid == anchored_pgid:
+            leader, group_live = self.leader, True
         rereads = 0
         for pid, error in snapshot.unavailable.items():
             scoped_unknown = cleanup and ((group_live and error.pgid == leader.pgid) or
@@ -594,7 +597,7 @@ def cleanup_tree(tree, child, grace, signum=None):
     rows, strays = {}, {}
     while time.monotonic() <= start + grace + 2:
         try:
-            rows = tree.scan(cleanup=True)
+            rows = tree.scan(cleanup=True, anchored_pgid=child.pid if child.returncode is None else None)
             # This direct child anchors the new session's group until poll() reaps it.
             # Never send to a numeric group after releasing that anchor.
             group_signal = signal.SIGKILL if time.monotonic() >= start + grace else initial_group_signal
@@ -606,9 +609,9 @@ def cleanup_tree(tree, child, grace, signum=None):
                     tree.signalled.append({"pid": child.pid, "start": tree.leader.start, "signal": int(group_signal), "group": True})
                 except ProcessLookupError: pass
                 except OSError: group_error = True
-            child.poll()
-            empty = empty + 1 if not rows and child.returncode is not None else 0
-            if empty >= 2:
+            # A child can start between the scan and TERM. Keep the anchor through the empty scans.
+            empty = empty + 1 if not rows else 0
+            if empty >= 2 and child.poll() is not None:
                 # The scan looked for the marker. A child that left the group unseen, without one, still has the session.
                 strays = {} if tree.incomplete else tree.strays(markers=False)
                 if strays is None or strays: runtime_wait(.02); continue
@@ -624,6 +627,7 @@ def cleanup_tree(tree, child, grace, signum=None):
             tree.send(rows, signal.SIGKILL if time.monotonic() >= start + grace else signal.SIGTERM)
         except proc.ProcIdentityUnavailable: tree.incomplete.add("scan-unavailable")
         runtime_wait(.02)
+    child.poll()
     tree.incomplete.update(["strays-unavailable"] if strays is None else
                            [f"unattributed process of the job (not signalled):{pid}" for pid in strays])
     return False, list(rows)
@@ -846,8 +850,8 @@ os.read(control, 1)
 """
         if limit_gb is None:
             bootstrap = bootstrap.replace("signal.signal(signal.SIGTERM, lambda *_: None)", "").replace("signal.signal(signal.SIGINT, lambda *_: None)", "").replace("signal.signal(signal.SIGHUP, lambda *_: None)", "")
-        if limit_gb is not None:
-            previous_sigchld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+        # Neither cleanup can reserve a group number if the caller auto-reaps the leader.
+        previous_sigchld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         child = subprocess.Popen([sys.executable, "-c", bootstrap, str(gate_read), str(status_write), *command],
             pass_fds=(gate_read, status_write), start_new_session=True, close_fds=True, env={**os.environ,
             **({} if nested else {"GOLEMS_HEAVY_HOME": str(Path.home())}),
