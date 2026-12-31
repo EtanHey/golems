@@ -207,6 +207,8 @@ CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
     'Library/Caches/uv/archive-v0', '.npm/_cacache', '.bun/install/cache', 'Library/Caches/Homebrew',
     'Library/Caches/org.swift.swiftpm', 'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
+    # Homebrew's own download folders, one row each: a refusal in one no longer keeps the others.
+    *(f'Library/Caches/Homebrew/{part}' for part in ('downloads', 'npm_cache', 'pip_cache/http-v2', 'cargo_cache')),
 ))
 # The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
 PNPM_STORE = 'Library/pnpm/store/v11'
