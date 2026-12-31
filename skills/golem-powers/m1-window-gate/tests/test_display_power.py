@@ -1,4 +1,5 @@
 """Synthetic stdin only. Never execute a fixture as a shell command."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -93,25 +94,32 @@ class DisplayPower(unittest.TestCase):
     def test_hook_events(self):
         scratch = ROOT / "docs.local/display-tests"
         scratch.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=scratch) as home:
-            for entry in ([ROOT / "scripts/hooks/fail-open.py", HOOK], [ADAPTER, "m1-window-gate"],
-                          [ADAPTER, "m1-window-gate", "--mode", "seat"]):
-                for command in REFUSE + ALLOW:
-                    with self.subTest(entry=entry, command=command):
-                        event = {"tool_name": "Bash", "tool_input": {"command": command},
-                                 "hook_event_name": "PreToolUse", "cwd": home}
-                        result = subprocess.run(
-                            [sys.executable, "-I", "-B", *entry], cwd=home, text=True,
-                            input=json.dumps(event), capture_output=True, timeout=10,
-                            env={"HOME": home, "PATH": os.defpath, "CLAUDE_WORKER": "1"})
-                        blocked = command in REFUSE
-                        self.assertEqual(result.returncode, 2 if blocked and HOOK in entry else 0, result.stderr)
-                        decision = json.loads(result.stdout).get("hookSpecificOutput", {})
-                        if blocked:
-                            self.assertEqual(decision.get("permissionDecision"), "deny")
-                            self.assertIn("pmset -g", decision["permissionDecisionReason"])
-                        else:
-                            self.assertFalse(decision)
+        entries = ([ROOT / "scripts/hooks/fail-open.py", HOOK], [ADAPTER, "m1-window-gate"],
+                   [ADAPTER, "m1-window-gate", "--mode", "seat"])
+
+        def run_event(entry, command):
+            with tempfile.TemporaryDirectory(dir=scratch) as home:
+                event = {"tool_name": "Bash", "tool_input": {"command": command},
+                         "hook_event_name": "PreToolUse", "cwd": home}
+                return subprocess.run(
+                    [sys.executable, "-I", "-B", *entry], cwd=home, text=True,
+                    input=json.dumps(event), capture_output=True, timeout=10,
+                    env={"HOME": home, "PATH": os.defpath, "CLAUDE_WORKER": "1"})
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            cases = [(entry, command, pool.submit(run_event, entry, command))
+                     for entry in entries for command in REFUSE + ALLOW]
+            for entry, command, future in cases:
+                with self.subTest(entry=entry, command=command):
+                    result = future.result()
+                    blocked = command in REFUSE
+                    self.assertEqual(result.returncode, 2 if blocked and HOOK in entry else 0, result.stderr)
+                    decision = json.loads(result.stdout).get("hookSpecificOutput", {})
+                    if blocked:
+                        self.assertEqual(decision.get("permissionDecision"), "deny")
+                        self.assertIn("pmset -g", decision["permissionDecisionReason"])
+                    else:
+                        self.assertFalse(decision)
 
 
 if __name__ == "__main__":
