@@ -183,7 +183,13 @@ function removeBuildFiles(directory) {
   }
   rmdirSync(directory);
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try { process.stdout.write(buildJobApp(process.argv.slice(2))); }
   catch (error) { console.error(`build-job-app: ${error.message}`); process.exitCode = 1; }
 }

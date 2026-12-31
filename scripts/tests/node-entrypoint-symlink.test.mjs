@@ -1,12 +1,103 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const repo = realpathSync(fileURLToPath(new URL('../..', import.meta.url)));
+
+test('installed commands match direct invocation and stay quiet on import', async t => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'linked-commands-')));
+  const link = join(cwd, 'current');
+  symlinkSync(repo, link, 'dir');
+  t.after(() => {
+    unlinkSync(link);
+    rmdirSync(cwd);
+  });
+  const run = args => {
+    const result = spawnSync(process.execPath, args, {
+      cwd, input: '', encoding: 'utf8', timeout: 10000,
+      // Whitespace fails budget validation before reading credentials or fetching.
+      env: { HOME: cwd, VERCEL_TOKEN: ' ' },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.signal, null);
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  for (const [script, status, diagnostic] of [
+    ['skills/golem-powers/agent-routing/scripts/launch-guard.mjs', 1, /INVALID_INPUT/],
+    ['skills/golem-powers/t3-visuals/scripts/make-spec.mjs', 1, /ENOENT/],
+    ['scripts/model-roles.mjs', 2, /usage: model-roles/],
+    ['scripts/vercel-budget.mjs', 2, /vercel-budget: ERROR/],
+    ['scripts/schedule-provider.mjs', 2, /unknown flag --wrong/],
+  ]) {
+    const installed = join(link, script);
+    await t.test(script, () => {
+      const direct = run([join(repo, script), '--wrong']);
+      assert.equal(direct.status, status);
+      assert.match(direct.stdout + direct.stderr, diagnostic);
+      assert.deepEqual(run([installed, '--wrong']), direct);
+    });
+    await t.test('plain import: ' + script, () => {
+      const source = 'await import(' + JSON.stringify(pathToFileURL(installed).href) + ')';
+      for (const argv of [[], [link], ['missing.mjs']]) {
+        assert.deepEqual(run(['--input-type=module', '--eval', source, ...argv]),
+          { status: 0, stdout: '', stderr: '' });
+      }
+    });
+  }
+});
+
+// Look at the operands, not the whole line. A separate existence check or
+// realpath call in the same condition does not resolve the compared value.
+function unresolvedGuards(source) {
+  const argv = String.raw`process\s*\.\s*argv\s*\[\s*1\s*\]`;
+  const raw = argv + String.raw`(?:\s*\?\?\s*['"]{2})?`;
+  const aliases = [];
+  for (const match of source.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*([^;]+)/g)) {
+    if (new RegExp(argv).test(match[2]) && !/realpath|canonicalPath|canonicalExistingPath/.test(match[2])) {
+      aliases.push(match[1]);
+    }
+  }
+  const path = '(?:' + [raw, ...aliases].join('|') + ')';
+  const resolved = String.raw`(?:(?:path\.)?resolve\s*\(\s*${path}\s*\)|${path})`;
+  const operand = String.raw`(?:pathToFileURL\s*\(\s*${resolved}\s*\)\.href|${resolved})`;
+  const meta = String.raw`(?:(?:fileURLToPath|new\s+URL)\s*\(\s*)?import\.meta\.(?:url|filename)(?:\s*\)\s*\.pathname|\s*\))?`;
+  const eq = String.raw`\s*[!=]==?\s*`;
+  const comparison = new RegExp('(?:' + operand + eq + meta + '|' + meta + eq + operand + ')', 'g');
+  return Array.from(source.matchAll(comparison), m => source.slice(0, m.index).split('\n').length);
+}
+
+test('tracked Node entry points never compare unresolved invocation paths', () => {
+  const files = execFileSync('git', ['ls-files', '-z', '--', '*.mjs'], { cwd: repo, encoding: 'utf8' })
+    .split('\0').filter(Boolean);
+  const exceptions = new Map([
+    ['launchd/named-program.mjs', '#2002'],
+    ['scripts/ci/actions-minutes-lint.mjs', '#2002'],
+    ['scripts/ci/boundary-clones.mjs', '#2002'],
+    ['scripts/fleet/ratchet-inbox-relay.mjs', '#2002'],
+    ['scripts/fleet/worktree-closeout.mjs', '#2002'],
+    ['scripts/fleet/worktree-sweeper.mjs', '#2002'],
+    ['scripts/hooks/firecrawl-services.mjs', '#2002'],
+  ]);
+  // The drive-filing repair introduces this helper and removes all four guards together.
+  if (!files.includes('skills/golem-powers/drive-filing/scripts/started-directly.mjs')) {
+    exceptions.set('skills/golem-powers/drive-filing/scripts/classify-engine.mjs', '#2002');
+    exceptions.set('skills/golem-powers/drive-filing/scripts/classify.mjs', '#2002');
+    exceptions.set('skills/golem-powers/drive-filing/scripts/rollup.mjs', '#2002');
+    exceptions.set('skills/golem-powers/drive-filing/scripts/scan-content.mjs', '#2002');
+  }
+  const failures = [];
+  for (const file of files) {
+    const lines = unresolvedGuards(readFileSync(join(repo, file), 'utf8'));
+    if (lines.length && exceptions.delete(file)) lines.shift();
+    for (const line of lines) failures.push(file + ':' + line + ' compares an unresolved entry path');
+  }
+  for (const [file, issue] of exceptions) failures.push(file + ' remove stale exception ' + issue);
+  assert.equal(failures.length, 0, failures.join('\n'));
+});
 
 test('Node entry points run through a release directory symlink and stay quiet on import', async t => {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'node-entrypoint-')));

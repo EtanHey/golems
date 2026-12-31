@@ -2,7 +2,7 @@
 //   node launchd/icons/make-icons.mjs        # writes launchd/icons/<owner>.svg and .png (256 px, needs rsvg-convert)
 // The PNGs are committed; the builder scales them to 128 px. Rerun after editing OWNERS.
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,7 +33,13 @@ export function svg({ top, bottom, text }) {
 `;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   for (const [owner, spec] of Object.entries(OWNERS)) {
     const source = path.join(here, `${owner}.svg`);
     writeFileSync(source, svg(spec));

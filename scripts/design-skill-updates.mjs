@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { realpathSync, appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -109,7 +109,13 @@ export async function update({ state, logFile, run = command, host = readHost, r
   } catch (error) { log(`ERROR ${error.message}`); throw error; }
   finally { if (work) rmSync(work, { recursive: true, force: true }); }
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   const root = path.join(homedir(), ".golems/state/design-skill-updates");
   update({ state: root, logFile: path.join(root, "updates.log") }).catch((error) => { console.error(`ERROR design skill updater: ${error.message}`); process.exitCode = 1; });
 }
