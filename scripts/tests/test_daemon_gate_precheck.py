@@ -138,6 +138,18 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("src/mcp-server.ts", json.loads(result.stdout)["reason"])
 
+    def test_refusal_explains_unattended_corpus_verification(self):
+        self.commit_file("src/daemon.ts")
+        sha = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()
+        result = self.invoke("gh pr merge 123")
+        self.assertEqual(result.returncode, 2)
+        reason = json.loads(result.stdout)["reason"]
+        self.assertIn("scripts/voicelayer-verify.sh --corpus", reason)
+        self.assertIn("PR's own checkout", reason)
+        self.assertIn("2 to 3 minutes", reason)
+        self.assertIn(f"Add `Verified-Runtime: {sha}` to the PR body", reason)
+        self.assertNotRegex(reason.lower(), r"\b(press|speak|f5)\b")
+
     def test_blocks_pinned_merge_without_proof(self):
         self.commit_file("src/daemon.ts")
         sha = run(["git", "rev-parse", "HEAD"], self.repo).stdout.strip()

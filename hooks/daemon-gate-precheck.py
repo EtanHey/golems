@@ -264,11 +264,10 @@ def check_merge(start: Path, target_repo: str | None, selector: str | None) -> N
         "daemon/socket/MCP files without a matching runtime verification artifact.\n\n"
         f"Changed daemon files:\n{daemon_list}\n\n"
         "Required remediation:\n"
-        "1. Run `./scripts/voicelayer-verify.sh` from the VoiceLayer repo.\n"
-        "2. Rebuild/relaunch VoiceBar when prompted.\n"
-        "3. Press F5 in the real VoiceBar client, speak `verification test`, release, and confirm paste fired.\n"
-        f"4. Ensure `.verified/` contains an artifact with `{expected}`.\n"
-        "5. Add the same `Verified-Runtime: <sha>` line to the PR body before merging.\n\n"
+        "1. Run `./scripts/voicelayer-verify.sh --corpus` in the PR's own checkout. "
+        "It runs unattended in 2 to 3 minutes.\n"
+        f"2. Check that the proof in `.verified/` contains `{expected}`.\n"
+        f"3. Add `{expected}` to the PR body before merging.\n\n"
         "If you merged without the verify artifact, brain_store the violation immediately as an orc-correction."
     )
 
