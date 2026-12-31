@@ -8,7 +8,7 @@
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -85,6 +85,31 @@ function parseArgs(argv) {
 
 function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "").replace("T", "-").slice(0, 17);
+}
+
+function createBackup(file, suffix, create) {
+  const prefix = `${file}.bak-${stamp()}`;
+  for (let n = 0; ; n++) {
+    const name = prefix + (n ? `-${n}` : "") + suffix;
+    try {
+      create(name);
+      return name;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+}
+
+function moveAside(file) {
+  if (lstatSync(file).isDirectory()) {
+    // Reserve an empty directory exclusively before renaming over our own slot.
+    const name = createBackup(file, "", at => mkdirSync(at, { mode: 0o700 }));
+    renameSync(file, name);
+    return name;
+  }
+  const name = createBackup(file, "", at => linkSync(file, at));
+  unlinkSync(file);
+  return name;
 }
 
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
@@ -369,8 +394,7 @@ function pinLive(o, live, sha, dirs = []) {
   if (!current) {
     if (spawnSync("python3", [path.join(here, "../repogolem/worktree-disk-floor.py"), live], { stdio: "inherit" }).status !== 0) die("worktree creation refused: disk floor");
     if (existsSync(live)) {
-      const aside = `${live}.bak-${stamp()}`;
-      renameSync(live, aside);
+      const aside = moveAside(live);
       console.log(`hooks-live: not a worktree; moved aside to ${aside}`);
     }
     // A registration of this path may survive (missing, maybe locked). Unlock
@@ -674,7 +698,7 @@ async function install(o) {
   }
   for (const e of refused) {
     const state = linkState(e.at, e.to);
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
   }
   for (const name of dangling) unlinkSync(path.join(ctx.hooksDir, name));
@@ -682,16 +706,15 @@ async function install(o) {
   for (const e of ctx.golems) {
     const state = linkState(e.at, e.to);
     if (state === "ok") continue;
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
     mkdirSync(path.dirname(e.at), { recursive: true });
     symlinkSync(e.to, e.at);
   }
   if (changed) {
     if (settings.text) {
-      let bak = `${ctx.settingsPath}.bak-${new Date().toISOString().slice(0, 10)}-hooks`;
-      if (existsSync(bak)) bak = `${ctx.settingsPath}.bak-${stamp()}-hooks`;
-      writeFileSync(bak, settings.text, { mode: settings.mode });
+      const bak = createBackup(ctx.settingsPath, "-hooks", at =>
+        writeFileSync(at, settings.text, { mode: settings.mode, flag: "wx" }));
       chmodSync(bak, settings.mode);
       console.log(`backup: ${bak}`);
     }

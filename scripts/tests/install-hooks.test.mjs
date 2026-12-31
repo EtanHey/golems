@@ -1005,6 +1005,37 @@ function isolateInstaller(fx) {
   writeFileSync(path.join(bin, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 }
 
+test("same-second backups preserve settings and a displaced hook copy", () => {
+  const fx = pinFixture();
+  const clock = path.join(fx.root, "clock.cjs");
+  writeFileSync(clock, 'global.Date = class extends Date { constructor(...args) { super(...(args.length ? args : ["2026-01-02T03:04:05Z"])); } };');
+  fx.env.NODE_OPTIONS = "--require=" + clock;
+  const copy = path.join(fx.home, ".claude/hooks/demo-gate");
+  const oldCopy = copy + ".bak-2026-01-02-030405";
+  writeFileSync(oldCopy, "earlier hook");
+  writeFileSync(copy, "current hook");
+  const before = readFileSync(fx.settingsPath, "utf8");
+  for (const stamp of ["2026-01-02", "2026-01-02-030405"]) {
+    writeFileSync(fx.settingsPath + ".bak-" + stamp + "-hooks", stamp);
+  }
+  const result = run(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  const saved = bakFiles(fx).map(name => readFileSync(path.join(path.dirname(fx.settingsPath), name), "utf8"));
+  expect(saved.sort()).toEqual(["2026-01-02", "2026-01-02-030405", before].sort());
+  const hooks = path.dirname(copy);
+  const copies = readdirSync(hooks).filter(name => name.startsWith("demo-gate.bak-"));
+  expect(copies.map(name => readFileSync(path.join(hooks, name), "utf8")).sort()).toEqual(["current hook", "earlier hook"]);
+
+  unlinkSync(copy);
+  mkdirSync(copy);
+  writeFileSync(path.join(copy, "old.py"), "old directory");
+  const again = run(fx, "--apply");
+  expect(again.status, again.out).toBe(0);
+  const extra = readdirSync(hooks).filter(name => name.startsWith("demo-gate.bak-") && !copies.includes(name));
+  expect(extra).toHaveLength(1);
+  expect(readFileSync(path.join(hooks, extra[0], "old.py"), "utf8")).toBe("old directory");
+});
+
 function homeSnapshot(home) {
   return readdirSync(home, { recursive: true }).sort().map(rel => {
     const file = path.join(home, rel);
