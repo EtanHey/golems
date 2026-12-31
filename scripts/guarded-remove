@@ -141,7 +141,7 @@ TICKET_MAGIC, MAX_TICKET_BYTES, MAX_SEAL_BYTES = b's8ch', 64 * 1024, 16 * 1024 *
 BUILD_OUTPUT_NAMES = frozenset(
     (SCRIPT_DIR / 'lib/trim-build-output-names.txt').read_text().split())
 # <checkout>/.build.noindex is a mixed build parent: SwiftPM build folders beside QA evidence and models. It never
-# goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
+# goes as one row; a folder below it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
 # model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
@@ -1346,10 +1346,9 @@ def validate_entry(entry, home):
                     not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
                     or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
                 raise Refused(f'retired-checkout: expected absolute {key} paths and at least one bundle')
-    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and NOINDEX not in (target.name,
-                                                                                            target.parent.name):
+    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and NOINDEX not in rel.parts:
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
-                      f'folder directly inside {NOINDEX}')
+                      f'folder below {NOINDEX}')
     if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
         raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
     if kind == 'codeql-database' and NOINDEX not in rel.parts[1:-1]:
@@ -2997,12 +2996,17 @@ def ignored_output(top, target, name):
         raise Refused(f'Git does not ignore this {name}')
 
 
+def noindex_build(target):
+    """Deeper listed names keep their own build-output rules."""
+    return target.parent.name == NOINDEX or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts)
+
+
 def decide_build_output(target):
     """Every quick question about a build-output row that its own files do not settle, asked at preview and again
     right before the removal. The folder sits in a Git checkout, and no enclosing checkout tracks a file in it. Git
     also ignores a node_modules, a .next or a folder in .build.noindex, and lists no file inside it. The first two can
     be made again: a manifest or lockfile (JS_MANIFESTS) sits beside them. The last sits at the checkout's top."""
-    noindex, regenerable = target.parent.name == NOINDEX, target.name in REGENERABLE_OUTPUT
+    noindex, regenerable = noindex_build(target), target.name in REGENERABLE_OUTPUT
     name = 'folder' if noindex else target.name
     hint = (f'{NOINDEX} must sit at the top of a Git checkout' if noindex else
             f'a {name} goes as build-output only from a Git checkout that '
@@ -3013,9 +3017,14 @@ def decide_build_output(target):
             raise Refused(f'{name} is outside any Git checkout')
         if (noindex or target.name == 'DerivedData') and inside_archive(top):
             raise Refused('checkout inside an archive')
-        archived = noindex and target.parent != top and archive_location(target.parent.parent, top)
-        if noindex and top != target.parent.parent and not archived:
+        archived = (target.parent.name == NOINDEX and target.parent != top
+                    and archive_location(target.parent.parent, top))
+        if noindex and not target.parent.is_relative_to(top / NOINDEX) and not archived:
             raise Refused(f'{NOINDEX} is not at the top of a Git checkout')
+        if noindex and any(fold(part).endswith('.app') for part in target.parts):
+            raise Refused('build folder is an app or inside another app bundle')
+        if noindex and target.parent.name != NOINDEX and (NOINDEX in top.parts or inside_archive(target)):
+            raise Refused('nested checkout or archive inside a build folder')
         if tracked:
             raise Refused(f'Git tracks files in this {name}')
         if target.name == 'DerivedData' and inside_archive(target):
@@ -6981,8 +6990,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                         plain = True
                     except Refused:
                         pass  # An ordinary .build keeps the existing build-output rules.
-                if plain or (entry['kind'] == 'build-output' and target.parent.name == NOINDEX):
-                    archived = not plain and top != target.parent.parent
+                if plain or (entry['kind'] == 'build-output' and noindex_build(target)):
+                    archived = not plain and not target.parent.is_relative_to(top / NOINDEX)
                     why = None if plain else swiftpm_layout(bound.root_fd, archived=archived)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')

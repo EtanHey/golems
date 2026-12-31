@@ -10805,11 +10805,30 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(folder)])
         self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
-    def test_noindex_nested_folder_keeps_the_name_rule(self):
-        folder = self.swiftpm_folder('m4-push')
-        nested = folder.parent / 'm4-push-dir' / 'pr1'
-        nested.mkdir(parents=True)
-        self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
+    def test_noindex_nested_swiftpm_removed_alone(self):
+        for path, backend in (('run/x/build', 'native'), ('import/run/new/build', 'swiftbuild')):
+            with self.subTest(path):
+                folder = self.swiftpm_folder(path, backend)
+                evidence = folder.parent / 'notes.log'
+                evidence.write_text('keep')
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue(evidence.exists())
+
+    def test_noindex_nested_folder_limits(self):
+        folder = self.swiftpm_folder('run/x/build')
+        empty = folder.parent / 'empty'
+        empty.mkdir()
+        self.assert_refused(self.entry(empty), 'not a proven SwiftPM build folder')
+        self.assert_refused(self.entry(folder.parent), 'not a proven SwiftPM build folder')
+        link = folder.parents[1] / 'alias'
+        link.symlink_to(folder.parent)
+        self.assert_refused(self.entry(link / 'build'), 'symlink')
+        app = self.swiftpm_folder('run/Outer.APP/build')
+        self.assert_refused(self.entry(app), 'inside another app')
+        self.fixture_git('init', '-q', folder.parent)
+        self.assert_refused(self.entry(folder), 'top of a Git checkout')
 
     # A Swift build named each compiled file after its source, VoiceBarNotchGlyphTokenTests.swift, and seven real build
     # folders were refused for the word. The shapes below are the real ones; every byte is invented.
