@@ -140,6 +140,8 @@ def merge_target(args: list[str], start: Path, target: str | None):
 
 
 def daemon_path(path: str) -> bool:
+    if path.startswith("flow-bar/Tests/"):
+        return False
     if any(path.startswith(prefix) for prefix in DAEMON_PREFIXES):
         return True
     if path in DAEMON_EXACT:

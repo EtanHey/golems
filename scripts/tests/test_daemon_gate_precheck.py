@@ -117,6 +117,19 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {})
 
+    def test_allows_swift_tests_only(self):
+        self.commit_file("flow-bar/Tests/VoiceBarTests/DaemonTests.swift")
+        self.assertEqual(self.invoke("gh pr merge 123").returncode, 0)
+
+    def test_blocks_daemon_change_alongside_swift_tests(self):
+        self.commit_file("flow-bar/Tests/VoiceBarTests/DaemonTests.swift")
+        self.commit_file("src/daemon.ts")
+        result = self.invoke("gh pr merge 123")
+        self.assertEqual(result.returncode, 2)
+        reason = json.loads(result.stdout)["reason"]
+        self.assertIn("src/daemon.ts", reason)
+        self.assertNotIn("flow-bar/Tests/", reason)
+
     def test_blocks_squash_without_proof(self):
         self.commit_file("src/mcp-server.ts")
 
