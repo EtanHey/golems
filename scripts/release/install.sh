@@ -437,7 +437,7 @@ has_design_skills() {
   done
   return 1
 }
-finish_install() {
+refresh_design_skills() {
   design_status=0
   if [ "$refresh_design" = true ]; then
     skills=$prefix/current/skills/golem-powers
@@ -447,6 +447,8 @@ finish_install() {
       design_status=80
     fi
   fi
+}
+finish_install() {
   if [ "$firecrawl_unconfirmed" = true ]; then
     printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
     exit 79
@@ -541,6 +543,7 @@ if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false
     atomic_move "$work/history" "$prefix/release-history"
   fi
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
+  refresh_design_skills
   finish_install
   exit 0
 fi
@@ -590,7 +593,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
-finish_install || : # The release is active: it gets its receipt before exit 80 below.
+refresh_design_skills
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then
@@ -599,7 +602,7 @@ if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
 else
   printf '%s\n' 'skills-sync receipt: unavailable (node or writer missing)'
 fi
-return "$design_status"
+finish_install
 }
 reconcile_skills() {
 in_catalog() {
