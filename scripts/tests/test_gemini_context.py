@@ -403,6 +403,8 @@ def test_first_boot_prose(tmp_path, line):
     ("brain_recall(query='mode=boot', other_mode=1)", 0),
     ("brain_recall(query=lookup(mode='x'))", 0),
     ("brain_recall(query='x')\nother(mode='boot')", 0),
+    ("brain_recall(query=the user's question)\nThen brain_recall(mode='boot')", 1),
+    ("brain_recall( don't forget\nbrain_recall(mode='boot')", 1),
 ])
 def test_recall_arguments(tmp_path, call, expected):
     home, repo, registry = fixture(tmp_path)

@@ -16,6 +16,8 @@ RITUAL = re.compile(
     r"^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
     r"|^[ \t]*(?:[-+*][ \t]+)?(?:\*\*|__)?(?:on[ \t]+)?first[ \t]+boot\b"
     r"(?:\*\*|__)?[ \t]*(?::|\r?$)"
+    # recall_with_mode loses its place at an apostrophe in prose; this form needs no parsing.
+    r"|\bbrain_recall\s*\(\s*mode\s*="
     r"|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M,
 )
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
