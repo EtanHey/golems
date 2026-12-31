@@ -1,6 +1,6 @@
 import { boundaryFiles } from "../ci/boundary-clones.mjs";
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test as register } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -16,6 +16,15 @@ import {
 
 // Every test builds a git fixture and spawns node; a cold CI runner needs headroom.
 setDefaultTimeout(30_000);
+
+const part = process.env.INSTALL_HOOKS_PART;
+if (part !== undefined && part !== "1/2" && part !== "2/2") {
+  throw new Error("Invalid INSTALL_HOOKS_PART: expected 1/2 or 2/2");
+}
+let index = 0;
+function test(...args) {
+  if (part === undefined || index++ % 2 === (part === "1/2" ? 0 : 1)) register(...args);
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const installer = path.join(here, "..", "hooks", "install-hooks.mjs");
