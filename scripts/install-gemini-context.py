@@ -6,6 +6,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 
@@ -105,6 +106,43 @@ def apply(plans, backup):
                 os.unlink(temporary)
 
 
+def git_refusal(repo, name, forced):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LC_ALL"] = "C"
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], env=env,
+                              capture_output=True, timeout=5)
+
+    try:
+        # A damaged .git can look like no repository, or expose an outer one.
+        root = git("rev-parse", "--show-toplevel")
+        for folder in (repo, *repo.parents):
+            try:
+                (folder / ".git").lstat()
+            except FileNotFoundError:
+                continue
+            if root.returncode or not folder.samefile(os.fsdecode(root.stdout.removesuffix(b"\n"))):
+                raise ValueError(f"cannot verify repository at {folder}")
+            break
+        if root.returncode:
+            if root.returncode == 128 and root.stderr.startswith(b"fatal: not a git repository ("):
+                return None
+            raise ValueError(os.fsdecode(root.stderr).strip() or "repository discovery failed")
+        tracked = git("ls-files", "--cached", "-z", "--", "GEMINI.md")
+        if tracked.returncode:
+            raise ValueError(os.fsdecode(tracked.stderr).strip() or "ls-files failed")
+        if tracked.stdout:
+            return None if forced else "SKIP-TRACKED"
+        ignored = git("check-ignore", "-q", "--", "GEMINI.md")
+        if ignored.returncode not in (0, 1) or ignored.stderr:
+            raise ValueError(os.fsdecode(ignored.stderr).strip() or "check-ignore failed")
+        return "REVIEW-VISIBLE" if ignored.returncode and not forced else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"{name}: Git visibility unknown: {error}", file=sys.stderr)
+        return "REVIEW-VISIBLE"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", required=True, choices=("mbp", "m1"), help="target label; run locally on that Mac")
@@ -190,7 +228,9 @@ def main():
         action = "KEEP" if dest.exists() and before == template else "REPLACE" if dest.exists() else "CREATE"
         if dest.exists() and before != template and not stale and canonical not in forced:
             action = "REVIEW"
-        after = before if action in ("REVIEW", "KEEP") else template
+        if action in ("CREATE", "REPLACE"):
+            action = git_refusal(repo, name, canonical in forced) or action
+        after = template if action in ("CREATE", "REPLACE") else before
         found_ritual |= row(name, action, before, after)
         if action in ("CREATE", "REPLACE"):
             plan(dest, after, name, before, "-GEMINI.md")
