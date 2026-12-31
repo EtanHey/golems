@@ -9492,6 +9492,28 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.assert_refused(self.candidate_entry(app), 'cannot list process executables')
         self.assertTrue(app.exists())
 
+    def test_unreleased_bundle_in_ignored_build(self):
+        repo = self.noindex_repo('trial')
+        app = self.candidate(store=repo / '.build.noindex/run')
+        applied = self.apply_with([self.candidate_entry(app)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(app.exists())
+        self.assertTrue(app.parent.is_dir())
+
+    def test_unreleased_bundle_build_limits(self):
+        repo = self.noindex_repo('trial')
+        parent = repo / '.build.noindex'
+        nested = self.candidate(store=parent / 'Outer.APP/Contents')
+        self.assert_refused(self.candidate_entry(nested), 'inside another app')
+        wrong = self.candidate(store=repo / 'sub/.build.noindex')
+        self.assert_refused(self.candidate_entry(wrong), 'top of its Git checkout')
+        app = self.candidate(store=parent / 'run')
+        (repo / '.gitignore').write_text('*.app/\n')
+        self.assert_refused(self.candidate_entry(app), 'must ignore .build.noindex')
+        (repo / '.gitignore').write_text('.build.noindex/\n')
+        self.fixture_git('-C', repo, 'add', '-f', app / 'Contents/Info.plist')
+        self.assert_refused(self.candidate_entry(app), 'Git tracks content')
+
     def test_unreleased_bundle_outside_the_rollback_store_is_refused(self):
         cases = [
             ('other folder', self.candidate(store='Downloads-old'), 'rollback store'),
@@ -10783,11 +10805,30 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(folder)])
         self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
 
-    def test_noindex_nested_folder_keeps_the_name_rule(self):
-        folder = self.swiftpm_folder('m4-push')
-        nested = folder.parent / 'm4-push-dir' / 'pr1'
-        nested.mkdir(parents=True)
-        self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
+    def test_noindex_nested_swiftpm_removed_alone(self):
+        for path, backend in (('run/x/build', 'native'), ('import/run/new/build', 'swiftbuild')):
+            with self.subTest(path):
+                folder = self.swiftpm_folder(path, backend)
+                evidence = folder.parent / 'notes.log'
+                evidence.write_text('keep')
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue(evidence.exists())
+
+    def test_noindex_nested_folder_limits(self):
+        folder = self.swiftpm_folder('run/x/build')
+        empty = folder.parent / 'empty'
+        empty.mkdir()
+        self.assert_refused(self.entry(empty), 'not a proven SwiftPM build folder')
+        self.assert_refused(self.entry(folder.parent), 'not a proven SwiftPM build folder')
+        link = folder.parents[1] / 'alias'
+        link.symlink_to(folder.parent)
+        self.assert_refused(self.entry(link / 'build'), 'symlink')
+        app = self.swiftpm_folder('run/Outer.APP/build')
+        self.assert_refused(self.entry(app), 'inside another app')
+        self.fixture_git('init', '-q', folder.parent)
+        self.assert_refused(self.entry(folder), 'top of a Git checkout')
 
     # A Swift build named each compiled file after its source, VoiceBarNotchGlyphTokenTests.swift, and seven real build
     # folders were refused for the word. The shapes below are the real ones; every byte is invented.
@@ -11252,6 +11293,26 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             venv = self.put_tree(self.home / 'py-twin/.venv', {'bin/id_tool.py': 'x'})
             self.assert_refused(self.entry(venv), 'contains secret (bin/id_tool.py)')
 
+    def test_names_db_script_in_dependency(self):
+        script = 'startVitestModuleRunner.DB-7oCpn.js'
+        modules = self.js_checkout('runner')
+        self.put_tree(modules, {'pkg/package.json': '{}', 'pkg/' + script: 'export {}'})
+        applied = self.apply_with([self.entry(modules)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(modules.exists())
+
+    def test_names_db_script_limits(self):
+        script = 'runner.db-hash.js'
+        for i, path in enumerate(('pkg/x.db-wal', 'pkg/x.db-shm', 'pkg/x.db-journal', 'pkg/x.db-old',
+                                  'pkg/' + script + '/child', 'pkg/token.db-hash.js', script)):
+            with self.subTest(path):
+                root = self.js_checkout(f'runner{i}')
+                self.put_tree(root, {'pkg/package.json': '{}', path: 'x'})
+                self.assert_refused(self.entry(root), 'contains database')
+        root = self.js_checkout('unsafe')
+        self.put_tree(root, {'pkg/package.json': '{}', 'pkg/' + script: self.KEY_PEM})
+        self.assert_refused(self.entry(root), 'contains PEM private key')
+
     def test_names_apply_removes_a_proven_node_modules(self):
         modules = self.node_modules_with_links('apply')
         applied = self.apply_with([self.entry(modules)])
@@ -11303,6 +11364,36 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             with self.subTest(label):
                 self.assert_refused(self.entry(make(), checkout=make not in (outside, outside_next)), needle)
         self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
+
+    def test_names_next_pages_bound_and_removed(self):
+        root = self.js_checkout('routes', '.next')
+        page = 'server/app/tools/1password.html'
+        self.put_tree(root, {page: 'one', 'server/pages/token.meta': '{}',
+                             'server/app/secret.rsc': 'x', 'server/app/credentials.body': 'x'})
+        entry = self.entry(root)
+        preview = self.eligible(entry)
+        victim = root / page
+        before = victim.stat()
+        victim.write_text('two')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(root.exists())
+
+    def test_names_next_pages_limits(self):
+        for i, path in enumerate(('static/password.html', 'server/password.html', 'server/app/token.json',
+                                  'server/pages/token.txt', 'server/app/token.env', 'server/app/token',
+                                  'server/app/id_token.html', 'server/app/token.html/child')):
+            with self.subTest(path):
+                root = self.js_checkout(f'webroot{i}', '.next')
+                self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        path = 'server/app/password.html'
+        root = self.js_checkout('wrong-root', 'dist')
+        self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        root = self.js_checkout('bad-page', '.next')
+        self.assert_refused(self.entry(self.put_tree(root, {path: self.KEY_PEM})), 'contains PEM private key')
 
     def test_names_next_chunks_pass_and_twins_refuse(self):
         chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'

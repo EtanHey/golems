@@ -94,7 +94,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. For build output inside a worktree, `scripts/trim-builds` remains the route. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. For build output inside a worktree, `scripts/trim-builds` remains the route. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
@@ -273,7 +273,9 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   refusal names what it holds: the entries that are not proven SwiftPM build folders (up to five,
   with a count), the model files found anywhere inside, and the build folders that can go one row each.
   This holds even when every entry is a build folder; list those folders instead.
-- **A folder directly inside it goes as its own `build-output` row** when it is a proven SwiftPM build folder:
+- **A folder at any depth below it goes as its own `build-output` row** when it is a proven SwiftPM build folder.
+  Every step must be a plain directory, with no link, enclosing app bundle or intervening Git checkout.
+  The selected folder must meet all of these conditions.
   - its top level holds only names SwiftPM writes, each as the one entry type SwiftPM gives it, or Finder's
     `.DS_Store` file. One other name, such as a capture, a log, an `.app` or a suffixed triple
     (`arm64-apple-macosx.app`, `arm64-apple-macosx-release.zip`), refuses it and is named, and so does a known
@@ -346,7 +348,9 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
   On this M4 the real `swift` build folder (1.0 GiB, 10,188 files) holds 13 index records with such names and one
   `build.db`.
-- **A folder deeper down** (for example `.build.noindex/m4-push/pr1`) has no such rule: only the name list applies.
+- **Deeper folders** such as `.build.noindex/run/x/build` need the same proof. Select the build folder itself,
+  leaving its parents and siblings in place. Deeper names already on the trim list keep their own rules.
+  The closed-worktree exception still applies only to direct children of `.build.noindex`.
 
 The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
 `trim-builds` (which protects `.build.noindex` and every `.build*` name but `.build`) and
@@ -395,6 +399,13 @@ and no other kind changes.
     inside the folder being removed: a `package.json` above it proves nothing. Or it is in a `chunks` folder of the
     `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
     them.
+
+  A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
+  inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
+
+  When the `build-output` row removes a proven `.next`, regular files below `server/app/` or
+  `server/pages/` ending in `.html`, `.rsc`, `.body` or `.meta` get the same full credential scan,
+  preview digest and removal check if they match only `*token*`, `*secret*`, `*credential*` or `*password*`.
 
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
@@ -1530,9 +1541,11 @@ are not evaluated.
    End the program or restart the computer and preview again. A process
    that exits mid-listing is skipped; any other unreadable process refuses. The `lsof` busy
    check below runs as for every kind.
-5. **`rollback_store`, inside a rollback store.** The target must sit inside a folder on
+5. **`rollback_store`, inside a rollback store or ignored build folder.** The target must sit inside a folder on
    `ROLLBACK_STORES` in the script (relative to the home, exact spelling), today only
-   `VoiceBar-rollback.noindex`, and not inside another `.app` there (the extension compared in
+   `VoiceBar-rollback.noindex`, or below `.build.noindex` at the top of its Git checkout.
+   In the latter case Git must ignore both the build folder and the app, and no enclosing checkout
+   may track anything in the app. Neither location allows another enclosing `.app` (the extension compared in
    any case, so `Outer.APP/Contents/<target>.app` is refused).
 
 The content deny lists stay on for this kind for user data a build never produces
