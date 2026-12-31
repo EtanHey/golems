@@ -563,7 +563,7 @@ def record_path(field, parent):
     return '/'.join(tuple(parent[:len(parent) - climb]) + tuple(rest))
 
 
-def record_rows(data, parent):
+def record_rows(data, parent, *, local_only=False):
     """{path relative to the entry: the row's fields after the path, as stated (any hash and size,
     usable or not), or None for a path listed twice} from one RECORD whose dist-info sits in parent.
     None when it is not UTF-8, holds a byte-order mark anywhere (pip and uv never write one, and it
@@ -581,6 +581,8 @@ def record_rows(data, parent):
             path = record_path(row[0], parent)
             if path is None:
                 return None
+            if local_only and row[0].startswith('../'):
+                continue  # Scripts in ../../../bin are normal, but cannot prove a site-relative path.
             rows[path] = None if path in rows else tuple(row[1:])  # listed twice: no row counts
     except (UnicodeDecodeError, csv.Error, ValueError):
         return None
@@ -727,7 +729,7 @@ class PackageRecords:
             for fd in fds:
                 os.close(fd)
 
-    def read(self, entry):
+    def read(self, entry, *, site=None):
         """({path relative to the entry: its rows' stated (hash, size) over every RECORD in the entry
         (DIST_INFO_PARENTS), or None when two rows state anything different, usable or not}; {path of
         each RECORD read as proof whose own row, the only row any RECORD has for it, is exactly
@@ -738,11 +740,11 @@ class PackageRecords:
         try:
             for part in entry:
                 fds.append(os.open(part, DIR_FLAGS, dir_fd=fds[-1] if fds else self.root_fd))
-            for pattern in DIST_INFO_PARENTS:
-                for parent, parent_fd in open_matches(fds[-1], pattern):
+            for pattern in (DIST_INFO_PARENTS if site is None else (site,)):
+                for parent, parent_fd in open_matches(fds[-1] if fds else self.root_fd, pattern):
                     for info_dir in sorted(n for n in os.listdir(parent_fd) if n.endswith('.dist-info')):
                         data, record_info = self.record(parent_fd, info_dir)
-                        rows = None if data is None else record_rows(data, parent)
+                        rows = None if data is None else record_rows(data, parent, local_only=site is not None)
                         if rows is None:
                             return {}, {}
                         own = posixpath.join(*parent, info_dir, 'RECORD')
@@ -859,7 +861,8 @@ class NameRules:
     """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
     hits only the place patterns (PLACE_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
     header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
-    index record. A folder with such a name is cleared when it is a package folder, and every file below it is then
+    index record. A venv backup name can also pass by exact RECORD hash. A folder with such a name is cleared
+    when it is a package folder, and every file below it is then
     scanned; one deeper inside a package is cleared too, and every file below it must then be such a file. A link with
     such a name is cleared in a package slot (pnpm and bun link dependencies by name). A certificate file (*.pem,
     *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
@@ -875,6 +878,8 @@ class NameRules:
         self.products = products
         self.compiled = set()  # names cleared as compiler products: the removal asks Git about their sources again
         self.files, self.listings = {}, {}
+        self.site_rows = {}
+        self.backup_hashes = {}
         self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
         self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
         self.cleared = set()  # files and links this rule newly clears (Git must not track them)
@@ -1034,6 +1039,24 @@ class NameRules:
                 return folder
         return None
 
+    def recorded_backup(self, rel, parts, info):
+        """Only the exact site can vouch for this name. Check its hash during the bound credential scan."""
+        if (self.kind != 'build-output' or self.base[-1:] != ('.venv',) or len(parts) < 5
+                or parts[0] != 'lib' or not re.fullmatch(r'python3\.[0-9]+t?', parts[1])
+                or parts[2] != 'site-packages' or 'site-packages' in parts[3:-1]):
+            return False
+        site = tuple(parts[:3])
+        if site not in self.site_rows:
+            self.site_rows[site] = PackageRecords(self.root_fd, 0).read((), site=site)[0]
+        row = self.site_rows[site].get(rel)
+        if row and len(row) == 2 and not row[1]:
+            row = (row[0], str(info.st_size))  # RECORD size is optional. The hash is mandatory.
+        want = usable_row(row)
+        if not want or want[0] != info.st_size:
+            return False
+        self.backup_hashes[rel] = want[1]
+        return True
+
     def clear(self, rel, parts, info, name):
         """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
         ('credentials', 'certificate' or None). Raises Refused for a file in a cleared folder that is not code."""
@@ -1104,7 +1127,9 @@ class NameRules:
         if words or lifted:
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
             page = words and words <= WORD_PATTERNS and not lifted and self.next_page(dirs, name)
-            if code or page or self.index_record(dirs, name):
+            if (code or page or self.index_record(dirs, name)
+                    or (words == {'*backup*'} and not lifted and not folded.endswith(CERT_SUFFIXES)
+                        and self.recorded_backup(rel, parts, info))):
                 cleared |= words
                 scan = 'credentials'
             elif lifted:
@@ -1133,7 +1158,8 @@ class NameRules:
                 raise Refused(f'{self.kind}: link changed while it was read ({rel})')
             self.links[rel] = target.hex()
             return
-        inode = (info.st_dev, info.st_ino, package_path)
+        expected = self.backup_hashes.get(rel)
+        inode = (info.st_dev, info.st_ino, package_path, expected)
         known = self.by_inode.get(inode)
         if (known is not None and known[0] == unlink_key(info) and scan != 'dependency'
                 and (known[2] == scan or known[2] == 'certificate')):
@@ -1159,7 +1185,7 @@ class NameRules:
                               f'alone; this one {why}')
             digest = hashlib.sha512(data).hexdigest()
         else:
-            digest = scan_stream(fd, name, info, rel, self.kind, package_path)
+            digest = scan_stream(fd, name, info, rel, self.kind, package_path, expected)
         self.by_inode[inode] = (unlink_key(info), digest, scan)
         self.proofs[rel] = (unlink_key(info), digest)
 
@@ -2038,14 +2064,14 @@ def cleared_credential(data, pos=0):
     return None
 
 
-def scan_stream(fd, name, info, rel, kind, package_path=None):
+def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None):
     """Read the whole regular file name (opened without following links, and still the file info describes, before
     and after) in SCAN_CHUNK pieces; refuse a cleared_credential hit, also one across a piece edge (SCAN_OVERLAP).
     A listed package file may clear a hit only by matching its whole-file sha256 in this pass.
     Returns the sha512 of the bytes read."""
     context = 8  # bytes of the carried tail that only feed look-behinds: a match there was searched already
     digest, tail, total, hit = hashlib.sha512(), b'', 0, None
-    package_hash = hashlib.sha256() if package_path is not None else None
+    package_hash = hashlib.sha256() if package_path is not None or expected is not None else None
     changed = Refused(f'{kind}: file changed while it was read ({rel})')
     try:
         handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
@@ -2069,7 +2095,9 @@ def scan_stream(fd, name, info, rel, kind, package_path=None):
                 raise changed
     except OSError:
         raise Refused(f'{kind}: cannot read file ({rel})') from None
-    if hit and (package_hash is None or package_hash.hexdigest() != published_files().get(package_path)):
+    if expected is not None and package_hash.digest() != expected:
+        raise Refused(f'contains backup ({rel}): bytes differ from RECORD')
+    if hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path)):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
 

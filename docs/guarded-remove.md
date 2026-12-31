@@ -400,6 +400,15 @@ and no other kind changes.
     `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
     them.
 
+  A file matching only `*backup*` can also pass without a listed ending, for example
+  `pkg/launchd/backup-daily.sh` in a `build-output` environment. It must be inside a package
+  under `.venv/lib/python3.X/site-packages/`. A `*.dist-info/RECORD` there must list its exact
+  relative path with a matching URL-safe base64 SHA-256 and, if present, matching size. Links
+  to records, duplicate rows within a record, conflicting rows and malformed records cannot
+  prove it. The hash is checked during the credential scan. The record shows the installed
+  bytes are unchanged, assuming the record itself is trustworthy. It cannot clear a folder,
+  another deny pattern, or an editable source outside that site.
+
   A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
   inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
 
@@ -489,7 +498,7 @@ What is lost: a package-shaped folder goes whole, as a build folder always has f
 and files of your own placed inside a package folder go with it, `file:` and `workspace:` packages and patched
 packages included. This is a stated limit, not a refusal (owner ruling, 23 Dec 2026).
 
-Never cleared, wherever they sit: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
+Still refused without the backup file proof above: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
 `secrets.txt`, `backup.sql`, `x.backup`, `backup.tar.gz`, `id_rsa`, a name with no ending), any such name outside a
 dependency folder, the never-exempt names even with a code ending (`.env*`, `.netrc`, `.npmrc`, `.pypirc`,
 `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`, and a

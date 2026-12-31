@@ -11268,6 +11268,57 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             with self.subTest(label):
                 self.eligible(self.entry(make()))
 
+    def check_evaluation(self, entry, refusal=None):
+        with mock.patch.dict(os.environ, self.child_env()):
+            result, = self.module.evaluate([entry], self.home, None)
+        self.assertEqual(result['verdict'], 'REFUSED' if refusal else 'ELIGIBLE', result)
+        if refusal:
+            self.assertIn(refusal, result['why'])
+
+    def test_names_venv_backup_record(self):
+        for case in ('script', 'plist', 'source', 'no size', 'no row', 'no hash', 'changed', 'wrong size', 'other site',
+                     'linked record', 'linked folder', 'duplicate', 'alias', 'editable', 'Backup', 'backups',
+                     'database', 'secret', 'credential content', 'other root'):
+            with self.subTest(case):
+                repo = self.home / case
+                self.fixture_git('init', '-q', repo)
+                root = repo / ('.build' if case == 'other root' else '.venv')
+                site = root / 'lib/python3.12/site-packages'
+                rel = {'plist': 'pkg/backup.plist', 'source': 'pkg/backup.py', 'database': 'pkg/backup.db',
+                       'secret': 'pkg/backup-token.sh', 'editable': '../../../bin/backup.sh'}.get(
+                           case, 'pkg/launchd/backup-daily.sh')
+                if case in ('Backup', 'backups'):
+                    rel = f'pkg/{case}/backup.sh'
+                data = self.KEY_PEM if case == 'credential content' else b'echo daily\n'
+                site.mkdir(parents=True)
+                record = self.wheel(site, {rel: data}, {rel: None} if case == 'no row' else None)
+                row = record.read_text().splitlines()[0]
+                if case == 'no hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case == 'changed':
+                    (site / rel).write_bytes(b'echo other\n')
+                elif case in ('wrong size', 'no size'):
+                    record.write_text(row.rsplit(',', 1)[0] + (',1\n' if case == 'wrong size' else ',\n'))
+                elif case == 'script':
+                    record.write_text(row + '\n../../../bin/run,,\n')
+                elif case == 'other site':
+                    other = root / 'lib/python3.13/site-packages/other.dist-info'
+                    other.mkdir(parents=True)
+                    record.rename(other / 'RECORD')
+                elif case in ('linked record', 'linked folder'):
+                    link = record if case == 'linked record' else record.parent
+                    link.symlink_to(link.rename(repo / 'elsewhere'))
+                elif case == 'duplicate':
+                    record.write_text((row + '\n') * 2)
+                elif case == 'alias':
+                    record.write_text('../site-packages/' + row + '\n')
+                if case in ('script', 'plist', 'source', 'no size'):
+                    self.check_evaluation(self.entry(root))
+                else:
+                    needle = {'database': 'contains database', 'credential content': 'contains PEM private key'}.get(
+                        case, 'contains backup')
+                    self.check_evaluation(self.entry(root), needle)
+
     def test_names_backup_and_id_twins_still_refuse(self):
         cases = [
             ('id_rsa', 'better-sqlite3/id_rsa', 'contains secret (better-sqlite3/id_rsa)'),
