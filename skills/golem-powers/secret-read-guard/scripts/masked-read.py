@@ -67,6 +67,9 @@ SHAPES = re.compile("|".join([
     # A long random-looking word (letters AND digits), not a path segment.
     r"(?<![A-Za-z0-9_\-/.])(?=[A-Za-z0-9_\-]*[0-9])(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}(?![A-Za-z0-9_\-])",
 ]))
+ESCAPED_SEPARATOR = re.compile(
+    r"(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
+    r"|\\(?:[nrt]|u00(?:09|0a|0d|3d)|x(?:09|0a|0d|3d))|%(?:25){0,3}(?:09|0a|0d|3d)", re.I)
 NOT_TAG = r"(?!<redacted)"
 URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*:)([^@/\s]+)(@)")
 URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s'\"]+")
@@ -107,7 +110,16 @@ def mask_text(text):
     text = SCHEME.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = ASSIGN_SECRET.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = FLAG_THEN_VALUE.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
-    return SHAPES.sub(lambda m: redact(m.group(0)), text)
+    # Keep offsets identical so even the spelling of each separator survives.
+    view = ESCAPED_SEPARATOR.sub(lambda m: " " * len(m[0]), text)
+    if view == text:
+        return SHAPES.sub(lambda m: redact(m.group(0)), text)
+    parts = []
+    start = 0
+    for match in SHAPES.finditer(view):
+        parts.extend((text[start:match.start()], redact(text[match.start():match.end()])))
+        start = match.end()
+    return SHAPES.sub(lambda m: redact(m.group(0)), "".join(parts) + text[start:])
 
 
 def mask_command_line(text):
