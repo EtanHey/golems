@@ -11252,6 +11252,26 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             venv = self.put_tree(self.home / 'py-twin/.venv', {'bin/id_tool.py': 'x'})
             self.assert_refused(self.entry(venv), 'contains secret (bin/id_tool.py)')
 
+    def test_names_db_script_in_dependency(self):
+        script = 'startVitestModuleRunner.DB-7oCpn.js'
+        modules = self.js_checkout('runner')
+        self.put_tree(modules, {'pkg/package.json': '{}', 'pkg/' + script: 'export {}'})
+        applied = self.apply_with([self.entry(modules)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(modules.exists())
+
+    def test_names_db_script_limits(self):
+        script = 'runner.db-hash.js'
+        for i, path in enumerate(('pkg/x.db-wal', 'pkg/x.db-shm', 'pkg/x.db-journal', 'pkg/x.db-old',
+                                  'pkg/' + script + '/child', 'pkg/token.db-hash.js', script)):
+            with self.subTest(path):
+                root = self.js_checkout(f'runner{i}')
+                self.put_tree(root, {'pkg/package.json': '{}', path: 'x'})
+                self.assert_refused(self.entry(root), 'contains database')
+        root = self.js_checkout('unsafe')
+        self.put_tree(root, {'pkg/package.json': '{}', 'pkg/' + script: self.KEY_PEM})
+        self.assert_refused(self.entry(root), 'contains PEM private key')
+
     def test_names_apply_removes_a_proven_node_modules(self):
         modules = self.node_modules_with_links('apply')
         applied = self.apply_with([self.entry(modules)])

@@ -396,6 +396,9 @@ and no other kind changes.
     `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
     them.
 
+  A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
+  inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
+
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.

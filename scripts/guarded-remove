@@ -1025,7 +1025,7 @@ class NameRules:
     def clear(self, rel, parts, info, name):
         """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
         ('credentials', 'certificate' or None). Raises Refused for a file in a cleared folder that is not code."""
-        # Only PLACE_PATTERNS and CERT_PATTERN are ever cleared. id_* would also clear the never-exempt key names
+        # id_* would also clear the never-exempt key names
         # (id_rsa*, id_ed25519*, ...), so a never-exempt name clears nothing.
         dirs, mode, folded = parts[:-1], info.st_mode, name.casefold()
         if stat.S_ISREG(mode) and info.st_nlink > 1:
@@ -1086,6 +1086,9 @@ class NameRules:
             return frozenset(), None
         lifted = self.holder(dirs, self.lifted) if self.lifted else None
         cleared, scan = set(), None
+        if not words and '.db-' in folded and folded.endswith(CODE_SUFFIXES) and self.in_package(dirs):
+            cleared.add('*.db-*')  # Only this pattern. A second deny match still refuses the file.
+            scan = 'credentials'
         if words or lifted:
             code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
             if code or self.index_record(dirs, name):
