@@ -2,7 +2,7 @@ import {
   closeSync, fsyncSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 export const PLAN_DIR = "_drive-filing";
@@ -33,15 +33,22 @@ function readJson(path) {
   throw new Error(`Cannot read the rollup record ${path}. Move it outside docs.local if it is a cut-off rollup-plan file (nothing has moved yet), otherwise restore a readable copy, then retry --apply.`);
 }
 
+const encode = (value) => JSON.stringify(value, null, 2) + "\n";
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+
 function save(path, value) {
-  writeFileSync(path, JSON.stringify(value, null, 2) + "\n", { flag: "wx", flush: true, mode: 0o600 });
+  writeFileSync(path, encode(value), { flag: "wx", flush: true, mode: 0o600 });
+}
+
+function replaceRecord(path, value) {
+  const staged = path + "." + randomUUID() + ".tmp";
+  save(staged, value);
+  renameSync(staged, path);
+  syncDir(dirname(path));
 }
 
 function saveProgress({ intent, progress }) {
-  const staged = intent.progressFile + "." + randomUUID() + ".tmp";
-  save(staged, progress);
-  renameSync(staged, intent.progressFile);
-  syncDir(dirname(intent.progressFile));
+  replaceRecord(intent.progressFile, progress);
 }
 
 const sibling = (planFile, type) => planFile.replace(/rollup-plan-([^/]+)$/, `rollup-${type}-$1`);
@@ -224,6 +231,17 @@ function openRecords(dir) {
   return records;
 }
 
+// A retry has no moves left, even when its inventory is identical. Check the
+// post-move scan and the published bytes separately before reusing the list.
+function published(dir, records, inventory) {
+  const pending = records[0].progress.pendingHandoff;
+  if (!pending || pending.inventory !== inventory
+    || !records.every(({ progress }) => progress.pendingHandoff?.hash === pending.hash)
+    || dirname(pending.path) !== dir || entry(pending.path)?.kind !== "file") return;
+  const bytes = readFileSync(pending.path);
+  if (digest(bytes) === pending.hash) return JSON.parse(bytes);
+}
+
 export function apply(args, buildPlan, operations) {
   const scanned = new Map();
   const plan = buildPlan(args, scanned);
@@ -249,13 +267,28 @@ export function apply(args, buildPlan, operations) {
     throw new Error(`The inventory changed during rollup. Check ${active.intent.progressFile} and retry --apply after edits stop.`);
   }
   const { intent } = active;
-  const handoff = { ...current, phase: "handoff", moves: plan.moves,
-    intentFile: intent.planFile, progressFile: intent.progressFile,
-    planFile: entry(intent.handoffFile) ? join(dir, `rollup-handoff-${newId(plan.now)}.json`) : intent.handoffFile,
-    reconciledIntents: records.map(({ intent: saved }) => ({ planFile: saved.planFile, progressFile: saved.progressFile })) };
-  handoff.totals.monthlyMoves = plan.moves.length;
-  save(handoff.planFile, handoff);
+  const inventory = digest(encode(current));
+  let handoff = published(dir, records, inventory);
+  if (!handoff) {
+    const path = entry(intent.handoffFile) ? join(dir, `rollup-handoff-${newId(plan.now)}.json`) : intent.handoffFile;
+    handoff = { ...current, phase: "handoff", moves: plan.moves,
+      intentFile: intent.planFile, progressFile: intent.progressFile, planFile: path,
+      reconciledIntents: records.map(({ intent: saved }) => ({ planFile: saved.planFile, progressFile: saved.progressFile })) };
+    handoff.totals.monthlyMoves = plan.moves.length;
+    const pendingHandoff = { path, inventory, hash: digest(encode(handoff)) };
+    for (const record of records) {
+      record.progress.pendingHandoff = pendingHandoff;
+      saveProgress(record);
+    }
+    const staged = path + "." + randomUUID() + ".tmp";
+    save(staged, handoff);
+    operations.renameExclusive(staged, path);
+  }
+  // Each list covers the entire repo. Switch the one current pointer before
+  // closing any intent, preserving older snapshots (including human edits).
+  replaceRecord(join(dir, "rollup-current.json"), { handoffFile: handoff.planFile });
   for (const record of records) {
+    delete record.progress.pendingHandoff;
     record.progress.complete = true;
     saveProgress(record);
     save(sibling(record.intent.planFile, "complete"), { handoffFile: handoff.planFile });
