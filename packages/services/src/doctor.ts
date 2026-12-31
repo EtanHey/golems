@@ -205,28 +205,42 @@ async function checkMLX() {
 }
 
 // Check 4: Launchd jobs
-async function checkLaunchd() {
-  // Map service names to their launchd label prefixes
-  const golems: Array<{ name: string; label: string }> = [
-  ];
-  const launchResult = runCommand("launchctl list 2>/dev/null | grep -E 'golem|zikaron' || true");
+export function checkLaunchd(
+  golems: Array<{ name: string; label: string }> = [],
+  run = runCommand,
+): CheckResult {
+  if (golems.length === 0) {
+    return {
+      name: "Launchd Jobs",
+      status: "warn",
+      message: "No jobs are expected, nothing checked",
+    };
+  }
+  const launchResult = run("launchctl list");
+  if (!launchResult.success) {
+    return {
+      name: "Launchd Jobs",
+      status: "warn",
+      message: "launchctl list failed, could not check jobs",
+    };
+  }
   const loadedOutput = launchResult.output;
 
   const missingServices = golems.filter((g) => !loadedOutput.includes(g.label));
 
   if (missingServices.length === 0) {
-    results.push({
+    return {
       name: "Launchd Jobs",
       status: "pass",
       message: `All ${golems.length} services loaded`,
-    });
+    };
   } else {
-    results.push({
+    return {
       name: "Launchd Jobs",
       status: "warn",
       message: `${missingServices.length}/${golems.length} not loaded: ${missingServices.map(s => s.name).join(", ")}`,
       fix: missingServices.map(s => `launchctl load ~/Library/LaunchAgents/${s.label}.plist`).join("\n  "),
-    });
+    };
   }
 }
 
@@ -577,7 +591,7 @@ async function main() {
   await checkOllama();
   await checkOllamaModel();
   await checkMLX();
-  await checkLaunchd();
+  results.push(checkLaunchd());
   await checkStateFile();
   await checkEnvFile();
   await checkSupabase();
