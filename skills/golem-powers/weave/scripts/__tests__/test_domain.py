@@ -32,12 +32,12 @@ class Domain(unittest.TestCase):
             aliases=["/legacy"], tools={"old_answers": "answers", "new_answers": "answers"},
             commands={"build": ["demo", "build"], "publish": ["demo", "publish"]})))
 
-    def cli(self, script, *args, code=0):
+    def cli(self, script, *args, code=0, error="invalid or incomplete domain inventory"):
         p = subprocess.run([sys.executable, SCRIPTS / script, *args], capture_output=True, text=True,
                            env=RedactedEnv(dict(os.environ, HOME=str(self.home))), timeout=15)
         self.assertEqual(p.returncode, code, p.stdout + p.stderr)
         if code == 2 and "--partition" in args:
-            self.assertEqual(p.stderr, "weave-run: invalid or incomplete domain inventory\n")
+            self.assertEqual(p.stderr, f"weave-run: {error}\n")
         return p
 
     def write(self, path, *records):
@@ -75,13 +75,13 @@ class Domain(unittest.TestCase):
         self.export.write_text(json.dumps(dict(schema_version=1, as_of=CUTOFF, sessions=list(extra))))
         return self.select()
 
-    def partition_discover(self, *extra, code=0, pin_args=None):
+    def partition_discover(self, *extra, code=0, pin_args=None, **kwargs):
         path = self.home / "subset.json"
         if pin_args is None:
             pin_args = ("--partition-sha256", hashlib.sha256(path.read_bytes()).hexdigest())
         return self.cli("weave-run.py", "discover", "--workdir", self.work,
                         "--domain-manifest", self.manifest, "--domain-config", self.config,
-                        "--partition", path, *extra, *pin_args, code=code)
+                        "--partition", path, *extra, *pin_args, code=code, **kwargs)
 
     def partition_ledger(self, clean, unmeasured=(), *, root_members=()):
         rows = []
@@ -296,6 +296,23 @@ class Domain(unittest.TestCase):
                 self.partition_discover("--t3-metadata", self.export, pin_args=args, code=2)
                 self.assertFalse(self.work.exists())
 
+    def test_partition_requires_exact_ready_status(self):
+        ledger = self.partition_fixture(export=False)
+        for status in ("hold", "Hold", "HOLD\u200b", "PENDING", "ready", "READY ", None):
+            with self.subTest(status=status):
+                self.write(self.home / "subset.json", dict(ledger, status=status))
+                label = ascii(status) if status is not None else "null"
+                self.partition_discover("--t3", "unavailable", code=2,
+                                        error=f"partition status must be READY, got {label}")
+                self.assertFalse(self.work.exists())
+
+    def test_partition_records_lowercase_pin(self):
+        self.partition_fixture(export=False)
+        pin = hashlib.sha256((self.home / "subset.json").read_bytes()).hexdigest()
+        self.partition_discover("--t3", "unavailable", pin_args=("--partition-sha256", pin.upper()))
+        result = json.loads((self.work / "corpus-manifest.json").read_text())
+        self.assertEqual(result["coverage"]["partition"]["sha256"], pin)
+
     def test_partition_requires_authorized_ledger(self):
         ledger = self.partition_fixture(export=False)
         for case, changes in {
@@ -315,7 +332,12 @@ class Domain(unittest.TestCase):
                 if case in ("missing authorization", "wrong case"):
                     del doc["reading_authorized"]
                 self.write(self.home / "subset.json", doc)
-                self.partition_discover("--t3", "unavailable", code=2)
+                error = "invalid or incomplete domain inventory"
+                if "status" not in doc:
+                    error = "partition status must be READY, got missing"
+                elif doc["status"] == "HOLD":
+                    error = "partition status must be READY, got 'HOLD'"
+                self.partition_discover("--t3", "unavailable", code=2, error=error)
                 self.assertFalse(self.work.exists())
 
     def test_partition_refuses_cut_manifest(self):

@@ -499,7 +499,7 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
         if _utc(document["cutoff"]) != cutoff:
             raise ValueError("partition cutoff mismatch")
         clean, counts = validate_partition(document, admitted, excluded_units, edges, cutoff)
-        receipt["partition"] = dict(counts, sha256=partition_sha256)
+        receipt["partition"] = dict(counts, sha256=partition_sha256.lower())
         if unavailable:
             receipt["tracking_only"] = "UNMEASURED"
         admitted = {key: admitted[key] for key in sorted(clean)}
@@ -507,6 +507,7 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
 
 
 def discover_domain(args):
+    from domain_partition import PartitionStatusError
     if args.exclude_self is not None:
         raise ValueError("--exclude-self is unsupported for domain discovery. Remove it or use time-window discovery.")
     try:
@@ -514,6 +515,8 @@ def discover_domain(args):
             args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,
             partition_sha256=args.partition_sha256, unavailable=args.t3 == "unavailable",
             claude_roots=args.claude_root)
+    except PartitionStatusError:
+        raise
     except SourceError:
         if args.partition is None:
             raise

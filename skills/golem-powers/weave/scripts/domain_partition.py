@@ -8,7 +8,7 @@ members across the family. Calls between admitted units must stay within
 one ledger family. Each clean session's partition_digest binds all primary
 ranges, including every fork, separately from any single-copy decoded_sha256.
 
-Required fields are reading_authorized (true), status (not HOLD), cutoff
+Required fields are reading_authorized (true), status (exactly READY), cutoff
 (the census instant), integer admitted, clean, deferred and unmeasured_inside,
 and ledger (one row per admitted unit).
 Rows carry unit (native unit_id), family, bucket (clean/deferred/unmeasured)
@@ -32,9 +32,21 @@ from condense import DiskState, claude_parent, events, native_key, obj, string, 
 from domain_source import decoded_records
 
 
+class PartitionStatusError(ValueError):
+    """A status diagnostic safe to show outside the inventory check."""
+
+
 def _ledger(document, admitted, graph):
-    status = string(document["status"])
-    if document["reading_authorized"] is not True or not status or status.strip() in ("", "HOLD"):
+    status = document.get("status")
+    if status != "READY":
+        if "status" not in document:
+            label = "missing"
+        elif isinstance(status, str):
+            label = ascii(status[:64])
+        else:
+            label = "null" if status is None else type(status).__name__
+        raise PartitionStatusError(f"partition status must be READY, got {label}")
+    if document["reading_authorized"] is not True:
         raise ValueError("partition reading not authorized")
     rows = document["ledger"]
     if not isinstance(rows, list):
