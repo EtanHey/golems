@@ -679,6 +679,11 @@ class Usage:
                 "unusable_last_usage_observations": self.unusable}
 
 
+def single_root(path):
+    """Treat repeated leading slashes as one without resolving any '..' components."""
+    return "/" + path.lstrip("/") if path.startswith("//") else path
+
+
 def metadata(record, meta, eras):
     p = obj(record.get("payload"))
     typ = record.get("type")
@@ -701,11 +706,12 @@ def metadata(record, meta, eras):
             eras.add("cmux-marker")
         for key in ("cwd", "repo", "git_branch", "worktree_path", "parent_session_id"):
             if meta[key] is None:
-                meta[key] = string(source.get(key))
+                value = string(source.get(key))
+                meta[key] = single_root(value) if value and key in ("cwd", "worktree_path") else value
         cwd = string(source.get("cwd"))
         if cwd:
             t3_root = Path.home() / ".t3/worktrees"
-            cwd_path = Path(os.path.normpath(cwd))
+            cwd_path = Path(os.path.normpath(single_root(cwd)))
             if t3_root in cwd_path.parents:
                 eras.add("t3-worktree-cwd")
                 relative = cwd_path.relative_to(t3_root)
@@ -1392,7 +1398,7 @@ class DomainRules:
         self.historical, self.timeless = [], []
         for entry in config["paths"] + config.get("aliases", []):
             raw, active = scoped_value(entry, "path", mac)
-            root = Path(raw).expanduser()
+            root = Path(single_root(raw)).expanduser()
             if not root.is_absolute() or ".." in root.parts:
                 raise ValueError("absolute domain path required")
             if isinstance(entry, dict) and entry.keys() - {"path"}:
@@ -1420,7 +1426,7 @@ class DomainRules:
         if not string(raw) or not raw.startswith(("/", "~/")) or ".." in Path(raw).parts:
             uncertainty.add("ambiguous_path")
             return False
-        path = Path(raw).expanduser()
+        path = Path(single_root(raw)).expanduser()
         scopes = [active for root, active in self.historical if path.is_relative_to(root)]
         if scopes:
             if any(active(start, end, until) for active in scopes):
