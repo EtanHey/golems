@@ -109,6 +109,56 @@ def patch_repo_layouts(base):
     return {"linked-worktree": linked, "clone-under-repo": outer / "inner"}
 
 
+class PolicyInputBudgetTests(unittest.TestCase):
+    limit = 1024 * 1024
+    size_reason = "BLOCKED: input too large to check. Please split the patch or retry a smaller tool call."
+    crash_reason = "Blocked: a golems safety check couldn't run. It crashed. Report this to the lead."
+    batch = json.dumps([{"tool_name": "Write", "cwd": str(ROOT),
+                         "tool_input": {"file_path": "notes.md", "content": "ok"}}])
+    events = {
+        "tmp-block": json.dumps(payload("echo ok")),
+        "merge-gate": json.dumps({"tool_name": "mcp__t3_code__pull_request_merge", "tool_input": {}}),
+        "--guardian-batch": batch,
+    }
+
+    def assert_denied(self, gate, raw, reason):
+        proc = run(gate, raw)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(json.loads(proc.stdout), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }})
+
+    def test_over_limit_reports_size(self):
+        for gate, raw in self.events.items():
+            with self.subTest(gate=gate):
+                self.assert_denied(gate, raw.ljust(self.limit + 1), self.size_reason)
+
+    def test_batch_cut_off_before_closing_bracket_reports_size(self):
+        raw = self.batch[:-1].ljust(self.limit + 1) + "]"
+        self.assert_denied("--guardian-batch", raw, self.size_reason)
+
+    def test_exact_limit_preserves_decision(self):
+        for gate, raw in self.events.items():
+            with self.subTest(gate=gate):
+                expected = run(gate, raw)
+                actual = run(gate, raw.ljust(self.limit))
+                self.assertEqual(actual.returncode, 0)
+                self.assertEqual(actual.stderr, "")
+                self.assertEqual(json.loads(actual.stdout), json.loads(expected.stdout))
+
+    def test_invalid_batch_shape_keeps_crash_reason(self):
+        for raw in ("{}", "[]", json.dumps([{}] * 65)):
+            with self.subTest(raw=raw):
+                self.assert_denied("--guardian-batch", raw, self.crash_reason)
+
+    def test_broken_json_keeps_crash_reason(self):
+        for gate in self.events:
+            with self.subTest(gate=gate):
+                self.assert_denied(gate, "[", self.crash_reason)
+
+
 class CodexPolicyHookTests(unittest.TestCase):
     def test_guardian_forwards_unchecked_path_reason(self):
         proc = run("git-guardian", payload("rm -f author/cards/*.md"))

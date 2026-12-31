@@ -505,11 +505,19 @@ def confirm_inputs(payload):
     return items
 
 
+def read_payload():
+    limit = 1024 * 1024
+    raw = sys.stdin.read(limit + 1)
+    # Check before parsing: the bounded read may end in the middle of JSON.
+    if len(raw) > limit:
+        raise InputTooLarge("payload budget exceeded")
+    return raw
+
+
 def guardian_batch():
     """Amortize imports, retaining the existing entry point for every write."""
-    raw = sys.stdin.read(1024 * 1024 + 1)
-    items = json.loads(raw)
-    if len(raw) > 1024 * 1024 or not isinstance(items, list) or not 1 <= len(items) <= 64:
+    items = json.loads(read_payload())
+    if not isinstance(items, list) or not 1 <= len(items) <= 64:
         raise ValueError("invalid policy batch")
     os.environ.pop("GIT_GUARDIAN_LIB", None)
     gate = load_parser(TARGETS["git-guardian"], "codex_guardian")
@@ -588,8 +596,6 @@ def t3_merge(raw, started):
     """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
     through human-confirm, a merge into the default branch needs the fresh green receipt
     an earlier merge-preflight call left; this never runs preflight itself."""
-    if len(raw) > 1024 * 1024:  # a complete event can end inside the limit, junk after it
-        raise ValueError("payload budget exceeded")
     p = json.loads(raw)
     if not T3_MERGE_TOOL.match(str(p.get("tool_name"))):  # not an object: .get raises, refused
         raise ValueError("invalid tool")
@@ -631,15 +637,13 @@ def evaluate():
     args = sys.argv[1:]
     gate = args[0] if args else None
     if gate == "merge-gate" and not args[1:]:
-        return t3_merge(sys.stdin.read(1024 * 1024 + 1), started)
+        return t3_merge(read_payload(), started)
     if gate not in TARGETS:
         raise ValueError("unknown gate")
     mode = args[1:]
     if mode and (gate != "m1-window-gate" or mode != ["--mode", "seat"]):
         raise ValueError("invalid gate mode")
-    raw = sys.stdin.read(1024 * 1024 + 1)
-    if len(raw) > 1024 * 1024:
-        raise ValueError("payload budget exceeded")
+    raw = read_payload()
     p = json.loads(raw)
     if not isinstance(p, dict) or p.get("tool_name") not in ("Bash", "apply_patch"):
         raise ValueError("invalid tool")
