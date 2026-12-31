@@ -11555,6 +11555,43 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 if path.parent.name.endswith('@@@1') and not any(path.parent.iterdir()):
                     path.parent.rmdir()
 
+    def test_names_swiftpm_collection_cache(self):
+        db = 'package-collection.db'
+        cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
+            db: b'SQLite format 3\0', db + '-wal': b'', db + '-shm': b'index'})
+        entry = self.entry(cache, 'cache')
+        preview = self.eligible(entry)
+        victim = cache / (db + '-shm')
+        before = victim.stat()
+        victim.write_bytes(b'other')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+        self.assertTrue(victim.exists())
+
+    def test_names_swiftpm_collection_limits(self):
+        db = 'package-collection.db'
+        cache = self.home / 'Library/Caches/org.swift.swiftpm'
+        for root, rel in ((cache, 'manifests/' + db), (cache, 'other.db'), (cache, db + '-journal'),
+                          (cache, db + '-wal'), (self.home / 'Library/Caches/Homebrew', db),
+                          (self.home / 'Library/Caches/Homebrew/org.swift.swiftpm', db),
+                          (cache.parent, db)):
+            with self.subTest(root=root, rel=rel):
+                path = self.put_tree(root, {rel: b'SQLite format 3\0'}) / rel
+                self.assert_refused(self.entry(root, 'cache'), 'database' if root == cache or root.name == 'Homebrew'
+                                    else 'closed cache list')
+                path.unlink()
+        self.put_tree(cache, {db: b'handwritten text'})
+        self.assert_refused(self.entry(cache, 'cache'), 'missing SQLite header')
+        (cache / 'alias').hardlink_to(cache / db)
+        self.assert_refused(self.entry(cache, 'cache'), 'linked package collection file')
+        (cache / 'alias').unlink()
+        self.put_tree(cache, {db: b'SQLite format 3\0' + self.KEY_PEM})
+        self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key')
+        (cache / db).unlink()
+        (cache / db).symlink_to('absent')
+        self.assert_refused(self.entry(cache, 'cache'), 'contains database')
+
     def test_names_swiftpm_cache_own_manifest_index_passes(self):
         cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
             'manifests/manifest.db': b'SQLite format 3\x00', 'manifests/manifest.db-wal': b'',

@@ -213,11 +213,13 @@ PNPM_STORE = 'Library/pnpm/store/v11'
 # The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
 # Exact on-disk paths relative to the cache, regular files only; every other database name refuses.
 # pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install. SwiftPM keeps
-# its manifest-loading index in manifests/manifest.db (WAL mode) and rebuilds it on the next resolve.
+# its manifest-loading index in manifests/manifest.db and the package collection index at the cache root.
+COLLECTION_DB = 'package-collection.db'
 CACHE_OWN_DATABASES = {
     PNPM_STORE: frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
     'Library/Caches/org.swift.swiftpm': frozenset(('manifests/manifest.db', 'manifests/manifest.db-wal',
-                                                   'manifests/manifest.db-shm')),
+                                                   'manifests/manifest.db-shm', COLLECTION_DB,
+                                                   COLLECTION_DB + '-wal', COLLECTION_DB + '-shm')),
 }
 # A pnpm content file is files/<2 hex>/<126 hex>[-exec]: the bucket and the name spell its sha512.
 PNPM_BUCKET = re.compile('[0-9a-f]{2}')
@@ -2052,6 +2054,8 @@ def scan_stream(fd, name, info, rel, kind, package_path=None):
             if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or unlink_key(now) != unlink_key(info):
                 raise changed
             while chunk := handle.read(SCAN_CHUNK):
+                if not total and kind == 'cache' and rel == COLLECTION_DB and not chunk.startswith(b'SQLite format 3\0'):
+                    raise Refused(f'contains database ({rel}): missing SQLite header')
                 digest.update(chunk)
                 if package_hash is not None:
                     package_hash.update(chunk)
@@ -2238,6 +2242,14 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                     clone_modules.setdefault(root, rel)
             label = content_deny(name, ancestors + tuple(folders), info, labels, skip | cleared, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
+                if rel.startswith(COLLECTION_DB) and info.st_nlink != 1:
+                    raise Refused(f'contains database ({rel}): linked package collection file')
+                if rel == COLLECTION_DB and info.st_size < 16:
+                    raise Refused(f'contains database ({rel}): missing SQLite header')
+                if rel.startswith(COLLECTION_DB) and rel != COLLECTION_DB and (
+                        not names or COLLECTION_DB not in names.proofs):
+                    # walk_fd visits the regular index before either sidecar, in stored spelling.
+                    raise Refused(f'contains database ({rel}): missing package collection index')
                 label = None
                 if names:  # the SwiftPM cache's own index: an exact-path lift, so read, bound and Git-checked too
                     scan = names.lift_exact(rel, scan)
