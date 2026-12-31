@@ -101,13 +101,15 @@ function createBackup(file, suffix, create) {
 }
 
 function moveAside(file) {
-  if (lstatSync(file).isDirectory()) {
+  const kind = lstatSync(file);
+  if (kind.isDirectory()) {
     // Reserve an empty directory exclusively before renaming over our own slot.
     const name = createBackup(file, "", at => mkdirSync(at, { mode: 0o700 }));
     renameSync(file, name);
     return name;
   }
-  const name = createBackup(file, "", at => linkSync(file, at));
+  // macOS hard-links a symlink's target, so copy the symlink itself.
+  const name = createBackup(file, "", at => kind.isSymbolicLink() ? symlinkSync(readlinkSync(file), at) : linkSync(file, at));
   unlinkSync(file);
   return name;
 }

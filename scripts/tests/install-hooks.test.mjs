@@ -1135,6 +1135,8 @@ test("pin checks: a symlink to a non-Git release still follows first-install han
   const result = run(fx, "--apply");
   expect([result.status, result.out]).toEqual([0, expect.stringContaining("moved aside")]);
   expect(readFileSync(fx.pin, "utf8").trim()).toBe(fx.first);
+  const aside = readdirSync(path.dirname(live(fx))).filter(name => name.startsWith("hooks-live.bak-"));
+  expect(aside.map(name => readlinkSync(path.join(path.dirname(live(fx)), name)))).toEqual([source]);
 });
 
 test("--update moves the pin to a new sha and re-locks; nothing else moves it", () => {
