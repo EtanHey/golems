@@ -31,7 +31,8 @@ const clips=story.scenes.map(s=>{
  // Join the turns into one scene track; each turn's words shift by the measured length of the turns before it.
  let offset=0;const words=[],turnStarts=[];
  for(const t of turns){turnStarts.push(offset);for(const w of t.words)words.push({word:w.word,start:w.start+offset,end:w.end+offset});offset+=t.duration}
- const rate=rateOf(turns[0].audio),track=join(audioDir,s.id+'.mp3');
+ // ffmpeg 9.1 writes a wrong start delay into MP3 files of 24 kHz and below, which moves every cue by 22 ms.
+ const rate=48000,track=join(audioDir,s.id+'.mp3');
  const inputs=turns.map((_,i)=>`[${i}:a]aformat=sample_rates=${rate}:channel_layouts=mono[a${i}]`).join(';');
  execFileSync('ffmpeg',['-v','error','-y',...turns.flatMap(t=>['-i',t.audio]),'-filter_complex',`${inputs};${turns.map((_,i)=>`[a${i}]`).join('')}concat=n=${turns.length}:v=0:a=1`,'-c:a','libmp3lame','-b:a','128k','-write_xing','1',track]);
  // The concat filter keeps every decoded sample; refuse a track whose decoded length drifts from its cues.
