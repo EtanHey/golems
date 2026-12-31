@@ -11654,6 +11654,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertFalse(root.exists())
 
+    def test_names_next_page_in_cleared_subfolder_refuses(self):
+        root = self.js_checkout('nested-page', '.next')
+        package = 'server/app/node_modules/pkg'
+        page = package + '/tokens/password.html'
+        self.put_tree(root, {package + '/package.json': '{}', page: 'page'})
+        self.assert_refused(self.entry(root), f'and {page} is not one')
+
     def test_names_next_pages_limits(self):
         for i, path in enumerate(('static/password.html', 'server/password.html', 'server/app/token.json',
                                   'server/pages/token.txt', 'server/app/token.env', 'server/app/token',
