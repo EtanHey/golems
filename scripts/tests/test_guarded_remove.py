@@ -4300,6 +4300,95 @@ class GuardedRemoveTests(unittest.TestCase):
     def t3_scratch_worktree(self, home=None):
         self.scratch_worktree(parent='.t3/worktrees/project', home=home)
 
+    def t3_build(self, repo):
+        (repo / '.gitignore').write_text('docs.local/\n')
+        site = repo / 'docs.local/w29/1'
+        self.put_tree(site, {'package.json': '{}', '.next/BUILD_ID': 'fixture'})
+        return site / '.next'
+
+    def test_t3_build_next_removes_only_the_output(self):
+        self.t3_scratch_worktree(home=self.home)
+        other = self.add_worktree(self.home / '.t3/worktrees/group/id/repo').parent
+        for repo in (self.repo, other, self.main_checkout):
+            with self.subTest(repo=repo.name):
+                target = self.t3_build(repo)
+                result = self.apply_with([self.entry(target)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(target.exists())
+                self.assertEqual((target.parent / 'package.json').read_text(), '{}')
+
+    def test_t3_build_next_requires_registered_checkout(self):
+        self.t3_scratch_worktree(home=self.home)
+        root = self.home / '.t3/worktrees'
+        fake = self.put_tree(root / 'project/fake', {'.git': 'synthetic'})
+        main = root / 'project/main'
+        self.fixture_git('init', '-q', main)
+        for repo, reason in (
+                (fake, 'expected a readable linked worktree'),
+                (main, 'expected a readable linked worktree'),
+                (self.add_worktree(root / 'shallow').parent, 'a checkout directly'),
+                (self.add_worktree(root / 'a/b/c/deep').parent, 'expected a readable linked worktree'),
+                (self.add_worktree(self.repo / 'child').parent, 'target belongs to a nested Git checkout')):
+            with self.subTest(repo=repo.name):
+                self.assert_refused(self.entry(self.t3_build(repo)), 'build-output: ' + reason)
+        target = self.t3_build(self.repo)
+        gitdir = Path(self.repo_git('rev-parse', '--absolute-git-dir').decode().strip())
+        (gitdir / 'gitdir').write_text(str(fake / '.git') + '\n')
+        self.assert_refused(self.entry(target), 'build-output: worktree gitdir backlink does not match')
+
+    def test_t3_build_next_rechecks_registration_before_unlink(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        gitdir = Path(self.repo_git('rev-parse', '--absolute-git-dir').decode().strip())
+        late = self.during_removal(self.module, 'tree_identity', 1, (gitdir / 'gitdir').unlink)
+        self.assert_kept(self.entry(target), late, 'build-output: worktree gitdir backlink does not match')
+        self.assertTrue((target / 'BUILD_ID').exists())
+
+    def test_t3_build_next_keeps_build_checks(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        row = self.entry(target)
+        manifest = target.parent / 'package.json'
+        child = target / 'BUILD_ID'
+        with self.subTest('manifest'):
+            manifest.unlink()
+            self.assert_refused(row, 'nothing beside this .next')
+        manifest.write_text('{}')
+        with self.subTest('visible'):
+            (self.repo / '.gitignore').write_text('')
+            self.assert_refused(row, 'holds files Git does not ignore')
+        (self.repo / '.gitignore').write_text('docs.local/\n')
+        with self.subTest('key in an ordinary file'):
+            child.write_bytes(self.KEY_PEM)
+            self.assert_refused(row, 'contains PEM private key')
+        child.write_text('fixture')
+        with self.subTest('busy'):
+            self.stub('lsof', 'exit 0')
+            self.assert_refused(row, 'busy: a process has a file open')
+        self.stub('lsof', 'exit 1')
+        with self.subTest('tracked'):
+            self.repo_git('add', '-f', str(child))
+            self.assert_refused(row, 'Git tracks files in this .next')
+
+    def test_t3_build_next_refuses_links_roots_and_other_outputs(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        self.assert_refused(self.entry(self.repo), 'protected root ~/.t3')
+        for name in ('node_modules', '.venv', '.build', 'dist', '.build.noindex', '.build.noindex/.next'):
+            with self.subTest(name=name):
+                folder = target.parent / name
+                folder.mkdir(parents=True)
+                self.assert_refused(self.entry(folder), 'only .next')
+        alias = self.repo / 'alias'
+        alias.symlink_to(self.t3_build(self.main_checkout).parent)
+        link = self.repo / '.next'
+        link.symlink_to(target)
+        for path in (alias / '.next', link):
+            with self.subTest(path=path):
+                self.assert_refused(self.entry(path), 'path is a symlink or is reached through one')
+        self.fixture_git('init', '-q', target)
+        self.assert_refused(self.entry(target), 'path is a Git repository root')
+
     def test_t3_scratch_previews_a_directory_and_file(self):
         self.t3_scratch_worktree()
         for path in (self.scratch, self.scratch / 'note'):

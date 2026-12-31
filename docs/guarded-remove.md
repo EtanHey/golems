@@ -94,7 +94,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. For build output inside a worktree, `scripts/trim-builds` remains the route. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache allows its two regular indexes `manifests/manifest.db` and `package-collection.db` and their `-wal` and `-shm` files at those exact paths only. The collection sidecars require the main index. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
@@ -372,6 +372,13 @@ A `node_modules` or `.next` must also be one that an install or build makes agai
 - Git lists no unignored file in the folder, and it ignores the folder;
 - a manifest or lockfile sits beside it as a regular file: `package.json`, `package-lock.json`,
   `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`.
+
+Under `~/.t3`, only a `.next` directory can use this rule. At preview and again before removal,
+the remover checks both directions of the [worktree registration](#worktree-scratch) in either
+supported T3 layout. The checkout containing the build must be that same linked worktree.
+A main checkout, an intervening checkout or a symlink in the path fails the check.
+The remover also scans every regular file in this output for credentials and binds the contents
+to the preview. A `.next` directly under `.build.noindex` cannot qualify through the SwiftPM rule.
 
 ## Names judged by place (`build-output` and `cache`)
 
@@ -1584,7 +1591,8 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
-  Exceptions under `~/.t3` are eligible [worktree scratch](#worktree-scratch) and
+  Exceptions under `~/.t3` include eligible [worktree scratch](#worktree-scratch),
+  [`.next` builds](#node_modules-and-next-must-be-regenerable) and
   [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);

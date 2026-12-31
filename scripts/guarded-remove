@@ -1340,6 +1340,11 @@ def validate_entry(entry, home):
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
             if root == '.t3' and in_t3_worktrees(rel):
+                if kind == 'build-output':
+                    if target.name == '.next' and not noindex_build(target):
+                        continue
+                    raise Refused('build-output: path is inside protected root ~/.t3. This rule allows only .next '
+                                  'folders in registered T3 worktrees, excluding SwiftPM build folders.')
                 # The runtime suffix itself cannot supply the project or worktree ID.
                 if kind in SCRATCH_KINDS or (kind == 'runtime-copy' and 'vite-plus' in rel.parts[4:]):
                     continue
@@ -2186,7 +2191,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     (unlink_key, sha512)}), 'digest' (NameRules.finish), 'cleared' (the rels it newly clears) and 'compiled' (the names
     of the compiler products among them)."""
     root_info = bound.info
-    ancestors = bound.target.relative_to(home).parts
+    relative = bound.target.relative_to(home)
+    ancestors = relative.parts
+    t3_next = name_rules == 'build-output' and bound.name == '.next' and in_t3_worktrees(relative)
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
     names = None
@@ -2265,6 +2272,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             cleared, scan = frozenset(), None
             if names and (clone_modules is None or 'node_modules' in parts[:-1]):
                 cleared, scan = names.clear(rel, parts, info, name)
+                if t3_next and stat.S_ISREG(mode):
+                    # This protected tree needs a content proof even for an innocuous name.
+                    scan = scan or 'credentials'
                 if clone_modules is not None and (cleared or scan):
                     # Even an empty cleared folder needs an install proven by clone_files after Git metadata checks.
                     root = '/'.join(parts[:parts.index('node_modules') + 1])
@@ -3058,11 +3068,16 @@ def noindex_build(target):
     return target.parent.name == NOINDEX or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts)
 
 
-def decide_build_output(target):
+def decide_build_output(target, home=None):
     """Every quick question about a build-output row that its own files do not settle, asked at preview and again
     right before the removal. The folder sits in a Git checkout, and no enclosing checkout tracks a file in it. Git
     also ignores a node_modules, a .next or a folder in .build.noindex, and lists no file inside it. The first two can
     be made again: a manifest or lockfile (JS_MANIFESTS) sits beside them. The last sits at the checkout's top."""
+    if home is not None and target.name == '.next':
+        with refusals_name('build-output'):
+            repo = t3_scratch_checkout(home, target.relative_to(home))
+            if repo is not None:
+                registered_worktree(target, repo)
     noindex, regenerable = noindex_build(target), target.name in REGENERABLE_OUTPUT
     name = 'folder' if noindex else target.name
     hint = (f'{NOINDEX} must sit at the top of a Git checkout' if noindex else
@@ -4537,8 +4552,8 @@ def one_bytecode_file(bound):
             and bound.target.parent.name == '__pycache__')
 
 
-def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
-    """Confirm registration, index/status and ancestry using only local Git metadata."""
+def registered_worktree(target, t3_repo):
+    """Require the containing checkout and the main checkout to agree on the linked worktree."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
         repo = Path(os.fsdecode(top))
@@ -4560,7 +4575,12 @@ def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
     record = next((row.split(b'\0') for row in linked if row.split(b'\0', 1)[0] == record_path), ())
     if not record or any(line == b'prunable' or line.startswith(b'prunable ') for line in record):
         raise Refused('worktree-scratch: target is not in a registered linked worktree')
+    return repo, record
 
+
+def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
+    """Confirm registration, index/status and ancestry using only local Git metadata."""
+    repo, record = registered_worktree(target, t3_repo)
     relative_path = target.relative_to(repo)
     if ignored_eval:
         if len(relative_path.parts) != 4 or relative_path.parts[:2] != ('docs.local', 'evals'):
@@ -4662,7 +4682,7 @@ def bind_unused_scratch(target, home, *, ruled=False):
 
 @contextmanager
 def refusals_name(kind):
-    """The SCRATCH_KINDS share their checks, whose refusals start with worktree-scratch: name the row's kind."""
+    """Name the row's kind when reusing worktree-scratch checks."""
     try:
         yield
     except Refused as error:
@@ -7037,7 +7057,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                     noindex_parent(bound, home)
                 build, own_databases, store_proof, name_out = None, frozenset(), None, {}
                 if entry['kind'] == 'build-output':
-                    top = decide_build_output(target)
+                    top = decide_build_output(target, home)
                 if entry['kind'] == 'codeql-database':
                     result['proof_sha256'], _ = codeql_proof(bound)
                 plain = False
@@ -7382,7 +7402,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         if entry['kind'] == 'build-output':
             if compiled and (lost := compiled - compiler_products(target)):
                 raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
-            top = decide_build_output(target)
+            top = decide_build_output(target, home)
             if plain_swift:
                 ignored_output(top, target, target.name)
         if cleared:
