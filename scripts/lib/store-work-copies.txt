@@ -1,2 +1,11 @@
 Library/Caches/brainlayer-mask3
 Library/Caches/brainlayer-mask4
+Library/Caches/brainlayer-live2018
+Library/Caches/brainlayer-reh2018
+Library/Caches/brainlayer-reh2017
+Library/Caches/brainlayer-replay1
+Gits/brainlayer/.build.noindex/try2024
+Gits/brainlayer/.build.noindex/scrub-copy
+.t3/worktrees/Gits/t3-c8be3939-c113ecb9d736ac6e/brainlayer/.build.noindex/scrub-copy
+.t3/worktrees/Gits/t3-5f467d4d-bac7442acf8935a4/brainlayer/.build.noindex/scrub-copy
+.t3/worktrees/Gits/t3-a6e6401d-b8d26607365852d9/brainlayer/.build.noindex/scrub-copy
