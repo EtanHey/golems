@@ -182,6 +182,22 @@ class Domain(unittest.TestCase):
                     session, = manifest["sessions"]
                     self.assertEqual(session["src"], str(self.c / "keep.jsonl"))
 
+    def test_tracking_alias_respects_census_mac(self):
+        self.x.mkdir(parents=True)
+        config = json.loads(self.config.read_text())
+        config["aliases"] = [dict(path="/legacy", mac="east")]
+        self.write(self.config, config)
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
+            dict(provider="claude", session_id="other", tracked=[dict(path="/legacy", start=START)])]))
+        self.write(self.c / "other.jsonl", dict(type="user", sessionId="other", timestamp=END, cwd="/other"))
+        self.write(self.c / "keep.jsonl", dict(type="user", sessionId="keep", timestamp=END, cwd="/plugin"))
+        self.assertIs(self.select()["complete"], True)
+        self.assertEqual([u["copies"][0]["src"] for u in self.rows()], [str(self.c / "keep.jsonl")])
+        self.discover()
+        self.write(self.c / "keep.jsonl", dict(type="user", sessionId="keep", timestamp=END, cwd="/other"))
+        self.assertEqual(self.select()["groups"], [])
+        self.discover()
+
     def test_untyped_child_uses_explicit_census_root(self):
         self.c = self.home / "custom"
         self.x.mkdir(parents=True)

@@ -1879,7 +1879,7 @@ def domain_census(args, roots, out, stage, state):
     valid = not counts["parse_errors"]
     unmatched = tracked.keys() - grouped.keys()
     future = sum(bool(outside_dates.get(key)) for key in unmatched)
-    coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
+    coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, mac=args.mac, **counts,
                     complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
                     and not counts["unresolved_edges"] and not outside and not unmatched,
                     unresolved_edge_reasons=dict(sorted(unresolved.items())), reconciliation_required=True,

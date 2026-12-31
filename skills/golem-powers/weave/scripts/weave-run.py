@@ -101,7 +101,7 @@ def _unique_fields(pairs):
 
 def _tracking_evidence(metadata, config, receipt, cutoff):
     """Index every export key, intersecting half-open folder and domain intervals."""
-    from condense import native_key
+    from condense import native_key, scoped_value
 
     domain = json.loads(config.read_text(), object_pairs_hook=_unique_fields)
     if (type(domain["schema_version"]) is not int or domain["schema_version"] != 1 or
@@ -127,8 +127,17 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
             raise ValueError("invalid export identity")
         return native_key(row["provider"], row["session_id"], row.get("agent_id"))
 
-    roots = [interval(entry if isinstance(entry, dict) else {"path": entry})
-             for entry in domain["paths"] + domain.get("aliases", [])]
+    # Older inventories identify the host only in admitted groups.
+    mac = receipt.get("mac")
+    if receipt["groups"]:
+        mac = receipt["groups"][0]["mac"] if mac is None else mac
+        if any(group["mac"] != mac for group in receipt["groups"]):
+            raise ValueError("inconsistent domain host")
+    roots = []
+    for entry in domain["paths"] + domain.get("aliases", []):
+        spec = entry if isinstance(entry, dict) else {"path": entry}
+        active = scoped_value(spec, "path", mac)[1] if mac is not None else None
+        roots.append((*interval(spec), active))
     if metadata is None:
         return {}, {}
     export = json.loads(metadata.read_text(), object_pairs_hook=_unique_fields)
@@ -149,12 +158,12 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
             path, start, end = interval(folder)
             if start is None or folder.keys() - {"path", "start", "end"}:
                 raise ValueError("invalid tracking folder")
-            for root, lower, upper in roots:
+            for root, lower, upper, active in roots:
                 if not path.is_relative_to(root):
                     continue
                 lo = max(start, lower) if lower else start
                 hi = min(end, upper) if end and upper else end or upper
-                if lo < cutoff and (hi is None or lo < hi):
+                if lo < cutoff and (hi is None or lo < hi) and (active is None or active(lo, lo)):
                     intervals.append((lo, hi))
     return tracking, delegates
 
