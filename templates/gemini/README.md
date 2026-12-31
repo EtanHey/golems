@@ -112,6 +112,10 @@ and folders outside Git keep the usual rules. `--force-repo <registered-name>`
 allows that destination through content and Git visibility checks. If Git
 cannot answer, even a forced write gets `REVIEW-VISIBLE` and a reason on stderr.
 
+Repeat `--exclude-repo <registered-name>` to leave projects and their aliases
+untouched (`SKIP-EXCLUDED`). Exclusion takes precedence over a forced alias.
+Unknown names and using the same name for both options stop the run.
+
 Missing repos and symlinked repo context or parents get per-repo skip
 rows. Registry aliases for one destination are deduplicated; a force on any
 alias applies to that destination. Device boot descriptions, bootstrap paths,

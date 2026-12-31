@@ -92,6 +92,28 @@ def test_git_allowed_writes(tmp_path, monkeypatch, case):
         assert snapshot(repo)[1] == before[1]
 
 
+@pytest.mark.parametrize("case", ["repeat", "unknown", "conflict"])
+def test_exclude_repo(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text("GEMINI.md\n")
+    registry.write_text(json.dumps({"projects": {n: {"path": str(repo)}
+                                                 for n in ("alias", "example", "second")}}))
+    args = {"repeat": ["--exclude-repo", "second"], "unknown": ["--exclude-repo", "unknown"],
+            "conflict": ["--force-repo", "example"]}[case]
+    before = snapshot(repo)
+    result = run(home, registry, "--apply", "--exclude-repo", "example", *args)
+    assert snapshot(repo) == before
+    if case == "repeat":
+        assert result.returncode == 0
+        for name in ("alias", "example", "second"):
+            assert f"{name}\tSKIP-EXCLUDED\t" in result.stdout
+    else:
+        assert result.returncode == 2 and not (home / ".gemini").exists()
+        assert ("must exist" if case == "unknown" else "both") in result.stderr
+
+
 def test_dry_run_and_apply_are_separate_and_idempotent(tmp_path):
     home, repo, registry = fixture(tmp_path)
     assert run(home, registry).returncode == 0
