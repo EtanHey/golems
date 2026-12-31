@@ -84,6 +84,31 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {})
 
+    def test_finds_pr_proof_in_linked_worktree(self):
+        linked = self.repo / "PR [123]\ncheckout"
+        run(["git", "worktree", "add", "--detach", str(linked)], self.repo).check_returncode()
+        (linked / "src").mkdir()
+        (linked / "src/daemon.ts").write_text("change\n")
+        run(["git", "add", "src/daemon.ts"], linked).check_returncode()
+        run(["git", "commit", "-m", "change daemon"], linked).check_returncode()
+        sha = run(["git", "rev-parse", "HEAD"], linked).stdout.strip()
+        self.gh.write_text(
+            "#!/bin/sh\n"
+            'case "$2" in\n'
+            "  diff) echo src/daemon.ts ;;\n"
+            f"  view) echo {sha} ;;\nesac\n"
+        )
+        verified = linked / ".verified"
+        verified.mkdir()
+        artifact = verified / f"verified-runtime-pr-{sha[:7]}.txt"
+        artifact.write_text(f"Verified-Runtime: {sha[:7]}\n")
+        command = "gh pr merge 123 --squash"
+        self.assertEqual(self.invoke(command).returncode, 2)
+        artifact.write_text(f"Verified-Runtime: {sha}\n")
+        self.assertEqual(self.invoke(command).returncode, 0)
+        linked.rename(self.repo / "moved")
+        self.assertEqual(self.invoke(command).returncode, 2)
+
     def test_allows_admin_merge_when_branch_does_not_touch_daemon_files(self):
         self.commit_file("docs/readme.md")
 

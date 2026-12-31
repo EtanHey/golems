@@ -11,7 +11,6 @@ import sys
 _HOOK_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != _HOOK_DIR] + [_HOOK_DIR]
 
-import glob
 import json
 import os
 import shlex
@@ -194,15 +193,24 @@ def pr_changed_files(root: Path, selector: str, target: str | None = None) -> tu
 def has_runtime_artifact(root: Path, sha: str) -> bool:
     if not sha:
         return False
-    short = sha[:7]
-    verified_dir = root / ".verified"
-    candidates = glob.glob(str(verified_dir / f"verified-runtime-*-{short}.txt"))
-    candidates.extend(glob.glob(str(verified_dir / "verified-runtime-*.txt")))
+    try:
+        result = run(["git", "worktree", "list", "--porcelain", "-z"], root)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
     marker = f"Verified-Runtime: {sha}"
-    for candidate in candidates:
+    for field in result.stdout.split("\0"):
+        if not field.startswith("worktree "):
+            continue
+        verified = Path(field.removeprefix("worktree ")) / ".verified"
         try:
-            if marker in Path(candidate).read_text():
-                return True
+            for candidate in verified.glob("verified-runtime-*.txt"):
+                try:
+                    if marker in candidate.read_text():
+                        return True
+                except (OSError, UnicodeError):
+                    continue
         except OSError:
             continue
     return False
