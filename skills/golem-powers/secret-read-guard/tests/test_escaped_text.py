@@ -20,3 +20,12 @@ def test_readable_text_preserves_separators():
         actual = reader["mask_text"](sep + value + " end")
         if actual != sep + reader["redact"](value) + " end":
             raise AssertionError("unexpected mask or changed surrounding text")
+
+
+def test_write_keeps_rule_name():
+    judge = runpy.run_path(str(GUARD / "hooks/secret_write.py"))["credential_kind"]
+    value = sample()
+    kind = judge(value)
+    assert kind
+    for sep in SEPARATORS:
+        assert judge(sep + value) == kind

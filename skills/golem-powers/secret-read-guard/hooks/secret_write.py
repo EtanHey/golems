@@ -276,10 +276,25 @@ def _jwt_shaped(value: str) -> bool:
     return len(parts) == 3 and parts[0].startswith("eyJ")
 
 
+_ESCAPED_SEPARATOR = re.compile(
+    r"(?:(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
+    r"|\\(?:[nrt]|u00(?:09|0a|0d|3d)|x(?:09|0a|0d|3d))|%(?:25){0,3}(?:09|0a|0d|3d))"
+    r"(?=[a-z0-9_-]{12}|bearer\s)", re.I)
+
+
 def credential_kind(text: str) -> str | None:
     """The kind of the first real-looking credential in `text`, never the value."""
     if not text:
         return None
+    kind = _credential_kind(text)
+    if kind or not ("\\" in text or "%" in text or "\x1b" in text):
+        return kind
+    # Retry only where a separator precedes a possible token or scheme.
+    view = _ESCAPED_SEPARATOR.sub(" ", text)
+    return _credential_kind(view) if view != text else None
+
+
+def _credential_kind(text: str) -> str | None:
     kind = secret_values.find_value_kind(text)
     if kind:
         return kind
