@@ -113,6 +113,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
 | `source-copy` | One ignored [unpacked copy of known commits](#source-copy) below a checkout's `.build.noindex/` or `.build/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
+| `identical-copy` | One ignored [folder of duplicates](#identical-copy) directly under `docs.local/` or `.build.noindex/`. Every file has an identical copy in a folder you keep. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -1238,6 +1239,53 @@ commits its files come from.
 
 Receipts add `commits` and `saved_to`, which say how to make the copy again.
 
+## `identical-copy`
+
+Use this when you keep one build and want to remove an older one. A file can
+change names between builds. If a file exists only in the older build, save it
+yourself first, keeping its relative path.
+
+```json
+[{
+  "kind": "identical-copy",
+  "path": "/Users/<you>/work/project/docs.local/old",
+  "kept": "/Users/<you>/work/project/docs.local/current",
+  "saved_to": "/Users/<you>/work/project/docs.local/edits/old",
+  "reason": "The current build and saved edits cover the old build",
+  "authority": "Example owner decision, row 6"
+}]
+```
+
+- **Choose one folder.** `path` must be a direct child of `docs.local` or
+  `.build.noindex` at the top of its nearest Git checkout. That checkout must
+  ignore the folder. No enclosing checkout may track anything in it. You must
+  own the whole tree on one device. Git metadata, special files and second
+  hard links refuse the row.
+- **Name what stays.** `kept` must be a real folder below either of those two
+  parents in the same checkout. Omit `saved_to` if you have no separate edits.
+  When present it must be a real folder outside temporary storage. Neither
+  proof folder can be a manifest target, contain one or sit inside one.
+  A conflict between rows refuses both. The remover writes to neither folder.
+- **Check the files.** A regular file must match a different inode by size
+  and SHA-256 anywhere in `kept`, or at the same relative path in `saved_to`.
+  A symlink needs a symlink with exactly the same target text at the same
+  relative path in either folder. Links are never followed. A refusal gives
+  the count and first five paths without a match.
+- **Limits.** The old folder and the kept folder each allow up to 50,000
+  entries and 8 GiB of regular file contents. Rows can share `kept`. The
+  remover hashes it once per run. The name lists apply to the names of
+  `path` and `kept`. Proven files may have listed names. Session history
+  still refuses, as do open files, running programs and the extended
+  attributes refused by [source-copy](#source-copy).
+- **After a stop.** Just before removing each file or link, the remover
+  checks the proof and the original again by device, inode, type, size,
+  modification time, change time and link count. A missing or changed file
+  stops the run. Restore the proof if needed, then preview and apply what
+  remains. Stop writers first. The [usual gap before unlink](#limits) applies.
+
+Receipts count files and symlinks together. When both folders have a match,
+the file counts once under `kept_files`.
+
 ## `model-graph`
 
 TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
@@ -1875,6 +1923,7 @@ empty unless that round found the exact authority line in the record.
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
 `archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
 `source-copy` adds `commits` and `saved_to`;
+`identical-copy` adds `kept`, `saved_to`, `kept_files` and `saved_files`.
 `moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
