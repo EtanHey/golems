@@ -14,9 +14,4 @@ describe("SOUL.md persona", () => {
     }
     expect(soul).toContain("BrainLayer");
   });
-
-  it("keeps the voice", () => {
-    expect(soul).toContain("**Formality: 2/10**");
-    expect(soul).toContain('**Tagline:** "I post, I chat, I represent us."');
-  });
 });

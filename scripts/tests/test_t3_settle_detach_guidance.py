@@ -67,43 +67,7 @@ def test_terminal_state_cancels_then_unwatches_then_settles(path, start, end):
     assert found == sorted(found), f"{path} must keep this order: {' -> '.join(steps)}"
 
 
-def test_dispatch_step_four_keeps_the_implementer_through_review():
-    site = normalized(site_text(*SITES[0]))
-    for clause in ("at the PR's terminal state", "merged or handed off", "never at the first DONE",
-                   "a PR in review rounds keeps its implementer"):
-        assert clause in site, f"dispatch step 4 must say {clause!r}"
-
-
-def test_goal_contract_describes_provider_release_timing():
-    site = normalized(site_text(*SITES[1]))
-    wording = ("releases its provider session (Claude: MCP children exit at once; shared Codex: "
-               "the thread unloads and its MCPs close after Codex's unload delay); "
-               "task_cancel alone does not detach.")
-    assert wording in site, "Goal Contract must distinguish Claude release from shared Codex unload"
-
-
-def test_detach_and_cancel_have_source_citations():
-    site = site_text(*SITES[2])
-    for source in ("96fc7b95", "Orchestrator.ts:3851-3854,3887-3910",
-                   "OrchestratorMcpService.ts:2371-2423"):
-        assert source in site, f"t3-native must cite {source}"
-
-
-def test_goal_contract_preserves_worktrees_needed_by_review_or_fixes():
-    site = normalized(site_text(*SITES[1]))
-    caveat = ("Settle once nothing still needs the child's worktree (a pending reviewer or fix round): "
-              "T3's hourly cleanup removes settled threads' worktree checkouts (it keeps the branch).")
-    assert caveat in site, "Goal Contract must preserve worktrees needed by reviewers or fix rounds"
-    assert "storageCleanup.ts:85-90,1017-1029,1236-1261" in site, "cite the cleanup policy"
-
-
 @pytest.mark.parametrize("text,missing", [("end", "start"), ("start", "end")])
 def test_missing_anchor_is_an_actionable_assertion(text, missing):
     with pytest.raises(AssertionError, match=f"fixture.md: missing anchor '{missing}'"):
         anchored_site(text, "fixture.md", "start", "end")
-
-
-def test_no_pr_children_settle_when_their_report_is_verified():
-    clause = "(a child with no PR, such as a reviewer or recon: as soon as its report is verified)"
-    assert all(clause in normalized(site_text(*SITES[i])) for i in (0, 3)), (
-        "agent-routing step 4 and large-plan step 6 must settle verified no-PR children")

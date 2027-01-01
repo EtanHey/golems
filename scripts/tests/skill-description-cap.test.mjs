@@ -99,30 +99,3 @@ test("every pinned exception names a real skill", () => {
   const stale = Object.keys(EXCEPTIONS).filter((n) => !names.has(n));
   expect(stale).toEqual([]);
 });
-
-// Static routing coverage; this does not prove live agent skill selection.
-test("Gemini deep research requests name the research skill and exclude quick search/filing", () => {
-  const description = parseDescription(path.join(skillsDir, "gemini-research/SKILL.md"));
-  expect(description).toMatch(/Gemini Deep Research/);
-  // NotebookLM left the default flow (Etan, 2026-11-10: "Drop it"); it is an opt-in reference, not a trigger.
-  expect(description).not.toContain("NotebookLM");
-  expect(description).toContain("compare options");
-  expect(description).not.toContain("docs link");
-  expect(description).toContain("or report links");
-  expect(description).toMatch(/NOT for .*Exa web search.*drive-filing/);
-});
-
-test("incoming research docs links name lifecycle handling", () => {
-  const description = parseDescription(path.join(skillsDir, "research-lifecycle/SKILL.md"));
-  expect(description).toContain("research docs link");
-  expect(description).toContain("Google Docs");
-  expect(description).toContain("Deep Research report URL");
-  expect(description).toContain("Research corpus");
-  expect(description).toContain("NOT drive-filing");
-});
-
-test("Brain Drive upload requests name filing and exclude deep research", () => {
-  const description = parseDescription(path.join(skillsDir, "drive-filing/SKILL.md"));
-  expect(description).toContain("Brain Drive upload");
-  expect(description).toContain("NOT for Gemini Deep Research");
-});

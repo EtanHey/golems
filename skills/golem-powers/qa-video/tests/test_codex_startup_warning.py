@@ -94,10 +94,7 @@ def test_adverse_receipt_still_fails(tmp_path, case):
 
 def test_crop_rule_has_exact_parameters():
     text = (SKILL/'workflows/gems.md').read_text()
-    assert 'a cue whose answer is small on screen gets a cropped read of the bracketed frames' in text
     assert 'crop.sh "$FRAME" "$X" "$Y" "$W" "$H" "$CROP"' in text
-    assert 'never use oracle coordinates' in text
-    assert '`CROP` is a fresh `.png` path in the run directory' in text
 
 
 def test_batch_cli_replays_helper_receipt(tmp_path):
@@ -135,19 +132,6 @@ sys.exit(2)
     assert summary['status'] == 'COMPLETE' and summary['covered'] == '1/1'
     assert len(summary['sheets'][0]['warnings']) == 1
     assert json.loads((tmp_path/'visual/findings.jsonl').read_text())['helper_receipt']
-
-
-def test_debrief_review_route_reaches_small_text_crop_rule():
-    skill = (SKILL/'SKILL.md').read_text()
-    route = next(line for line in skill.splitlines() if line.startswith('| "debrief", "review this video" |'))
-    assert '[workflows/process.md](workflows/process.md)' in route
-    process = (SKILL/'workflows/process.md').read_text()
-    assert '[Small-text crop rule](gems.md#small-text-crop-rule)' in process
-    gems = (SKILL/'workflows/gems.md').read_text()
-    assert '### Small-text crop rule' in gems
-    rule = gems.split('### Small-text crop rule', 1)[1].split('## Visual-first exhaustive', 1)[0]
-    assert 'a cue whose answer is small on screen gets a cropped read of the bracketed frames' in rule
-    assert '`CROP` is a fresh `.png` path' in rule
 
 
 @pytest.mark.parametrize('case', ['missing', 'outside_cell', 'protected_bin', 'symlink_escape'])

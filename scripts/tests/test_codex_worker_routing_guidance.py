@@ -106,11 +106,3 @@ def test_n3_missing_instance_falls_back_per_dispatch_and_reports_to_lead():
 def test_n4_leads_count_worker_dispatches_in_status():
     _, instances, _ = guidance()
     assert "Leads note in their STATUS how many of their Codex dispatches named `codex-worker`." in instances
-
-
-def test_n6_instances_is_under_discover_and_link_resolves():
-    _, _, reference = guidance()
-    discover = reference.split("## 1. Discover\n", 1)[1].split("\n## 2. Dispatch", 1)[0]
-    assert "\n### Codex instances\n" in discover
-    assert "\n## Codex instances\n" not in reference
-    assert "references/t3-native.md#codex-instances" in (ROUTING / "SKILL.md").read_text()

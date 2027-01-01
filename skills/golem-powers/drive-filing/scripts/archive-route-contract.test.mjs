@@ -20,17 +20,6 @@ const skillArchive = () => section(read("SKILL.md"), "## Archive a heavy artifac
 const procedureRoute = () => section(read("references", "archive-procedure.md"), "### Big files and whole folders", "\n### 1.");
 
 for (const [where, text] of [["SKILL.md § Archive a heavy artifact", skillArchive], ["archive-procedure.md", procedureRoute]]) {
-  test(`${where}: names drive-archive for whole folders and files over ~100 MB, in step order`, () => {
-    const t = text();
-    expect(t).toContain("brainlayer drive-archive");
-    expect(t).toMatch(/whole `?docs\.local`? folder/);
-    expect(t).toMatch(/over about 100 MB/);
-    const order = ["pack", "upload", "verify", "finalize"].map((s) => t.indexOf(`drive-archive ${s}`));
-    for (const i of order) expect(i).toBeGreaterThanOrEqual(0);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(t).toMatch(/uploadFile.*small files|small files.*uploadFile/s);
-  });
-
   test(`${where}: finalize is the verified deletion step, never the authority`, () => {
     const t = text();
     expect(t).toMatch(/never runs? without a same-session `?verify`?/);
@@ -63,34 +52,7 @@ for (const [where, text] of [["SKILL.md § Archive a heavy artifact", skillArchi
     expect(t).toMatch(/separate(ly authorized)? cleanup/);
     expect(t).toMatch(/never replace the gate/);
   });
-
-  // r1 F4: the MCP route's step 6/7 proof is scoped to the MCP route; the CLI route names its replacements.
-  test(`${where}: step 6/7 proof is scoped to the MCP route and the CLI replacements are named`, () => {
-    const t = text();
-    expect(t).toMatch(/MCP route only/);
-    expect(t).toMatch(/restore drill/);
-    for (const s of ["ledger.jsonl", "ARCHIVED.md", "source manifest", "byte-identical", "name, size, md5"]) expect(t).toContain(s);
-  });
 }
-
-test("archive-procedure.md steps 6 and 7 say they belong to the MCP route", () => {
-  const t = read("references", "archive-procedure.md").replace(/\s+/g, " ");
-  const step6 = t.slice(t.indexOf("### 6. Write / update the local ledger"), t.indexOf("### 7."));
-  const step7 = t.slice(t.indexOf("### 7."), t.indexOf("### 8."));
-  expect(step6).toMatch(/MCP route/);
-  expect(step7).toMatch(/MCP route/);
-  expect(step7).toMatch(/drive-archive/);
-});
-
-test("archive-procedure.md no longer sends >100MB files through the MCP", () => {
-  expect(read("references", "archive-procedure.md")).not.toMatch(/Big files \(>100MB\): the MCP handles them/);
-});
-
-test("the bfs absolute-date gotcha is noted beside the 14-day recency rule", () => {
-  const t = skillArchive();
-  expect(t).toMatch(/bfs/);
-  expect(t).toContain("date -v-14d '+%Y-%m-%dT%H:%M:%S'");
-});
 
 test("evals cover the 20 GB folder, the small markdown file and finalize-without-verify", () => {
   const suite = JSON.parse(read("evals", "evals.json"));

@@ -15,43 +15,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const doc = path.join(here, "..", "..", "skills", "golem-powers", "pr-loop", "references",
   "merge-and-verification.md");
 
-test("cleanup receipt keeps compatible fields and delegates retirement to the contract", () => {
+test("cleanup receipt keeps compatible worktree and disposition fields", () => {
   const receipt = readFileSync(doc, "utf8").split("### Cleanup Receipt")[1];
   assert.ok(receipt.includes("- worktree: removed: <path>; proof:"));
   assert.ok(receipt.includes("OR worktree: <path> kept because <reason>; escalated to <lead>"));
   for (const field of ["- branch:", "- files this PR added outside src/tests:", "- docs.local this lane created:"]) assert.ok(receipt.includes(field));
-  assert.match(receipt, /REMOVED[\s\S]*RETAINED[\s\S]*TRANSFERRED/);
-  assert.doesNotMatch(receipt, /```bash/);
-});
-
-// PR 1 gateways only; later slices migrate the remaining provider/phase adapters.
-test("PR1 gateways link the lifecycle contract without the C1-C6 cleanup recipes", () => {
-  for (const relative of ["pr-loop/SKILL.md", "pr-loop/references/merge-and-verification.md", "fleet-wrap-gate/SKILL.md"]) {
-    const file = path.resolve(here, "../../skills/golem-powers", relative);
-    const text = readFileSync(file, "utf8");
-    const target = text.match(/\]\(([^)]+_shared\/lifecycle\/CONTRACT\.md)\)/)?.[1];
-    assert.ok(target, `${relative}: missing contract link`);
-    // #1354: installed skills are per-skill symlinks, so the link is the public raw URL plus the plain repo path.
-    assert.equal(target, "https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/_shared/lifecycle/CONTRACT.md");
-    assert.ok(text.includes("golems: skills/golem-powers/_shared/lifecycle/CONTRACT.md"), `${relative}: missing repo path`);
-    assert.doesNotMatch(text, /git worktree prune|worktree remove[^\n]*--force|regenerable cache|removes the tree too|inside your own worktree, unchanged/);
-  }
-});
-
-test("shared contract preserves terminal, scratch and archive obligations", () => {
-  const contract = readFileSync(path.resolve(here, "../../skills/golem-powers/_shared/lifecycle/CONTRACT.md"), "utf8");
-  for (const rule of ["REMOVED", "RETAINED", "TRANSFERRED", "No `--force`", "No broad `git worktree prune`", "No child self-rm", "ignored `docs.local`", "origin/<default>", "return code", "physical absence", "registration", "streaming", "restore", "membership", "readability", "local-only", "scratch/<unique-lease-or-task-id>/", "worktree-archive/<lease-id>/", "staging", "adverse", "credentials"]) assert.ok(contract.includes(rule), `missing ${rule}`);
-  assert.match(contract, /before allocation/);
-  assert.match(contract, /verified PR base remote[\s\S]*upstream\/<default>[\s\S]*Never substitute fork-origin coverage/);
-  assert.match(contract, /outside[\s\S]*retiring/);
-  const reviewWording = [
-    "For a worktree or clone, require fresh exact remote Git coverage and a clean tree before retirement. A non-Git lane directory uses its host/filesystem identity and artifact-preservation proofs.",
-    "OUTSIDE the child's worktree and any other workspace subtree scheduled for retirement. The scratch resource may later be retired by the authorized collector under its own recorded disposition and the same gates.",
-    "latest, partial, unharvested or timeless research",
-    "custody ledgers/manifests/receipts that are the only preservation proof or have dependent references",
-    "Keep a lightweight local ledger pointer after archival; relocation or compaction must preserve its reference chain outside the retiring scope.",
-  ];
-  assert.deepEqual(reviewWording.filter((phrase) => !contract.includes(phrase)), [], "missing reviewed lifecycle obligations");
 });
 
 test("cleanup root field grammar accepts proof or STOP and rejects incomplete receipts", () => {

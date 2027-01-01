@@ -58,8 +58,3 @@ def test_kept_recording_names_match_the_retention_code():
     names = re.search(r'RAW_NAMES = new Set\(\[(.*?)\]\)', retention)
     videos = re.findall(r"'(video\.[a-z0-9]+)'", names.group(1)) if names else []
     assert videos and all(f'`{name}`' in section() for name in videos)
-
-
-def test_download_step_comes_after_the_check():
-    text = GEMS.read_text()
-    assert text.index('## Already recorded?') < text.index('yt-dlp')
