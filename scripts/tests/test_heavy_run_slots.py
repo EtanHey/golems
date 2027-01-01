@@ -1143,6 +1143,9 @@ class PressureTests(unittest.TestCase):
         clock.monotonic.side_effect = lambda: self.now
         clock.sleep.side_effect = self.advance
         self.level, self.load, self.pages = 1, 0, 5000
+        self.boot = 'cpu load average\nus sy id 1m 5m 15m\n10 10 80 20.0 15.0 10.0\n'
+        self.interval = '30 20 50 20.0 15.0 10.0\n'
+        self.idle_reads = 0
         self.enterContext(patch.object(os, 'getloadavg', lambda: (self.load, 0, 0)))
         self.read = self.enterContext(patch.object(subprocess, 'check_output', side_effect=self.sample))
         self.gate = self.home/'gate'
@@ -1151,6 +1154,14 @@ class PressureTests(unittest.TestCase):
         self.now += seconds
 
     def sample(self, cmd, **kwargs):
+        if cmd[0] == '/usr/sbin/iostat':
+            self.assertEqual(cmd, ['/usr/sbin/iostat', '-n', '0', '-w', '2', '-c', '2'])
+            self.idle_reads += 1
+            timeout = kwargs['timeout']
+            self.advance(min(timeout, 2))
+            if timeout < 2:
+                raise subprocess.TimeoutExpired(cmd, timeout)
+            return self.boot + self.interval
         if cmd[0] == '/usr/bin/vm_stat':
             return f'Swapins: 7000.\nSwapouts: {self.pages}.\n'
         self.assertEqual(cmd, ['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'])
@@ -1168,10 +1179,63 @@ class PressureTests(unittest.TestCase):
 
     def test_load(self):
         self.load = 20
-        self.blocked('load 20.0 (limit 20)')
-        self.load = 19.9
-        self.advance(5)
         self.assertTrue(self.allowed())
+        self.assertEqual(self.idle_reads, 1)
+        self.interval = '30 20.1 49.9 20.0 15.0 10.0'
+        self.assertFalse(self.allowed())
+        self.assertEqual(self.idle_reads, 2)
+        self.assertEqual(self.slot.pressure_detail, 'load 20.0 (limit 20) with 49.9% idle (needs 50%)')
+
+    def test_low_load_skips_idle(self):
+        self.load = 19.9
+        self.assertTrue(self.allowed())
+        self.assertEqual(self.idle_reads, 0)
+
+    def test_load_ceiling(self):
+        self.load = 60
+        self.interval = '5 5 90 60.0 15.0 10.0'
+        self.blocked('load 60.0 (limit 60)')
+
+    def test_invalid_idle(self):
+        self.load = 25
+        for self.interval in ('', 'broken', '30 20 50', '30 20 nan 25 15 10',
+                              '30 20 101 25 15 10', '30 20 50 25 15 10 extra'):
+            with self.subTest(row=self.interval):
+                self.assertFalse(self.allowed())
+                self.assertIn('reading failed', self.slot.pressure_detail)
+                self.advance(60)
+
+    def test_missing_iostat(self):
+        self.load = 25
+        self.read.side_effect = ['Swapouts: 100.', 'Swapouts: 100.', '1', FileNotFoundError('iostat')]
+        self.assertFalse(self.allowed())
+        self.assertIn('reading failed: iostat', self.slot.pressure_detail)
+
+    def test_idle_deadline(self):
+        self.load = 25
+        self.assertFalse(self.slot.pressure_ok(self.gate, self.now+3))
+        self.assertEqual(self.slot.pressure_detail, 'wait expired during pressure reading')
+        self.assertIsNone(self.slot.failed_since)
+
+    def test_line_has_time_for_both_samples(self):
+        self.load = 25
+        with self.lane.heavy_queue.waiting(self.home/'.m1-heavy.queue', 1, time.monotonic()+60):
+            with patch('builtins.print') as output:
+                self.lane.show_line(True)
+            self.assertIn('A slot is free', json.loads(output.call_args.args[0])['reason'])
+
+    def test_high_idle_does_not_override_pressure(self):
+        self.load = 25
+        self.interval = '5 5 90 25 15 10'
+        self.assertTrue(self.allowed())
+        self.level = 2
+        self.assertFalse(self.allowed())
+        self.assertIn('memory pressure', self.slot.pressure_detail)
+        self.level = 1
+        self.advance(30)
+        self.pages += 2000
+        self.assertFalse(self.allowed())
+        self.assertIn('swapouts', self.slot.pressure_detail)
 
     def test_memory(self):
         self.level = 2
