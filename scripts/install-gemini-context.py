@@ -6,13 +6,57 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-RITUAL = re.compile(r"\bbrain_recall\s*\(\s*mode\s*=|^\s*(?:#+\s*)?first\s+boot\b(?!\s+(?:of|the)\b)|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M)
+RITUAL = re.compile(
+    r"^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
+    r"|^[ \t]*(?:[-+*][ \t]+)?(?:\*\*|__)?(?:on[ \t]+)?first[ \t]+boot\b"
+    r"(?:\*\*|__)?[ \t]*(?::|\r?$)"
+    # recall_with_mode loses its place at an apostrophe in prose; this form needs no parsing.
+    r"|\bbrain_recall\s*\(\s*mode\s*="
+    r"|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M,
+)
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
+RECALL = re.compile(r"\bbrain_recall\s*\(", re.I)
+MODE = re.compile(r"\s*mode\s*=(?!=)", re.I)
+
+
+def recall_with_mode(text):
+    # Scan each call once, even when many nested calls never close.
+    stack = []
+    quote = None
+    i = 0
+    while i < len(text):
+        if not stack:
+            call = RECALL.search(text, i)
+            if not call:
+                return False
+            i = call.start()
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif call := RECALL.match(text, i):
+            stack.append(True)
+            i = call.end() - 1
+            if MODE.match(text, i + 1):
+                return True
+        elif char in "([{":
+            stack.append(False)
+        elif char in ")]}":
+            stack.pop()
+        elif char == "," and stack[-1] and MODE.match(text, i + 1):
+            return True
+        i += 1
+    return False
 
 
 def safe_path(path):
@@ -26,6 +70,30 @@ def safe_path(path):
 def read(path):
     safe_path(path)
     return path.read_bytes() if path.exists() else b""
+
+
+LINK_LIMIT = 1024 * 1024
+
+
+def read_link(path, name):
+    def validate(info):
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("target is not a regular file")
+        if info.st_size > LINK_LIMIT:
+            raise ValueError("target too large")
+
+    try:
+        validate(path.stat())
+        # Recheck the open file and bound the read in case the target changed.
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+            validate(os.fstat(stream.fileno()))
+            data = stream.read(LINK_LIMIT + 1)
+            if len(data) > LINK_LIMIT:
+                raise ValueError("target too large")
+            return data
+    except (OSError, ValueError) as error:
+        print(f"{name}: SKIP-SYMLINK: {error}", file=sys.stderr)
+        return b""
 
 
 def writable(path):
@@ -199,7 +267,8 @@ def main():
             destinations.add((repo.stat().st_dev, repo.stat().st_ino))
 
     def row(name, action, before, after):
-        ritual = bool(RITUAL.search(before.decode("utf-8", errors="replace")))
+        text = before.decode("utf-8", errors="replace")
+        ritual = bool(RITUAL.search(text)) or recall_with_mode(text)
         rows.append((name, action, len(before.splitlines()), len(after.splitlines()), "yes" if ritual else "no"))
         return ritual
 
@@ -218,7 +287,7 @@ def main():
         if not repo.is_absolute():
             raise ValueError(f"unresolved project path: {name}; use the generated registry")
         dest = repo / "GEMINI.md"
-        if any(path.is_symlink() for path in (dest, *dest.parents)):
+        if any(path.is_symlink() for path in dest.parents):
             row(name, "SKIP-SYMLINK", b"", b"")
             continue
         if not repo.is_dir():
@@ -227,6 +296,10 @@ def main():
         canonical = (repo.stat().st_dev, repo.stat().st_ino)
         if canonical in excluded:
             row(name, "SKIP-EXCLUDED", b"", b"")
+            continue
+        if dest.is_symlink():
+            before = read_link(dest, name)
+            found_ritual |= row(name, "SKIP-SYMLINK", before, before)
             continue
         before = read(dest)
         if canonical in seen:
