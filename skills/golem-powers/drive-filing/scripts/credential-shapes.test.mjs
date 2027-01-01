@@ -130,3 +130,44 @@ test('canonical shapes and suspicious word names remain guarded', async () => {
     expect(isCredentialFile(name)).toBe(true);
   }
 });
+
+// Invented values in each service's own form, joined here so that no whole one stands in this file.
+const mixed = n => 'aB3dE5gH7jK9mN2pQ4rS6tU8vW'.repeat(4).slice(0, n), hex = n => '3f9a1c7e5b2d8046'.repeat(3).slice(0, n);
+const uuid = [hex(8), hex(4), hex(4), hex(4), hex(12)].join('-');
+const forms = [
+  ['supabase-secret', 'sb_sec' + 'ret_', mixed(31)], ['google-auth-key', 'AQ' + '.Ab', mixed(48)], ['linear', 'lin' + '_api_', mixed(40)],
+  ['notion', 'nt' + 'n_', mixed(46)], ['groq', 'gs' + 'k_', mixed(52)], ['xai', 'xa' + 'i-', mixed(80)], ['axiom', 'xa' + 'at-', uuid],
+  ['context7', 'ctx' + '7sk-', uuid], ['firecrawl', 'f' + 'c-', hex(32)], ['hugging-face', 'h' + 'f_', mixed(80).replace(/\d/g, '').slice(0, 34)],
+  ['npm', 'np' + 'm_', mixed(36)], ['resend', 'r' + 'e_', mixed(8) + '_' + mixed(24)], ['telegram-bot', '8123456789' + ':AA', mixed(33)],
+  ['1password-service', 'op' + 's_eyJ', mixed(90)],
+];
+test.each(forms)('a %s key alone in a text holds under its own name', async (rule, start, rest) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const text of [`see ${start}${rest} here`, `"${start}${rest}"`, `${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([rule]);
+});
+test.each(forms)('a %s key cut short, or its start inside another word, stays clear', async (rule, start, rest) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const text of [`the form begins with ${start}`, `see ${start}${rest.slice(0, 12)} here`, `x${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([]);
+});
+
+const before = [['github', 'gh' + 'p_', mixed(36)], ['google', 'AI' + 'za', mixed(35)], ['aws', 'AK' + 'IA', 'QZ3X5V7T2R4P6N8M'], ['supabase', 'sb' + 'p_', hex(40)]];
+const wrapped = {
+  'a line break in a session file': k => JSON.stringify({ text: `first\n${k}\nlast` }),
+  'a line break written twice over': k => JSON.stringify({ text: JSON.stringify({ text: `first\n${k}\nlast` }) }),
+  'a tab in a session file': k => JSON.stringify({ text: `name\t${k}` }),
+  'a colour code in a log': k => `\x1b[32m${k}\x1b[0m`,
+  'a colour code in a session file': k => JSON.stringify({ text: `\x1b[1;32m${k}\x1b[0m` }),
+  'an equals sign written as a code': k => `{"text":"NAME\\u003d${k}"}`,
+  'a line break in a link': k => `https://example.org/?q=a%0A${k}`,
+  'a line break in a link inside a link': k => `https://example.org/?q=a%250A${k}`,
+  'a line break whose backslash is a code': k => `{"text":"first\\u005cn${k}"}`,
+  'a session line break in a link': k => `https://example.org/?q=first%5Cn${k}`,
+};
+test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const [rule, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest)), 'session.jsonl')).shapes).toContain(rule);
+});
+test.each(Object.entries(wrapped))('a key cut short after %s stays clear', async (_, wrap) => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const [, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest.slice(0, 8))), 'session.jsonl')).shapes).toEqual([]);
+});
