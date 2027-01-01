@@ -469,6 +469,23 @@ exit "$rc"'''
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn('cannot list process working directories', result.stderr)
                 self.assertTrue(path.exists())
+        self.assertIn('(exit 2: no message)', result.stderr)
+
+    def first_cwd_scan(self, answer):
+        """Only the first scan gives this answer. The folder must go all the same."""
+        path = self.output()
+        once = self.base / 'once'
+        self.lsof(f'case "$*" in *cwd*) [ -f "{once}" ] || {{ : > "{once}"; {answer}; }};; esac; exit 1')
+        result = self.run_trim()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(once.exists())
+        self.assertFalse(path.exists())
+
+    def test_one_failed_cwd_scan_is_repeated(self):
+        self.first_cwd_scan('exit 2')
+
+    def test_one_cwd_scan_warning_is_repeated(self):
+        self.first_cwd_scan('echo warn >&2; exit 0')
 
     def test_unsettled_thread_bound_refuses_and_settled_one_is_trigger(self):
         path = self.output()

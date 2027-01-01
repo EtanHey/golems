@@ -163,11 +163,16 @@ def cwd_users(root, mine):
     if not text.isascii() or not text.isprintable() or '\\' in text:
         raise ValueError('worktree path cannot be matched against lsof names')
     # lsof lists its own cwd and is a child outside the caller's ancestor chain.
-    result = subprocess.run(['lsof', '-nP', '-d', 'cwd', '-F', 'pn'],
-                            cwd='/', capture_output=True, text=True, timeout=30)
-    # Same contract as unused(): warnings, errors and timeouts refuse.
-    if result.stderr or result.returncode not in (0, 1) or (result.returncode == 1 and result.stdout):
-        raise ValueError('lsof error: cannot list process working directories')
+    # A process that ends during the scan can spoil it, so ask once more.
+    for attempt in range(2):
+        result = subprocess.run(['lsof', '-nP', '-d', 'cwd', '-F', 'pn'],
+                                cwd='/', capture_output=True, text=True, timeout=30)
+        # Same contract as unused(): warnings, errors and timeouts refuse.
+        if not result.stderr and (result.returncode == 0 or result.returncode == 1 and not result.stdout):
+            break
+    else:
+        said = (result.stderr.splitlines() or ['no message'])[0][:200]
+        raise ValueError(f'lsof error: cannot list process working directories (exit {result.returncode}: {said})')
     users, pid = set(), None
     for line in result.stdout.splitlines():
         if line.startswith('p'):
