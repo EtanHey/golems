@@ -40,9 +40,24 @@ function run(units, args = [], preload = '', quietLanes, timeout = 45000) {
   return { ...result, dir };
 }
 
+// The runner arms each deadline synchronously after spawn. Only the hanging
+// fixture writes to stderr, after its files or background helper are ready.
+const timeoutOnReady = `
+  import cp from 'node:child_process';
+  import { syncBuiltinESMExports } from 'node:module';
+  const spawn = cp.spawn, real = setTimeout;
+  let child;
+  cp.spawn = (...args) => child = spawn(...args);
+  syncBuiltinESMExports();
+  globalThis.setTimeout = (fn, ms) => {
+    if (ms !== 30000) return real(fn, ms);
+    child.stderr.once('data', fn);
+  };
+`;
+
 for (const [mode, action] of Object.entries({
   success: 'exit 0', failure: 'exit 7', cancel: 'kill -TERM "$PPID"; sleep 30',
-  timeout: 'sleep 30',
+  timeout: 'echo ready >&2; sleep 30',
 })) {
   test('unit directories disappear after ' + mode, () => {
     const r = run([unit(mode, `
@@ -51,10 +66,7 @@ for (const [mode, action] of Object.entries({
       echo data > "$TMPDIR/file"
       echo data > "$HOME/file"
       ${action}
-    `)], [], mode === 'timeout' ? `
-      const real = setTimeout;
-      globalThis.setTimeout = (fn, ms) => real(fn, ms === 30000 ? 10000 : ms);
-    ` : '');
+    `)], [], mode === 'timeout' ? timeoutOnReady : '');
     assert.equal(r.status, mode === 'success' ? 0 : 1, r.stderr);
     assert.match(r.stdout, /evidence/);
     if (mode === 'timeout') assert.match(r.stderr, /timed out/);
@@ -280,11 +292,7 @@ test('quiet limits cap actual simultaneous children and protect pairs through cl
 test('all failures reach the summary including a hanging process group', () => {
   const r = run([unit('bad', 'exit 7'), unit('dead', 'kill -TERM $$'),
     { ...unit('missing', ''), command: ['no-such-lane-executable'] },
-    unit('hang', 'sleep 60 & wait')], [], `
-      const real = setTimeout;
-      globalThis.setTimeout = (fn, ms) => ms === 30000
-        ? real(fn, 10000) : real(fn, ms);
-    `);
+    unit('hang', 'sleep 60 & echo ready >&2; wait')], [], timeoutOnReady);
   assert.equal(r.status, 1);
   const summary = r.stderr.trim().split('\n').at(-1);
   for (const name of ['bad', 'dead', 'missing', 'hang']) assert.ok(summary.includes(name), r.stderr);
@@ -363,7 +371,13 @@ test('stopping a group whose process has ended but is not collected yet is no er
   const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
   const exited = new Promise(resolve => child.on('exit', resolve));
   // Node collects a child only between turns, so it stays uncollected here.
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  const deadline = performance.now() + 30000;
+  while (true) {
+    const state = spawnSync('ps', ['-o', 'stat=', '-p', String(child.pid)], { encoding: 'utf8' });
+    assert.equal(state.status, 0, state.stderr);
+    if (state.stdout.trim().startsWith('Z')) break;
+    assert.ok(performance.now() < deadline, 'child never reached zombie state');
+  }
   assert.doesNotThrow(() => stopGroup(child.pid));
   await exited;
 });

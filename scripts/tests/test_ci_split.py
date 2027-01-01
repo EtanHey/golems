@@ -1093,6 +1093,40 @@ def bun_units():
     return json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())["units"]
 
 
+INSTALLER = "./scripts/tests/install-hooks.test.mjs"
+
+
+def installer_commands():
+    return [u["command"] for u in bun_units() if INSTALLER in u["command"]]
+
+
+@pytest.mark.skipif(not shutil.which("bun"), reason="requires Bun for test discovery")
+def test_installer_parts_cover_each_registration_once(tmp_path):
+    import xml.etree.ElementTree as ET
+
+    def names(command, label):
+        # A nonmatching filter records every registration as skipped in JUnit.
+        report = tmp_path / f"{label}.xml"
+        result = subprocess.run([*command, "-t", "^$", "--reporter=junit", f"--reporter-outfile={report}"],
+                                cwd=ROOT, env=small_env(), capture_output=True, text=True, timeout=30)
+        assert report.exists(), result.stderr
+        cases = ET.parse(report).findall(".//testcase")
+        assert cases and all(case.find("skipped") is not None for case in cases), result.stderr
+        return [case.attrib["name"] for case in cases]
+
+    full = names(["bun", "test", INSTALLER], "full")
+    parts = [names(command, i) for i, command in enumerate(installer_commands())]
+    assert parts == [full[::2], full[1::2]]
+
+
+@pytest.mark.skipif(not shutil.which("bun"), reason="requires Bun for test discovery")
+@pytest.mark.parametrize("bad", ["3/2", "0/2", "text", ""])
+def test_installer_rejects_invalid_part(bad):
+    result = subprocess.run(["bun", "test", INSTALLER, "-t", "^$"], cwd=ROOT,
+                            env=small_env(INSTALL_HOOKS_PART=bad), capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0 and "Invalid INSTALL_HOOKS_PART" in result.stderr
+
+
 def bun_test_files(folder):
     return {path for path in folder.iterdir()
             if re.search(r"[._](test|spec)\.([cm]?[jt]s|[jt]sx)$", path.name) and path.is_file()}
@@ -1125,6 +1159,10 @@ def test_bun_lane_coverage():
     assert "./scripts/tests/ratchet-post-merge-m4-release.test.mjs" in push
     commands = [u["command"] for u in units]
     original = [line.split() for line in expected["bun_units"]]
+    # Count the installer as one file only after checking both exact commands.
+    installer = ["bun", "test", INSTALLER]
+    assert installer_commands() == [["env", f"INSTALL_HOOKS_PART={n}/2", *installer] for n in (1, 2)]
+    commands = [cmd for cmd in commands if INSTALLER not in cmd] + [installer]
     # The first and last calls may split. All previously separate calls keep their flags.
     for command in original[1:-1]:
         assert command in commands

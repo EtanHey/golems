@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, rmdirSync, writeFileSync,
 import { join, resolve } from 'node:path';
 const root = resolve(import.meta.dir, '../..');
 mkdirSync(join(root, 'docs.local/w171'), { recursive: true });
-test('installed morning job has a human Login Items name', () => {
+// The install script checks its file with plutil, which only macOS has.
+test.skipIf(process.platform !== 'darwin')('installed morning job has a human Login Items name', () => {
   const home = mkdtempSync(join(root, 'docs.local/w171/naming-'));
   try {
     const out = Bun.spawnSync(['bash', join(root, 'launchd/install-stalker-morning-digest.sh'), '--skip-launchctl'], {

@@ -10,6 +10,8 @@ import sys
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -154,21 +156,21 @@ class Base(unittest.TestCase):
         self.fx = Fixture()
         self.addCleanup(self.fx.tmp.cleanup)
 
-    def claude(self, tool_name='Bash', tool_input=None, command=None, cwd=None):
+    def claude(self, tool_name='Bash', tool_input=None, command=None, cwd=None, *, env=None):
         """The manifest's registration: python3 -I -B fail-open.py --fail-closed --budget 44 merge-gate.py."""
         event = {'session_id': 't', 'hook_event_name': 'PreToolUse', 'cwd': str(cwd or self.fx.work),
                  'tool_name': tool_name, 'tool_input': tool_input if tool_input is not None else {'command': command}}
         proc = subprocess.run([sys.executable, '-I', '-B', str(LAUNCHER), '--fail-closed', '--budget', '44', str(HOOK)],
                               input=json.dumps(event), capture_output=True, text=True, cwd=cwd or self.fx.work,
-                              env=self.fx.env(), timeout=60)
+                              env=env or self.fx.env(), timeout=60)
         return self.verdict(proc)
 
-    def codex(self, command, cwd=None):
+    def codex(self, command, cwd=None, *, env=None):
         """Codex's Bash event, through the already-registered human-confirm entry."""
         event = {'session_id': 't', 'hook_event_name': 'PreToolUse', 'cwd': str(cwd or self.fx.work),
                  'tool_name': 'Bash', 'tool_input': {'command': command}, 'model': 'gpt', 'turn_id': '1'}
         proc = subprocess.run([sys.executable, '-I', '-B', str(CODEX), 'human-confirm'], input=json.dumps(event),
-                              capture_output=True, text=True, cwd=cwd or self.fx.work, env=self.fx.env(), timeout=60)
+                              capture_output=True, text=True, cwd=cwd or self.fx.work, env=env or self.fx.env(), timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
         decision = out.get('hookSpecificOutput', {})
@@ -749,34 +751,50 @@ class BakeSeats(Base):
                 f'gh api -X PUT repos/EtanHey/golems/pulls/{n}/merge -f merge_method=squash',
                 f'gh api -X PUT repos/{{owner}}/{{repo}}/pulls/{n}/merge']
 
+    @contextmanager
+    def check_spellings(self):
+        # Publish the fixture once before launching readers. Only the append-only logs
+        # are shared, and the next outage state waits for every launcher to finish.
+        env = self.fx.env()
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = []
+
+            def check(case, launch, **args):
+                results.append((case, pool.submit(launch, env=env, **args)))
+
+            yield check
+            for case, result in results:
+                with self.subTest(**case):
+                    self.assertAllowed(result.result())
+
     def test_every_bake_seat_spelling_passes_healthy_and_in_a_half_outage(self):
         for index, seat in enumerate(self.SEATS):
             self.fx.state['prs'][f'EtanHey/golems#{80 + index}'] = {'base': f'bake/{seat}-main', 'head': HEAD}
         for fail in (False, True):
             self.fx.state['fail_default'] = fail
-            for index, seat in enumerate(self.SEATS):
-                n = 80 + index
-                for command in self.spellings(n):
-                    with self.subTest(seat=seat, outage=fail, command=command):
-                        self.assertAllowed(self.claude(command=command))
-                with self.subTest(seat=seat, outage=fail, tool='t3'):
-                    self.assertAllowed(self.claude(T3Tool.TOOL, {'repository': 'EtanHey/golems', 'number': n,
-                                                                 'expectedHeadSha': HEAD, 'auto': True}))
-                with self.subTest(seat=seat, outage=fail, codex=True):
-                    self.assertAllowed(self.codex(f'gh pr merge {n} --squash --delete-branch'))
+            with self.check_spellings() as check:
+                for index, seat in enumerate(self.SEATS):
+                    n = 80 + index
+                    for command in self.spellings(n):
+                        check(dict(seat=seat, outage=fail, command=command), self.claude, command=command)
+                    check(dict(seat=seat, outage=fail, tool='t3'), self.claude, tool_name=T3Tool.TOOL,
+                          tool_input=dict(repository='EtanHey/golems', number=n, expectedHeadSha=HEAD, auto=True))
+                    check(dict(seat=seat, outage=fail, codex=True), self.codex,
+                          command=f'gh pr merge {n} --squash --delete-branch')
         self.assertNoPreflight()
 
     def test_bake_seat_spellings_pass_with_a_slow_lookup(self):
         for index, seat in enumerate(self.SEATS):
             self.fx.state['prs'][f'EtanHey/golems#{80 + index}'] = {'base': f'bake/{seat}-main', 'head': HEAD}
         self.fx.state.update(fail_default=True, default_delay=6)
-        for command in ('for n in 80 81 82; do gh pr merge "$n" --squash --delete-branch; done',
-                        'gh pr merge 81 -R EtanHey/golems --auto --squash',
-                        'gh api -X PUT repos/{owner}/{repo}/pulls/82/merge -f merge_method=squash'):
-            with self.subTest(command=command):
-                self.assertAllowed(self.claude(command=command))
-                self.assertAllowed(self.codex(command))
-        self.assertAllowed(self.claude(T3Tool.TOOL, {'repository': 'EtanHey/golems', 'number': 80, 'expectedHeadSha': HEAD}))
+        with self.check_spellings() as check:
+            for command in ('for n in 80 81 82; do gh pr merge "$n" --squash --delete-branch; done',
+                            'gh pr merge 81 -R EtanHey/golems --auto --squash',
+                            'gh api -X PUT repos/{owner}/{repo}/pulls/82/merge -f merge_method=squash'):
+                for launch in (self.claude, self.codex):
+                    check(dict(command=command, path=launch.__name__), launch, command=command)
+            check(dict(tool='t3'), self.claude, tool_name=T3Tool.TOOL,
+                  tool_input=dict(repository='EtanHey/golems', number=80, expectedHeadSha=HEAD))
 
 
 class Codex(Base):
