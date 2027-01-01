@@ -411,9 +411,9 @@ and no other kind changes.
 
   For `build-output`, the remover can check a regular package file under `.venv/lib/python3.N/site-packages/`
   against that site's `*.dist-info/RECORD`. The exact path, whole-file SHA-256 and any stated size
-  must match. A packaged model or `*backup*` file also needs a clean credential scan. A secret-like
-  name, data in a folder named like a secret, or a credential hit such as `test.key` requires exactly
-  one matching row, one owner and no `direct_url.json` beside its RECORD. Every file in a namespace
+  must match. A packaged model or `*backup*` file also needs a clean credential scan. A packaged model,
+  a secret-like name, data in a folder named like a secret, or a credential hit such as `test.key` requires
+  exactly one matching row, one owner and no `direct_url.json` beside its RECORD. Every file in a namespace
   such as `tiktoken_ext/` needs that proof. Apply rechecks the file and its owning RECORD against
   the preview. This trusts local installation records. Links,
   never-exempt names, certificates, bytecode hits, model stores and unrelated refusals keep

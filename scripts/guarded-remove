@@ -1117,13 +1117,18 @@ class NameRules:
     def recorded_model(self, rel, parts, info):
         """Only a model name pattern can lift. Keep folder, large binary and overlapping deny rules."""
         name = parts[-1]
-        return (stat.S_ISREG(info.st_mode) and len(parts) >= 5 and parts[3].casefold() not in MODEL_DIRS
-                and not any(part.casefold() == 'node_modules' for part in parts[3:-1])
-                and not never_exempt(name, True) and not name.casefold().endswith(CERT_SUFFIXES)
-                and any(fnmatch.fnmatchcase(name.casefold(), pattern) for pattern in DENY_PATTERNS['model'])
-                and not deny_class(name, self.base + tuple(parts[:-1]), info.st_size, True,
-                                   skip=DENY_PATTERNS['model'])
-                and self.recorded_file(rel, parts, info, 'model'))
+        if (not stat.S_ISREG(info.st_mode) or len(parts) < 5 or parts[3].casefold() in MODEL_DIRS
+                or any(part.casefold() == 'node_modules' for part in parts[3:-1])
+                or never_exempt(name, True) or name.casefold().endswith(CERT_SUFFIXES)
+                or not any(fnmatch.fnmatchcase(name.casefold(), pattern) for pattern in DENY_PATTERNS['model'])
+                or deny_class(name, self.base + tuple(parts[:-1]), info.st_size, True,
+                              skip=DENY_PATTERNS['model'])):
+            return False
+        digest = self.published_python(rel, info)
+        if digest is None:
+            return False
+        self.record_hashes[rel] = ('model', digest)
+        return True
 
     def clear(self, rel, parts, info, name):
         """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe

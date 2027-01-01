@@ -11869,14 +11869,23 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
     def test_names_venv_model_record(self):
         data = self.torch_save_bytes()
         for case in ('exact', 'no size', 'no row', 'no hash', 'wrong size', 'changed', 'duplicate',
-                     'linked record', 'unreadable', 'linked file', 'credential content'):
+                     'local', 'second owner', 'linked record', 'unreadable', 'linked file', 'credential content'):
             with self.subTest(case):
                 root = self.home / case / '.venv'
                 site = root / 'lib/python3.12/site-packages'
                 rel = 'pkg/net.onnx' if case == 'credential content' else self.MODEL_REL
                 record = self.wheel(site, {rel: self.KEY_PEM if case == 'credential content' else data})
                 row = record.read_text().splitlines()[0]
-                if case == 'no row':
+                if case == 'exact':
+                    result = self.apply_with([self.entry(root)])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(root.exists())
+                    continue
+                elif case == 'local':
+                    record.with_name('direct_url.json').write_text(json.dumps({'url': 'file:///local'}))
+                elif case == 'second owner':
+                    self.put(site / 'other.dist-info/RECORD', record.read_bytes())
+                elif case == 'no row':
                     record.write_text('')
                 elif case == 'no hash':
                     record.write_text(f'{rel},,{len(data)}\n')
@@ -11891,7 +11900,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                     link.symlink_to(link.rename(root.parent / 'outside'))
                 elif case == 'unreadable':
                     record.chmod(0)
-                refusal = {'exact': None, 'no size': None, 'credential content': 'contains PEM private key',
+                refusal = {'no size': None, 'credential content': 'contains PEM private key',
                            'changed': 'bytes differ from RECORD'}.get(case, 'contains model')
                 self.check_evaluation(self.entry(root), refusal)
 
