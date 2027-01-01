@@ -657,6 +657,7 @@ test("hooks-live CLI uses the selected manifest for both hosts despite invoking-
     mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
     writeFileSync(path.join(repo, "scripts/hooks/codex-policy-hook.py"), "print('{}')\n");
     writeFileSync(path.join(repo, "scripts/hooks/codex-gate.sh"), readFileSync(path.resolve(import.meta.dir, "../hooks/codex-gate.sh")));
+    writeFileSync(path.join(repo, "scripts/hooks/fail-open.py"), readFileSync(path.resolve(import.meta.dir, "../hooks/fail-open.py")));
     mkdirSync(path.join(repo, "skills/golem-powers/fixture-skill"), { recursive: true });
     writeFileSync(path.join(repo, "skills/golem-powers/fixture-skill/SKILL.md"), "fixture catalog skill");
     writeFileSync(path.join(repo, "skills/catalog.json"), JSON.stringify({ schema: 1, roots: { claude: ["fixture-skill"], agents: ["fixture-skill"] } }));
