@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { isUtf8 } from 'node:buffer';
 import * as zlib from 'node:zlib';
+import { startedDirectly } from './started-directly.mjs';
 
 export const MAX_SCAN_BYTES = 64 * 1024 * 1024;
 export const SCAN_TIMEOUT_MS = 15_000;
@@ -168,4 +169,4 @@ export async function scanFile(abs) {
   }
   return { shapes: result, sha256, bytes, magic };
 }
-if (process.argv[1] === new URL(import.meta.url).pathname) process.stdout.write(JSON.stringify(await scanFile(process.argv[2])));
+if (startedDirectly(import.meta.url)) process.stdout.write(JSON.stringify(await scanFile(process.argv[2])));

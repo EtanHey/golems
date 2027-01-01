@@ -88,3 +88,52 @@ test('upload preflight CLI returns nonzero after scan-time bytes change', async 
   expect(changed.status).toBe(1);
   expect(changed.stderr.trim()).toBe('scan-receipt-mismatch');
 });
+// Installed skills are links: ~/.claude/skills/<name> and ~/.golems/current.
+async function linked(files) {
+  const { symlinkSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const repo = fixture(files), link = join(repo,'linked-scripts');
+  symlinkSync(join(import.meta.dir),link);
+  return { repo, root: join(repo,'docs.local/run'), run: (script,...args) => spawnSync('node',[join(link,script),...args],{encoding:'utf8'}) };
+}
+test('the check runs when it is started through a linked skill folder', async () => {
+  const { root, run } = await linked({'run/a.txt':'clean notes'});
+  const result = run('classify.mjs',root);
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)[0]).toMatchObject({status:'CLEAR',files:1});
+});
+test('a changed file is refused when --verify is started through a linked skill folder', async () => {
+  const { writeFileSync } = await import('node:fs');
+  const { repo, root, run } = await linked({'run/a.txt':'clean notes'});
+  const receipt = join(repo,'scan.json');
+  writeFileSync(receipt,JSON.stringify([classify(root)]));
+  expect(run('classify.mjs','--verify',receipt)).toMatchObject({status:0,stdout:'scan-receipt-verified\n'});
+  writeFileSync(join(root,'a.txt'),'other clean notes');
+  expect(run('classify.mjs','--verify',receipt)).toMatchObject({status:1,stderr:'scan-receipt-mismatch\n'});
+});
+test('an empty folder is held and exits nonzero', async () => {
+  const { mkdirSync } = await import('node:fs');
+  const { repo, root, run } = await linked({'run/a.txt':'clean notes'});
+  const empty = join(repo,'docs.local/empty/inner');
+  mkdirSync(empty,{recursive:true});
+  const result = run('classify.mjs',root,join(repo,'docs.local/empty'));
+  expect(result).toMatchObject({status:1,stderr:'scan-no-files\n'});
+  expect(JSON.parse(result.stdout).map(report=>report.status)).toEqual(['CLEAR','HOLD']);
+});
+test('an empty folder is held when the check is started by its real path', async () => {
+  const { mkdirSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const empty = join(fixture({'run/a.txt':'clean notes'}),'docs.local/empty');
+  mkdirSync(empty);
+  const result = spawnSync('node',[join(import.meta.dir,'classify.mjs'),empty],{encoding:'utf8'});
+  expect(JSON.parse(result.stdout)[0]).toMatchObject({status:'HOLD',files:0,held:[{rule:'scan-no-files'}]});
+  expect(result).toMatchObject({status:1,stderr:'scan-no-files\n'});
+});
+test('the engine runs through a linked skill folder', async () => {
+  const { root, run } = await linked({'run/a.txt':'clean notes'});
+  expect(JSON.parse(run('classify-engine.mjs',JSON.stringify({root,options:{}})).stdout)).toMatchObject({status:'CLEAR',files:1});
+});
+test('the single file scanner runs through a linked skill folder', async () => {
+  const { root, run } = await linked({'run/a.txt':'clean notes'});
+  expect(JSON.parse(run('scan-content.mjs',join(root,'a.txt')).stdout)).toMatchObject({bytes:11});
+});
