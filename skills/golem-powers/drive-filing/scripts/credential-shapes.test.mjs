@@ -188,6 +188,14 @@ const wrapped = {
   'a line break whose backslash is a code': k => `{"text":"first\\u005cn${k}"}`,
   'a session line break in a link': k => `https://example.org/?q=first%5Cn${k}`,
 };
+test('a highlighted part of a key still holds', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const esc of ['\x1b', '\\u001b', '\\x1b', '\\033', '\\e']) {
+    const line = value.slice(0, 2) + esc + '[32m' + value.slice(2, 12) + esc + '[0m' + value.slice(12);
+    expect((await scanData(Buffer.from(line))).shapes).toContain('github');
+  }
+  expect((await scanData(Buffer.from(value.slice(0, 2) + '\\n' + value.slice(2)))).shapes).toEqual([]);
+});
 test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap) => {
   const { scanData } = await import('./scan-content.mjs');
   for (const [rule, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest)), 'session.jsonl')).shapes).toContain(rule);

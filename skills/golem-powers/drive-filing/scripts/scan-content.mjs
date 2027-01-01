@@ -126,13 +126,16 @@ const undo = (_, ...codes) => {
   const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
   return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';
 };
-export function unescaped(text) {
-  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, undo)];
+export function unescaped(text, join = false) {
+  const replace = join ? (match, ...codes) => TERMINAL.test(match) ? '' : undo(match, ...codes) : undo;
+  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, replace)];
   return text;
 }
 function textShapes(text, rules) {
   const plain = unescaped(text);
-  return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
+  const joined = TERMINAL.test(text) ? unescaped(text, true) : text;
+  return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain)) ||
+    (joined !== text && re.test(joined))).map(([name]) => name);
 }
 export function scanner() {
   const rules = contentRules();
