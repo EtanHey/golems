@@ -1256,7 +1256,7 @@ class CodexT3Tool(Base):
             with self.subTest(raw=raw):
                 self.assertDenied(self.t3(None, raw=raw), "couldn't run")
         self.assertDenied(self.t3(None, raw=json.dumps({'tool_name': self.TOOL, 'cwd': str(self.fx.work),
-                                                        'tool_input': T3_PIN, 'x': 'y' * (1024 * 1024)})), "couldn't run")
+                                                        'tool_input': T3_PIN, 'x': 'y' * (1024 * 1024)})), "input too large to check")
         self.assertEqual(self.fx.gh_calls(), [])
 
     def test_a_complete_event_padded_past_the_limit_is_refused(self):
@@ -1265,7 +1265,7 @@ class CodexT3Tool(Base):
         limit = 1024 * 1024
         self.assertAllowed(self.t3(None, raw=event + ' ' * (limit - len(event))))  # exactly the limit: judged
         # One past it, still a complete event up to the read's cut, junk only after: refused on length.
-        self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "couldn't run")
+        self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "input too large to check")
 
     def test_static_single_pr_lookup_budget(self):
         from io import StringIO
