@@ -196,7 +196,9 @@ class DefectClass(unittest.TestCase):
     def diff_calls(self):
         return (self.dir / 'calls.log').read_text().count('application/vnd.github.diff')
 
-    def escape_case(self, name='scripts/tests/test_a.py', head=r'\u001b', diff=r'\u001b', copies=1):
+    ESCAPE = '\\' + 'u001b'  # In two pieces, so that gh leaves this file's own patch as it is.
+
+    def escape_case(self, name='scripts/tests/test_a.py', head=ESCAPE, diff=ESCAPE, copies=1):
         row = dict(filename=name, status='modified', additions=2, patch=TEST_PATCH.replace('context', r'# \^['))
         source = f'# {head}\ndef test_second_caller():\ndef test_empty_input():'
         if diff is not None:
