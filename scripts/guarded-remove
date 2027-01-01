@@ -207,6 +207,8 @@ CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
     'Library/Caches/uv/archive-v0', '.npm/_cacache', '.bun/install/cache', 'Library/Caches/Homebrew',
     'Library/Caches/org.swift.swiftpm', 'Library/Developer/Xcode/DerivedData', 'Library/pnpm/store/v11',
+    # Homebrew's own download folders, one row each: a refusal in one no longer keeps the others.
+    *(f'Library/Caches/Homebrew/{part}' for part in ('downloads', 'npm_cache', 'pip_cache/http-v2', 'cargo_cache')),
 ))
 # The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
 PNPM_STORE = 'Library/pnpm/store/v11'
@@ -1300,11 +1302,13 @@ def validate_entry(entry, home):
     if any(fold(part) == '.git' for part in target.parts):
         raise Refused('path is inside Git metadata (.git)')
     rel_folded = fold(rel.as_posix())
+    store_t3 = (kind == 'store-work-copy' and in_t3_worktrees(rel)
+                and len(rel.parts) in (6, 7) and rel.parent.name == NOINDEX)
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
             if root == '.t3' and in_t3_worktrees(rel):
                 # The runtime suffix itself cannot supply the project or worktree ID.
-                if kind in SCRATCH_KINDS or (kind == 'runtime-copy' and 'vite-plus' in rel.parts[4:]):
+                if store_t3 or kind in SCRATCH_KINDS or (kind == 'runtime-copy' and 'vite-plus' in rel.parts[4:]):
                     continue
             raise Refused(f'path is inside protected root ~/{root}')
     if kind == 'runtime-copy':
@@ -1332,8 +1336,10 @@ def validate_entry(entry, home):
     if kind == 'ruled-folder':
         require_listed_path(kind, rel_posix, SCRIPT_DIR / 'lib/ruled-folders.txt')
     if kind == 'store-work-copy':
-        if rel.parts[:-1] != ('Library', 'Caches'):
-            raise Refused('store-work-copy: expected a directory directly under Library/Caches')
+        store_git = len(rel.parts) >= 4 and rel.parts[0] == 'Gits' and rel.parent.name == NOINDEX
+        if rel.parts[:-1] != ('Library', 'Caches') and not (store_git or store_t3):
+            raise Refused('store-work-copy: expected a directory directly under Library/Caches '
+                          'or in .build.noindex at the top of a Gits or T3 checkout')
         require_listed_path(kind, rel_posix, SCRIPT_DIR / 'lib/store-work-copies.txt')
         for field in ('live_store', 'backup'):
             if not clean_absolute(entry[field]):
@@ -5605,6 +5611,19 @@ def check_store_size(live, largest):
         raise Refused(f'live_store is smaller than 90% of {largest[1]}')
 
 
+def store_copy_place(target, home):
+    if target.parent.name != NOINDEX:
+        return
+    checkout = target.parent.parent
+    t3 = t3_scratch_checkout(home, target.relative_to(home))
+    if t3 is not None:
+        if t3 != checkout:
+            raise Refused('store-work-copy: expected .build.noindex at the top of the T3 worktree')
+        t3_scratch_main(t3)
+    if source_copy_place(target, kind='store-work-copy') != checkout:
+        raise Refused('store-work-copy: expected .build.noindex at the top of its Git checkout')
+
+
 def store_copy_listing(bound, live, backup, *, retry):
     """Metadata only. Keep the same stat keys for the preview, the last walk and each unlink."""
     keys, ids = {'.': unlink_key(bound.info)}, {}
@@ -5632,7 +5651,9 @@ def store_copy_listing(bound, live, backup, *, retry):
             raise Refused(f'contains a hard link: {rel}')
         if stat.S_ISLNK(info.st_mode):
             check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'store-work-copy', 'work copy')
-        label = deny_class(name, rel.split('/')[:-1], info.st_size, regular, DENY_CLASSES - {'database', 'secret'})
+        skip = ('*backup*',) if regular and name.endswith('.py') else ()
+        label = deny_class(name, rel.split('/')[:-1], info.st_size, regular,
+                           DENY_CLASSES - {'database', 'secret'}, skip=skip)
         if label and not (label == 'backup' and regular and name == '.backup.lock' and info.st_size == 0):
             raise Refused(f'contains {label}: {rel}')
         if regular:
@@ -5703,6 +5724,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         recheck_store_files(entry, bound, entries, files, largest, retry)
         if entry_keys(bound) != keys:
             raise Refused('store-work-copy: listing changed during verification')
+        store_copy_place(target, home)
         confirm_root(bound)
         if plan is None:
             yield bound, blocks, digest, ids, ruling, count, logical
@@ -5715,6 +5737,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         if unlink_key(final.info) != keys['.'] or store_birth_ns(final.info) != birth:
             raise Refused('store-work-copy: target changed during the final busy check')
         recheck_store_files(entry, final, entries, files, largest, retry)
+        store_copy_place(target, home)
         yield final, blocks, digest, ids, ruling, count, logical
 
 

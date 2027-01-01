@@ -18,7 +18,7 @@
 //   - T3 orchestrator_capabilities: providers[].{providerInstanceId, canRunChildTask, constraints}.
 //   - --out <provider[/model]>@<reset ISO>: manual override only, for an exhaustion the lead knows
 //     that usage.json does not show yet.
-import { readFileSync } from 'node:fs';
+import { realpathSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './ci/check-model-role-drift.mjs';
 
@@ -374,7 +374,13 @@ function main(argv) {
   return result.ok ? 0 : 3;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (err) {

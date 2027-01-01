@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { realpathSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { resolve, join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 // AIDEV-NOTE: narration is a real asker/expert conversation (6–14 turns per card), written by the
@@ -71,7 +71,13 @@ export function makeSpec(story, out, voices) {
   });
   writeFileSync(join(out,'story.json'), JSON.stringify(story,null,2));
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+
+if (isMain()) {
   const [, ,input,out,expertProfile,expertPitch,askerProfile,askerPitch] = process.argv;
   makeSpec(JSON.parse(readFileSync(input,'utf8')),resolve(out),{expert:{profile:expertProfile,pitchCeilingHz:Number(expertPitch)},asker:{profile:askerProfile,pitchCeilingHz:Number(askerPitch)}});
   console.log(`Author folder: ${resolve(out)}; next: adash check, cross-vendor fact check, adash narrate`);

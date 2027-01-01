@@ -12,6 +12,7 @@ local process can write that file.
 """
 import argparse
 import base64
+import codecs
 import contextlib
 import fcntl
 import io
@@ -367,10 +368,44 @@ def read_source(repo, path, ref, deadline, *, exact=False):
     return base64.b64decode(blob['content']).decode('utf-8', 'replace')
 
 
+def exact_patches(diff):
+    patches = {}
+    for section in re.split(r'(?m)^diff --git ', diff)[1:]:
+        header, marker, rest = section.partition('\n@@ ')
+        if not marker:  # Binary, mode-only or pure rename.
+            continue
+        # Git leaves spaces unquoted. Use the whole +++ line (--- for deletions).
+        paths = re.search(r'(?m)^--- (.+)\n\+\+\+ (.+)$', header)
+        if not paths:
+            continue
+        old, new = (path.rstrip('\t') for path in paths.groups())
+        path = old if new == '/dev/null' else new
+        if path.startswith('"') and path.endswith('"'):
+            # Git quotes non-ASCII bytes as octal escapes.
+            path = codecs.escape_decode(path[1:-1].encode())[0].decode()
+        prefix = 'a/' if new == '/dev/null' else 'b/'
+        if path.startswith(prefix):
+            name = path[2:]
+            patches[name] = None if name in patches else '@@ ' + rest.removesuffix('\n')
+    return patches
+
+
 def pr_files(repo, pr, deadline, cache):
     """The PR's changed-file rows (with each file's patch), read once for every gate that needs them."""
     if 'rows' not in cache:
-        cache['rows'] = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+        endpoint = f'repos/{repo}/pulls/{pr}'
+        rows = cache['rows'] = watch['api_list'](f'{endpoint}/files', None, deadline)
+        # gh can turn control escapes into caret notation even in literal source text.
+        if any(isinstance(row.get('patch'), str) and re.search(r'\^[?@-_]', row['patch']) for row in rows):
+            try:
+                diff = subprocess.run(['gh', 'api', '-H', 'Accept: application/vnd.github.diff', endpoint],
+                                      capture_output=True, check=True, timeout=max(.001, deadline - time.monotonic()))
+                patches = exact_patches(diff.stdout.decode())
+            except (OSError, ValueError, subprocess.SubprocessError):
+                return rows  # The checker still verifies the original JSON against the head.
+            for row in rows:
+                if isinstance(row.get('patch'), str) and (patch := patches.get(row.get('filename'))):
+                    row['patch'] = patch
     return cache['rows']
 
 

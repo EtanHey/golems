@@ -86,7 +86,13 @@ export function checkUpstream(manifest, query = (url, ref) => {
   });
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     const vendor = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../vendor");
     const manifest = JSON.parse(readFileSync(path.join(vendor, "manifest.json")));
