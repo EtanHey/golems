@@ -49,7 +49,7 @@ function wideShapes(data) {
     const little = data.subarray(start, start + ((data.length - start) & ~1));
     return [little, Buffer.from(little).swap16()].flatMap(bytes => {
       const text = bytes.toString('utf16le').replaceAll('\0', '');
-      return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+      return textShapes(text, rules);
     });
   });
 }
@@ -101,7 +101,8 @@ export function contentRules() {
     ['hugging-face', /(?<![A-Za-z0-9_])hf_[A-Za-z]{34}(?![A-Za-z0-9])/],
     ['npm', /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
     ['resend', /(?<![A-Za-z0-9_])re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?![A-Za-z0-9])/],
-    ['telegram-bot', /(?<![A-Za-z0-9_])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+    // Keep the digit run first in the forward search, even for API paths.
+    ['telegram-bot', /(?:(?<![A-Za-z0-9_])|(?<=(?<![A-Za-z0-9_])[Bb][Oo][Tt]))\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
     ['1password-service', /(?<![A-Za-z0-9_])ops_eyJ[A-Za-z0-9_-]{60,}/],
     ['openai', /(?<![A-Za-z0-9_-])sk-(?:proj-)?[A-Za-z0-9_-]{20,}/],
     ['aws', /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/],
@@ -120,14 +121,53 @@ export function contentRules() {
 // A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
 // as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
 // again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
-const ESCAPES = /(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
-const undo = (_, ...codes) => {
-  const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
-  return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';
-};
+const NARROW = /((?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z])|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+const ESCAPES = /((?:\x1b|\\(?:u001b|x1b|033|e))(?:[()](?!\\)[0-~]|\[[0-?]{0,20}[ -/]{0,4}(?!\\)[@-~]))|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+function decode(text, escapes = ESCAPES, join = false) {
+  let terminal = false;
+  for (let round = 0; round < 4 && /[\\%\x1b]/.test(text); round++) {
+    // A replace callback retains every match. Flush output in batches instead,
+    // keeping one cursor over the input so even nested escapes stay intact.
+    const pieces = [], parts = [];
+    let end = 0, match;
+    while ((match = escapes.exec(text))) {
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      const hex = match[2] ?? match[3] ?? match[4];
+      if (hex) {
+        const code = parseInt(hex, 16);
+        parts.push(code > 32 && code < 127 ? String.fromCharCode(code) : ' ');
+      } else if (match[1]) {
+        terminal = true;
+        if (!join) parts.push(' ');
+      } else parts.push(' ');
+      end = escapes.lastIndex;
+      if (parts.length >= 16384) {
+        pieces.push(parts.join(''));
+        parts.length = 0;
+      }
+    }
+    if (!end) break;
+    pieces.push(parts.join(''), text.slice(end));
+    text = pieces.join('');
+  }
+  return { text, terminal };
+}
 export function unescaped(text) {
-  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, undo)];
-  return text;
+  return decode(text).text;
+}
+function textShapes(text, rules) {
+  const { text: plain, terminal } = decode(text);
+  const readings = [text];
+  if (plain !== text) readings.push(plain);
+  // Every narrow terminal code also matches the wider pattern. Only a terminal
+  // match can make the readings diverge, including in a later round.
+  if (terminal) {
+    const narrow = decode(text, NARROW).text;
+    if (!readings.includes(narrow)) readings.push(narrow);
+    const joined = decode(text, ESCAPES, true).text;
+    if (!readings.includes(joined)) readings.push(joined);
+  }
+  return rules.filter(([, re]) => readings.some(reading => re.test(reading))).map(([name]) => name);
 }
 export function scanner() {
   const rules = contentRules();
@@ -142,8 +182,7 @@ export function scanner() {
     result() {
       // A whole bounded text catches even unbounded policy spans across chunks.
       const text = Buffer.concat(chunks).toString('latin1');
-      const plain = unescaped(text);
-      return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
+      return textShapes(text, rules);
     },
   };
 }

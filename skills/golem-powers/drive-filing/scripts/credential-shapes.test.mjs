@@ -74,6 +74,15 @@ test.each([
   expect(classify(join(repo, 'docs.local/2026-01-01-run')).reasons).toHaveProperty('github', 1);
   expect(plan(repo).upload).toEqual([]);
 });
+test('escaped keys in wide media tags hold', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const code of ['\\u003d', '\\n', '\x1b[32m']) {
+    const text = 'name' + code + value;
+    for (const tag of [Buffer.from(text, 'utf16le'), wide(text, c => Buffer.from([0, 0, 0, c]))]) {
+      expect((await scanData(Buffer.concat([Buffer.from('ID3'), tag]))).shapes).toContain('github');
+    }
+  }
+});
 test('the shortest credential shape in a UTF-16 tag holds', () => {
   const content = Buffer.concat([Buffer.from('ID3\x03\0\0\0\0\x01\0COMM', 'latin1'), Buffer.from('ya' + '29.', 'utf16le')]);
   expect(plan(fixture({ '2026-01-01-run/clip.mp3': content })).upload).toEqual([]);
@@ -141,6 +150,14 @@ const forms = [
   ['npm', 'np' + 'm_', mixed(36)], ['resend', 'r' + 'e_', mixed(8) + '_' + mixed(24)], ['telegram-bot', '8123456789' + ':AA', mixed(33)],
   ['1password-service', 'op' + 's_eyJ', mixed(90)],
 ];
+test('Telegram API paths accept only a separate bot prefix', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  const key = '8123456789' + ':AA' + mixed(33);
+  for (const prefix of ['bot', 'BoT', 'BOT', 'robot', 'x', 'bot1', '1']) {
+    const url = 'https://api.telegram.org/' + prefix + key + '/getMe';
+    expect((await scanData(Buffer.from(url))).shapes).toEqual(/^bot$/i.test(prefix) ? ['telegram-bot'] : []);
+  }
+});
 test.each(forms)('a %s key alone in a text holds under its own name', async (rule, start, rest) => {
   const { scanData } = await import('./scan-content.mjs');
   for (const text of [`see ${start}${rest} here`, `"${start}${rest}"`, `${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([rule]);
@@ -151,6 +168,14 @@ test.each(forms)('a %s key cut short, or its start inside another word, stays cl
 });
 
 const before = [['github', 'gh' + 'p_', mixed(36)], ['google', 'AI' + 'za', mixed(35)], ['aws', 'AK' + 'IA', 'QZ3X5V7T2R4P6N8M'], ['supabase', 'sb' + 'p_', hex(40)]];
+test('terminal character sets and private or intermediate codes separate keys', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const esc of ['\x1b', '\\u001b', '\\x1b', '\\033', '\\e']) {
+    for (const suffix of ['(B', ')B', '[>4;2m', '[0 q']) {
+      expect((await scanData(Buffer.from('x' + esc + suffix + value))).shapes).toContain('github');
+    }
+  }
+});
 const wrapped = {
   'a line break in a session file': k => JSON.stringify({ text: `first\n${k}\nlast` }),
   'a line break written twice over': k => JSON.stringify({ text: JSON.stringify({ text: `first\n${k}\nlast` }) }),
@@ -163,6 +188,22 @@ const wrapped = {
   'a line break whose backslash is a code': k => `{"text":"first\\u005cn${k}"}`,
   'a session line break in a link': k => `https://example.org/?q=first%5Cn${k}`,
 };
+test('a key spanning a decoded piece boundary holds', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  // The first 16,383 spaces and two literal letters fill the output batch
+  // when the next letter is decoded. The following code appears on round two.
+  const prefix = '%20'.repeat(16383);
+  const text = prefix + value.slice(0, 2) + '%70%5Cu001b[32m' + value.slice(3);
+  expect((await scanData(Buffer.from(text))).shapes).toContain('github');
+});
+test('a highlighted part of a key still holds', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const esc of ['\x1b', '\\u001b', '\\x1b', '\\033', '\\e']) {
+    const line = value.slice(0, 2) + esc + '[32m' + value.slice(2, 12) + esc + '[0m' + value.slice(12);
+    expect((await scanData(Buffer.from(line))).shapes).toContain('github');
+  }
+  expect((await scanData(Buffer.from(value.slice(0, 2) + '\\n' + value.slice(2)))).shapes).toEqual([]);
+});
 test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap) => {
   const { scanData } = await import('./scan-content.mjs');
   for (const [rule, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest)), 'session.jsonl')).shapes).toContain(rule);
