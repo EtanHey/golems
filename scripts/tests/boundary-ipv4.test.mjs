@@ -37,7 +37,24 @@ test('dated package pin with address in comment', () => {
   checkCase(requirements, `${pin} # host ${ip(10, 2, 3, 4)}`, 'push-ipv4');
 });
 const version = '0.4.0+sdk-' + ip(1, 4, 341, 0);
+const wildcard = ip(0, 0, 0, 0);
 const cases = [
+  ['wildcard alone', 'note.txt', wildcard, null],
+  ['wildcard with full stop', 'note.txt', `Listen on ${wildcard}.`, null],
+  ['wildcard with port', 'note.txt', `${wildcard}:8080`, null],
+  ['wildcard in URL', 'note.txt', `http://${wildcard}/`, null],
+  ['wildcard with zero prefix length', 'note.txt', `${wildcard}/0`, null],
+  ['wildcard in quotes', 'note.txt', `"${wildcard}"`, null],
+  ['wildcard with nonzero first octet', 'note.txt', ip(10, 0, 0, 0), 'push-ipv4'],
+  ['wildcard with nonzero last octet', 'note.txt', ip(0, 0, 0, 1), 'push-ipv4'],
+  ['wildcard with preceding number', 'note.txt', ip(7, 0, 0, 0, 0), 'push-ipv4'],
+  ['wildcard with following number', 'note.txt', ip(0, 0, 0, 0, 7), 'push-ipv4'],
+  ['wildcard with padded first octet', 'note.txt', ip('00', 0, 0, 0), 'push-ipv4'],
+  ['wildcard with padded middle octet', 'note.txt', ip(0, '00', 0, 0), 'push-ipv4'],
+  ['wildcard with padded last octet', 'note.txt', ip(0, 0, 0, '00'), 'push-ipv4'],
+  ['wildcard with glued suffix digit', 'note.txt', `${wildcard}7`, 'push-ipv4'],
+  ['wildcard after address', 'note.txt', `${ip(10, 2, 3, 4)} ${wildcard}`, 'push-ipv4'],
+  ['wildcard before address', 'note.txt', `${wildcard} ${ip(10, 2, 3, 4)}`, 'push-ipv4'],
   ['dated pin lower bounds', requirements, `x==${ip(2000, 1, 1, 0)}`, null],
   ['dated pin upper bounds', requirements, `\tmy.pkg_2==${ip(2099, 12, 31, 23)}  `, null],
   ['dated pin continuation', requirements, `${pin} \\`, null],
