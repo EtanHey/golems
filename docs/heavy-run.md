@@ -77,11 +77,14 @@ and, on later tickets, `behind_whole_mac` with its place. `--records` counts one
 job. After a killed wrapper, check each dead slot separately with the updated
 `--release-dead` command below.
 
-On M1, heavy-run checks for normal memory pressure (level 1), one-minute
-load below 20 and fewer than 1000 swapped-out pages per 30 seconds. It
-samples the swap counter twice two seconds apart on the first check, then
-compares successive polls at the same rate limit. On M1, a `--max-wait`
-under about two seconds expires before the first reading can finish.
+On M1, heavy-run requires normal memory pressure (level 1) and fewer than
+1000 swapped-out pages per 30 seconds. At a one-minute load of 20 or more,
+the CPU must be at least 50% idle over two seconds. A load of 60 or more
+always holds the line. The first check samples the swap counter twice,
+two seconds apart. Later checks compare successive polls at the same rate
+limit. At load 20 or more, each check takes about two extra seconds for
+the CPU reading unless memory pressure, swap or the load ceiling already
+holds the line. On M1, `heavy-run --line` can take about six seconds.
 After a quiet window, sampling starts fresh. Failed readings retry
 once a minute. After ten minutes of continuous failures a warning allows
 slot admission. A busy Mac keeps the first waiter at the front, so jobs

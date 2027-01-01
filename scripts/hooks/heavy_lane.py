@@ -683,8 +683,7 @@ def label(value):
     return value if LABEL.fullmatch(value) else 'other'
 
 
-def line_snapshot(deadline):
-    probe = LaneSlot('', [], lambda _: None)
+def line_snapshot(deadline, probe):
     home, slots, waiters = Path.home(), [], []
     paths = slot_paths(home, probe.host)
     now = time.time()
@@ -758,7 +757,13 @@ def show_line(as_json):
     previous = signal.signal(signal.SIGALRM, expire)
     signal.setitimer(signal.ITIMER_REAL, 4.5)
     try:
-        report = line_snapshot(time.monotonic()+4)
+        deadline = time.monotonic()+4
+        probe = LaneSlot('', [], lambda _: None)
+        if probe.host == 'm1' and sys.platform == 'darwin':
+            # The first poll may need two seconds each for swap and CPU.
+            deadline += 2
+            signal.setitimer(signal.ITIMER_REAL, max(.001, deadline+.5-time.monotonic()))
+        report = line_snapshot(deadline, probe)
     except (Expired, OSError, ValueError, subprocess.SubprocessError):
         print(json.dumps({'error': 'Line unavailable.'}) if as_json else 'Line unavailable.')
         return 1
@@ -782,6 +787,35 @@ def show_line(as_json):
 
 LINE_WAIT = ('Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
              'What waited did not start, so no test of it failed: start it again later.')
+
+
+def sample_cpu_idle(deadline):
+    """Return the two-second idle percentage, or None if the wait expired."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        output = subprocess.check_output(
+            ['/usr/sbin/iostat', '-n', '0', '-w', '2', '-c', '2'],
+            text=True, timeout=min(5, remaining))
+    except subprocess.TimeoutExpired:
+        if time.monotonic() >= deadline:
+            return None
+        raise
+    if time.monotonic() >= deadline:
+        return None
+    rows = [line.split() for line in output.strip().splitlines()]
+    if (len(rows) != 4 or rows[0] != ['cpu', 'load', 'average']
+            or rows[1] != ['us', 'sy', 'id', '1m', '5m', '15m']):
+        raise ValueError('expected two iostat CPU readings')
+    for row in rows[2:]:
+        if len(row) != 6 or not all(re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', field) for field in row):
+            raise ValueError('invalid iostat row')
+        cpu = list(map(float, row[:3]))
+        if max(cpu) > 100 or not 99 <= sum(cpu) <= 101:
+            raise ValueError('invalid iostat CPU percentages')
+    # The first reading averages everything since boot.
+    return float(rows[3][2])
 
 
 class LaneSlot:
@@ -1015,6 +1049,13 @@ class LaneSlot:
             load = os.getloadavg()[0]
             if delta < 0 or elapsed <= 0 or not 0 <= load < float('inf'):
                 raise ValueError('invalid swap interval or load')
+            idle = None
+            swapping = delta*30 >= 1000*elapsed
+            if level == 1 and not swapping and 20 <= load < 60:
+                idle = sample_cpu_idle(deadline)
+                if idle is None:
+                    self.pressure_detail = 'wait expired during pressure reading'
+                    return False
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             now = time.monotonic()
             if self.failed_since is None:
@@ -1029,10 +1070,12 @@ class LaneSlot:
         self.fail_open = False
         if level != 1:
             self.pressure_detail = f'memory pressure level {level} (1 = normal)'
-        elif load >= 20:
-            self.pressure_detail = f'load {load:.1f} (limit 20)'
-        elif delta*30 >= 1000*elapsed:
+        elif load >= 60:
+            self.pressure_detail = f'load {load:.1f} (limit 60)'
+        elif swapping:
             self.pressure_detail = f'{delta} swapouts in {elapsed:.1f}s (limit 1000 per 30s)'
+        elif idle is not None and idle < 50:
+            self.pressure_detail = f'load {load:.1f} (limit 20) with {idle:g}% idle (needs 50%)'
         else:
             if time.monotonic() >= deadline:
                 self.pressure_detail = 'wait expired during pressure reading'
