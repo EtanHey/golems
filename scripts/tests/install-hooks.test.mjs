@@ -1472,6 +1472,8 @@ function pinnedManifestFixture() {
   cpSync(path.join(path.dirname(installer), 'hook-paths.mjs'), path.join(directory, 'hook-paths.mjs'));
   cpSync(path.join(path.dirname(installer), 'fleet-jobs.mjs'), path.join(directory, 'fleet-jobs.mjs'));
   cpSync(path.join(path.dirname(installer), 'firecrawl-services.mjs'), path.join(directory, 'firecrawl-services.mjs'));
+  cpSync(path.join(path.dirname(installer), "install-basics.mjs"), path.join(directory, "install-basics.mjs"));
+  cpSync(path.join(path.dirname(installer), "hook-pin.mjs"), path.join(directory, "hook-pin.mjs"));
   cpSync(path.join(path.dirname(installer), "hook-interpreters.mjs"), path.join(directory, "hook-interpreters.mjs"));
   cpSync(path.join(path.dirname(installer), "command-guards.mjs"), path.join(directory, "command-guards.mjs"));
   mkdirSync(path.join(directory, '../repogolem'), { recursive: true });
@@ -2594,6 +2596,7 @@ function policyFixture() {
       filter: (s) => !/\/(tests|evals|__pycache__)(\/|$)|\.pyc$/.test(s.slice(sourceRepo.length)) });
   }
   for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
+    "install-basics.mjs", "hook-pin.mjs",
     "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "heavy_lane.py", "heavy_records.py", "heavy_watchdog.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
     cpSync(path.join(sourceRepo, "scripts/hooks", name), path.join(fx.repo, "scripts/hooks", name));
   }

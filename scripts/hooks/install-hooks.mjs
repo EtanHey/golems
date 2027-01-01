@@ -8,7 +8,7 @@
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -22,6 +22,8 @@ import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
+import { die, gitProcess, git, mustGit, createBackup, moveAside } from "./install-basics.mjs";
+import { checkoutHooksDir, pinRecord, recordedPin, checkPin } from "./hook-pin.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython, resolveCheckoutNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
 
@@ -42,27 +44,6 @@ export { REPAIR_REASON, failClosedCommand, permissionGuardCommand };
 const commandPython = (command) => /(?:^|\s)(\S+)(?: -[A-Za-z]+)* \S*golems-fail-open\.py/
   .exec(String(command).replace(/'|\$\(/g, " "))?.[1] ?? String(command).split(" ")[0];
 
-function die(message, code = 1) {
-  process.stderr.write(`install-hooks: ${message}\n`);
-  process.exit(code);
-}
-
-function gitProcess(cwd, args, options = {}) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  return spawnSync("git", ["--no-optional-locks", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-    "--no-replace-objects", ...args], { encoding: "utf8", ...options, env });
-}
-function git(cwd, ...args) {
-  const r = gitProcess(cwd, args);
-  return r.status === 0 ? r.stdout.trim() : null;
-}
-
-function mustGit(cwd, ...args) {
-  const r = gitProcess(cwd, args);
-  if (r.status !== 0) die(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
-  return r.stdout.trim();
-}
-
 function parseArgs(argv) {
   const o = { apply: false, status: false, update: null, host: null,
     repo: path.join(homedir(), "Gits/golems"), manifest: null, python: null, node: null };
@@ -81,37 +62,6 @@ function parseArgs(argv) {
   if (o.node && (o.status || o.source)) die("--node repairs owner installations; use it without --status or --source", 64);
   if (o.migrateOwnerInstall && (!o.source || o.host !== "client")) die("--migrate-owner-install requires --host client --source <release dir>", 64);
   return o;
-}
-
-function stamp() {
-  return new Date().toISOString().replace(/[:.]/g, "").replace("T", "-").slice(0, 17);
-}
-
-function createBackup(file, suffix, create) {
-  const prefix = `${file}.bak-${stamp()}`;
-  for (let n = 0; ; n++) {
-    const name = prefix + (n ? `-${n}` : "") + suffix;
-    try {
-      create(name);
-      return name;
-    } catch (error) {
-      if (error.code !== "EEXIST") throw error;
-    }
-  }
-}
-
-function moveAside(file) {
-  const kind = lstatSync(file);
-  if (kind.isDirectory()) {
-    // Reserve an empty directory exclusively before renaming over our own slot.
-    const name = createBackup(file, "", at => mkdirSync(at, { mode: 0o700 }));
-    renameSync(file, name);
-    return name;
-  }
-  // macOS hard-links a symlink's target, so copy the symlink itself.
-  const name = createBackup(file, "", at => kind.isSymbolicLink() ? symlinkSync(readlinkSync(file), at) : linkSync(file, at));
-  unlinkSync(file);
-  return name;
 }
 
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
@@ -349,23 +299,6 @@ function liveHead(live) {
   const top = git(live, "rev-parse", "--show-toplevel");
   if (!top || realpathSync(top) !== realpathSync(live)) return null;
   return git(live, "rev-parse", "HEAD");
-}
-
-const checkoutHooksDir = () => path.join(homedir(), ".claude", "hooks");
-const pinRecord = () => path.join(checkoutHooksDir(), "golems-hooks-live.sha");
-const recordedPin = () => existsSync(pinRecord()) ? readFileSync(pinRecord(), "utf8").trim() : null;
-
-function checkPin(o, live, sha) {
-  const recorded = o.update ? null : recordedPin();
-  let problem;
-  if (recorded !== null && recorded !== sha) {
-    problem = `hooks-live HEAD ${sha} is not the recorded pin ${recorded}; inspect ${live} or run --update`;
-  } else if (gitProcess(o.repo, ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/master"]).status !== 0) {
-    problem = `${o.update ? "update target" : "hooks-live HEAD"} ${sha} is not on origin/master; inspect ${live} or run --update`;
-  }
-  if (!problem) return;
-  if (o.apply) die(`REFUSED: ${problem}`);
-  console.log(`WARN ${problem}; --apply will refuse.`);
 }
 
 function selectedPin(o, live) {
