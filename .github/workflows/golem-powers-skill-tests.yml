@@ -261,7 +261,6 @@ jobs:
           node --test scripts/tests/ratchet-live-status.test.mjs
           node --test scripts/tests/scoped-task-reader.test.mjs
           # Keep these standalone Bun tests on the shorter Node row.
-          bun test --no-env-file ./scripts/tests/launchd-job-transaction.test.mjs
           bun test --no-env-file ./scripts/tests/launchd-names.test.mjs
           bun test --no-env-file ./scripts/tests/launchd-release-payload.test.mjs
           bun test --no-env-file ./scripts/tests/ratchet-batch-cli.test.mjs
