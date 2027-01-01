@@ -41,7 +41,10 @@ def run(payload, codex=False, failure_entry=False):
              sys.executable, "codex-policy-hook.py"] if codex else
             [sys.executable, "-I", "-B", str(root / LAUNCHER.relative_to(ROOT)), str(target)])
     raw = payload if isinstance(payload, str) else json.dumps(payload)
-    return subprocess.run(argv, input=raw, text=True, capture_output=True, timeout=6), raw
+    proc = subprocess.run(argv, input=raw.encode(), capture_output=True, timeout=6)
+    # Preserve line endings for exact comparisons of the empty answer.
+    proc.stdout, proc.stderr = proc.stdout.decode(), proc.stderr.decode()
+    return proc, raw
 
 
 def rows(sandbox):
@@ -68,6 +71,32 @@ def assert_detected(proc, sandbox, value, kind, event="PostToolUse", tool="mcp__
     assert detected[0]["kind"] == kind
     assert detected[0]["tool"] == tool
     assert (sandbox / "ledger.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("launcher", ["claude", "codex", "claude-failure"])
+@pytest.mark.parametrize("event_case", ["missing", "after-cap", "invalid"])
+def test_unconfirmed_event_retains_detection(sandbox, launcher, event_case):
+    failure = launcher == "claude-failure"
+    event = "PostToolUseFailure" if failure else "PostToolUse"
+    value, _ = synthetic("anthropic")
+    result = "private_result_marker " + value
+    if event_case == "after-cap":
+        result += " " + "z" * CAP
+    payload = {"tool_name": "mcp__web__fetch", "error" if failure else "tool_response": result}
+    if event_case != "missing":
+        payload["hook_event_name"] = event if event_case == "after-cap" else "OtherEvent"
+    proc, raw = run(payload, codex=launcher == "codex", failure_entry=failure)
+    assert_detected(proc, sandbox, value, "Anthropic API key format", event=event)
+    entries = rows(sandbox)
+    assert [r["rule"] for r in entries] == ["parse-error", "mcp-result-value"]
+    assert all(r["input_sha256"] == hashlib.sha256(raw.encode()[:CAP]).hexdigest() for r in entries)
+
+
+def test_failure_launcher_prefers_recognized_event(sandbox):
+    value, _ = synthetic("anthropic")
+    proc, _ = run(envelope(value), failure_entry=True)
+    assert_detected(proc, sandbox, value, "Anthropic API key format", event="PostToolUse")
+    assert [r["rule"] for r in rows(sandbox)] == ["mcp-result-value"]
 
 
 @pytest.mark.parametrize("error_shape", ["text", "serialized-result", "structured-result", "oversized"])
@@ -126,7 +155,7 @@ def test_clean_and_placeholder(sandbox, response):
     proc, _ = run(envelope(response))
     assert proc.returncode == 0
     assert proc.stderr == ""
-    assert json.loads(proc.stdout) == {}
+    assert proc.stdout == "{}\n"
     assert rows(sandbox) == []
 
 
@@ -134,11 +163,11 @@ def test_only_mcp_response_is_scanned(sandbox):
     value, _ = synthetic("anthropic")
     for tool in ["Bash", "Read", "not_mcp__web__fetch"]:
         proc, _ = run(envelope(value, tool))
-        assert json.loads(proc.stdout) == {}
+        assert proc.stdout == "{}\n"
     payload = envelope("clean")
     payload["tool_input"] = {"private_result_marker": value}
     proc, _ = run(payload)
-    assert json.loads(proc.stdout) == {}
+    assert proc.stdout == "{}\n"
     assert rows(sandbox) == []
 
 
@@ -169,7 +198,7 @@ def test_oversized_prefix_is_scanned_and_tail_is_out_of_scope(sandbox):
 def test_oversized_tail_is_not_scanned(sandbox):
     value, _ = synthetic("anthropic")
     proc, _ = run(envelope("z" * (CAP + 4096) + " " + value))
-    assert json.loads(proc.stdout) == {}
+    assert proc.stdout == "{}\n"
     assert [r["rule"] for r in rows(sandbox)] == ["parse-error"]
 
 
@@ -200,7 +229,7 @@ def test_malformed_is_value_free_and_fail_open(sandbox, raw):
     proc, _ = run(raw)
     assert proc.returncode == 0
     assert proc.stderr == ""
-    assert json.loads(proc.stdout) == {}
+    assert proc.stdout == "{}\n"
     assert [r["rule"] for r in rows(sandbox)] == ["parse-error"]
 
 
@@ -209,6 +238,7 @@ def test_depth_and_node_caps(sandbox, response):
     proc, _ = run(envelope(response))
     assert proc.returncode == 0
     assert proc.stderr == ""
+    assert proc.stdout == "{}\n"
     assert [r["rule"] for r in rows(sandbox)] == ["parse-error"]
 
 
@@ -233,7 +263,7 @@ def test_four_mib_timing(sandbox, codex):
     elapsed = time.monotonic() - started
     assert proc.returncode == 0
     assert proc.stderr == ""
-    assert json.loads(proc.stdout) == {}
+    assert proc.stdout == "{}\n"
     assert rows(sandbox) == []
     assert elapsed < 4
     print(f"4 MiB {'Codex' if codex else 'Claude launcher'} hook subprocess: {elapsed:.3f}s")
