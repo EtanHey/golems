@@ -4927,6 +4927,8 @@ class GuardedRemoveTests(unittest.TestCase):
     def fixture_git_env(self):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
                 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
+                # After a commit Git tidies up in the background; its lock file vanishes while a check reads .git.
+                'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'maintenance.auto', 'GIT_CONFIG_VALUE_0': 'false',
                 'LC_ALL': 'C'}
 
     def repo_git(self, *args):
