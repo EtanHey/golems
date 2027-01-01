@@ -150,8 +150,10 @@ class PrivacyGateTests(unittest.TestCase):
                 "assert not list(g['attachment_spans'](data)); "
                 "unit=b'/api/attachments/upload/'+(b'a\\n'+b' '*200)*400; "
                 "assert not list(g['attachment_spans'](unit*25))")
+        # A pattern that can split a run of spaces in two ways needs minutes. Loaded CI
+        # machines took 3.6 to more than 5 seconds for the good one.
         subprocess.run([sys.executable, "-c", code, str(CLI)], check=True,
-                       capture_output=True, timeout=5)
+                       capture_output=True, timeout=30)
 
     def test_whole_link_wraps(self):
         spans = runpy.run_path(str(CLI))["attachment_spans"]
