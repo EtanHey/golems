@@ -89,6 +89,20 @@ export function contentRules() {
     ['google', /(?<![A-Za-z0-9_])AIza[0-9A-Za-z_-]{35}/],
     ['github', /(?<![A-Za-z0-9_])gh[pousr]_[0-9A-Za-z]{36}/],
     ['github-pat', /(?<![A-Za-z0-9_])github_pat_[0-9A-Za-z_]{22,}/],
+    ['supabase-secret', /(?<![A-Za-z0-9_])sb_secret_[A-Za-z0-9_-]{20,}/],
+    ['google-auth-key', /(?<![A-Za-z0-9_.-])AQ\.Ab[A-Za-z0-9_-]{45,}/],
+    ['linear', /(?<![A-Za-z0-9_])lin_(?:api|oauth)_[A-Za-z0-9]{32,}/],
+    ['notion', /(?<![A-Za-z0-9_])ntn_[A-Za-z0-9]{40,}/],
+    ['groq', /(?<![A-Za-z0-9_])gsk_[A-Za-z0-9]{40,}/],
+    ['xai', /(?<![A-Za-z0-9_])xai-[A-Za-z0-9]{60,}/],
+    ['axiom', /(?<![A-Za-z0-9_])xaat-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/],
+    ['context7', /(?<![A-Za-z0-9_])ctx7sk-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/],
+    ['firecrawl', /(?<![A-Za-z0-9_])fc-[0-9a-f]{32}(?![0-9a-f])/],
+    ['hugging-face', /(?<![A-Za-z0-9_])hf_[A-Za-z]{34}(?![A-Za-z0-9])/],
+    ['npm', /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
+    ['resend', /(?<![A-Za-z0-9_])re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?![A-Za-z0-9])/],
+    ['telegram-bot', /(?<![A-Za-z0-9_])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+    ['1password-service', /(?<![A-Za-z0-9_])ops_eyJ[A-Za-z0-9_-]{60,}/],
     ['openai', /(?<![A-Za-z0-9_-])sk-(?:proj-)?[A-Za-z0-9_-]{20,}/],
     ['aws', /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/],
     ['slack', /(?<![A-Za-z0-9])xox[abprs]-[0-9A-Za-z-]{10,}/],
@@ -103,6 +117,18 @@ export function contentRules() {
     ...adjacentPatterns(),
   ];
 }
+// A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
+// as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
+// again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
+const ESCAPES = /(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+const undo = (_, ...codes) => {
+  const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
+  return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';
+};
+export function unescaped(text) {
+  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, undo)];
+  return text;
+}
 export function scanner() {
   const rules = contentRules();
   const chunks = [];
@@ -116,7 +142,8 @@ export function scanner() {
     result() {
       // A whole bounded text catches even unbounded policy spans across chunks.
       const text = Buffer.concat(chunks).toString('latin1');
-      return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+      const plain = unescaped(text);
+      return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
     },
   };
 }
