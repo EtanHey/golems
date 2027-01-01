@@ -8,7 +8,7 @@
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -32,7 +32,6 @@ export const E1_DELETED = [
 ];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WRAPPER_SRC = path.join(here, "fail-open.py");
 const LOCK_REASON = "GO-5 pinned hook source; move only with scripts/hooks/install-hooks.sh --update";
 // Protocol 2 = --budget watchdog (#656 R1 F2); an older launcher would read --budget as the hook path.
 const supportsFailClosed = (bytes) => /^FAIL_CLOSED_PROTOCOL = 2\b/m.test(bytes.toString());
@@ -88,8 +87,42 @@ function stamp() {
   return new Date().toISOString().replace(/[:.]/g, "").replace("T", "-").slice(0, 17);
 }
 
+function createBackup(file, suffix, create) {
+  const prefix = `${file}.bak-${stamp()}`;
+  for (let n = 0; ; n++) {
+    const name = prefix + (n ? `-${n}` : "") + suffix;
+    try {
+      create(name);
+      return name;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+  }
+}
+
+function moveAside(file) {
+  const kind = lstatSync(file);
+  if (kind.isDirectory()) {
+    // Reserve an empty directory exclusively before renaming over our own slot.
+    const name = createBackup(file, "", at => mkdirSync(at, { mode: 0o700 }));
+    renameSync(file, name);
+    return name;
+  }
+  // macOS hard-links a symlink's target, so copy the symlink itself.
+  const name = createBackup(file, "", at => kind.isSymbolicLink() ? symlinkSync(readlinkSync(file), at) : linkSync(file, at));
+  unlinkSync(file);
+  return name;
+}
+
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
 const tried = (o) => (o.python ? [o.python] : [...HOOK_PYTHON_CANDIDATES, "PATH python3"]).join(", ");
+
+function pinnedLauncher(repo, sha) {
+  const file = "scripts/hooks/fail-open.py";
+  const result = gitProcess(repo, ["show", `${sha}:${file}`], { encoding: null });
+  if (result.status !== 0) die(`cannot read pinned launcher ${file} at ${sha}`);
+  return result.stdout;
+}
 
 function context(o, sha) {
   const retiredHooks = retiredHookNames(git(o.repo, "show", sha + ":" + retiredList));
@@ -347,6 +380,9 @@ function selectedPin(o, live) {
     explicit ? "+refs/heads/master:refs/remotes/origin/master" : "master");
   const sha = git(o.repo, "rev-parse", "--verify", `${o.status ? "origin/master" : o.update ?? "origin/master"}^{commit}`);
   if (!sha) die(`cannot resolve selected hook pin in ${o.repo}`);
+  if (!o.apply && !o.status && o.update === "origin/master") {
+    console.log(`dry-run: ${sha} is origin/master from the last fetch. --apply fetches first and may select a newer commit.`);
+  }
   if (explicit) checkPin(o, live, sha);
   return sha;
 }
@@ -362,9 +398,8 @@ function pinLive(o, live, sha, dirs = []) {
   }
   if (!current) {
     if (spawnSync("python3", [path.join(here, "../repogolem/worktree-disk-floor.py"), live], { stdio: "inherit" }).status !== 0) die("worktree creation refused: disk floor");
-    if (existsSync(live)) {
-      const aside = `${live}.bak-${stamp()}`;
-      renameSync(live, aside);
+    if (lstatSync(live, { throwIfNoEntry: false })) { // also a link to a removed release
+      const aside = moveAside(live);
       console.log(`hooks-live: not a worktree; moved aside to ${aside}`);
     }
     // A registration of this path may survive (missing, maybe locked). Unlock
@@ -575,8 +610,9 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: missing=${linkCatalog(false)}`);
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
-  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(readFileSync(WRAPPER_SRC))) {
-    die("REFUSED: source launcher lacks fail-closed protocol; update the installer checkout before applying");
+  const source = pinnedLauncher(o.repo, sha);
+  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(source)) {
+    die("REFUSED: pinned launcher lacks fail-closed protocol; select a compatible pin before applying");
   }
   console.log(`hook python: ${ctx.hookPython.python} (${ctx.hookPython.version})`);
   const settings = readSettings(ctx.settingsPath);
@@ -661,13 +697,13 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {
-    copyFileSync(WRAPPER_SRC, wrapper);
+  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(source)) {
+    writeFileSync(wrapper, source);
     chmodSync(wrapper, 0o755);
   }
   for (const e of refused) {
     const state = linkState(e.at, e.to);
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
   }
   for (const name of dangling) unlinkSync(path.join(ctx.hooksDir, name));
@@ -675,16 +711,15 @@ async function install(o) {
   for (const e of ctx.golems) {
     const state = linkState(e.at, e.to);
     if (state === "ok") continue;
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
     mkdirSync(path.dirname(e.at), { recursive: true });
     symlinkSync(e.to, e.at);
   }
   if (changed) {
     if (settings.text) {
-      let bak = `${ctx.settingsPath}.bak-${new Date().toISOString().slice(0, 10)}-hooks`;
-      if (existsSync(bak)) bak = `${ctx.settingsPath}.bak-${stamp()}-hooks`;
-      writeFileSync(bak, settings.text, { mode: settings.mode });
+      const bak = createBackup(ctx.settingsPath, "-hooks", at =>
+        writeFileSync(at, settings.text, { mode: settings.mode, flag: "wx" }));
       chmodSync(bak, settings.mode);
       console.log(`backup: ${bak}`);
     }
@@ -785,7 +820,7 @@ async function status(o) {
   } else if (codexStatus(ctx.codex)) bad = true;
   for (const gate of ctx.codex?.refused ?? []) console.log(`codex ${gate} refused(unpinned)`);
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  const source = readFileSync(WRAPPER_SRC);
+  const source = pinnedLauncher(o.repo, sha);
   const wrapperState = !existsSync(wrapper) ? "dangling" : readFileSync(wrapper).equals(source) ? "ok" : "stale";
   const managed = [...ctx.golems, ...ctx.wrapped];
   for (const e of ctx.entries) {

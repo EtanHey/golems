@@ -204,6 +204,7 @@ function buildSeed(root) {
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo-gate.py"), "print('{}')\n");
   writeFileSync(path.join(repo, "skills/golem-powers/demo-gate/hooks/demo.mjs"), "process.stdout.write('{}');\n");
   mkdirSync(path.join(repo, "scripts/hooks"), { recursive: true });
+  cpSync(wrapper, path.join(repo, "scripts/hooks/fail-open.py"));
   writeFileSync(path.join(repo, "scripts/hooks/codex-policy-hook.py"), "# synthetic candidate adapter\n");
   cpSync(path.join(here, "../hooks/codex-gate.sh"), path.join(repo, "scripts/hooks/codex-gate.sh"));
   for (const file of boundaryFiles) {
@@ -988,17 +989,65 @@ test("--status: ok, drift, then copy(not link) and dangling exit nonzero; missin
 
 function pinFixture() {
   const fx = fixture();
+  isolateInstaller(fx);
+  fx.pin = path.join(fx.home, ".claude/hooks/golems-hooks-live.sha");
+  fx.first = git(fx.repo, "rev-parse", "HEAD");
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), fx.first);
+  return fx;
+}
+
+function isolateInstaller(fx) {
   const tmp = path.join(fx.root, "tmp");
   mkdirSync(tmp);
   fx.env = { TMPDIR: tmp };
   const bin = path.join(fx.root, "machine-bin");
   mkdirSync(bin);
   writeFileSync(path.join(bin, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  fx.pin = path.join(fx.home, ".claude/hooks/golems-hooks-live.sha");
-  fx.first = git(fx.repo, "rev-parse", "HEAD");
-  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), fx.first);
-  return fx;
 }
+
+test("same-second backups preserve settings and a displaced hook copy", () => {
+  const fx = pinFixture();
+  const clock = path.join(fx.root, "clock.cjs");
+  writeFileSync(clock, 'global.Date = class extends Date { constructor(...args) { super(...(args.length ? args : ["2026-01-02T03:04:05Z"])); } };');
+  fx.env.NODE_OPTIONS = "--require=" + clock;
+  const copy = path.join(fx.home, ".claude/hooks/demo-gate");
+  const oldCopy = copy + ".bak-2026-01-02-030405";
+  writeFileSync(oldCopy, "earlier hook");
+  writeFileSync(copy, "current hook");
+  const before = readFileSync(fx.settingsPath, "utf8");
+  for (const stamp of ["2026-01-02", "2026-01-02-030405"]) {
+    writeFileSync(fx.settingsPath + ".bak-" + stamp + "-hooks", stamp);
+  }
+  const result = run(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  const saved = bakFiles(fx).map(name => readFileSync(path.join(path.dirname(fx.settingsPath), name), "utf8"));
+  expect(saved.sort()).toEqual(["2026-01-02", "2026-01-02-030405", before].sort());
+  const hooks = path.dirname(copy);
+  const copies = readdirSync(hooks).filter(name => name.startsWith("demo-gate.bak-"));
+  expect(copies.map(name => readFileSync(path.join(hooks, name), "utf8")).sort()).toEqual(["current hook", "earlier hook"]);
+
+  unlinkSync(copy);
+  mkdirSync(copy);
+  writeFileSync(path.join(copy, "old.py"), "old directory");
+  const again = run(fx, "--apply");
+  expect(again.status, again.out).toBe(0);
+  const extra = readdirSync(hooks).filter(name => name.startsWith("demo-gate.bak-") && !copies.includes(name));
+  expect(extra).toHaveLength(1);
+  expect(readFileSync(path.join(hooks, extra[0], "old.py"), "utf8")).toBe("old directory");
+});
+
+test("update preview identifies the last fetch and leaves origin/master alone", () => {
+  const fx = pinFixture();
+  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "next");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
+  git(fx.repo, "update-ref", "refs/remotes/origin/master", fx.first);
+  const preview = run(fx, "--update");
+  expect(preview.status, preview.out).toBe(0);
+  expect(git(fx.repo, "rev-parse", "origin/master")).toBe(fx.first);
+  expect(preview.out).toContain(fx.first);
+  expect(preview.out).toContain("origin/master from the last fetch");
+  expect(run(fx, "--update", fx.first).out).not.toContain("last fetch");
+});
 
 function homeSnapshot(home) {
   return readdirSync(home, { recursive: true }).sort().map(rel => {
@@ -1076,16 +1125,18 @@ test("pin checks: --source still checks release integrity independently of check
   expect(result.stdout + result.stderr).not.toContain("recorded pin");
 });
 
-test("pin checks: a symlink to a non-Git release still follows first-install handling", () => {
+test.each([["a non-Git release", true], ["nothing", false]])("pin checks: a symlink to %s still follows first-install handling", (_, exists) => {
   const fx = pinFixture();
   git(fx.repo, "worktree", "move", live(fx), path.join(fx.root, "old"));
   const source = path.join(fx.root, "release");
-  mkdirSync(source);
+  if (exists) mkdirSync(source);
   symlinkSync(source, live(fx));
   writeFileSync(fx.pin, "stale\n");
   const result = run(fx, "--apply");
   expect([result.status, result.out]).toEqual([0, expect.stringContaining("moved aside")]);
   expect(readFileSync(fx.pin, "utf8").trim()).toBe(fx.first);
+  const aside = readdirSync(path.dirname(live(fx))).filter(name => name.startsWith("hooks-live.bak-"));
+  expect(aside.map(name => readlinkSync(path.join(path.dirname(live(fx)), name)))).toEqual([source]);
 });
 
 test("--update moves the pin to a new sha and re-locks; nothing else moves it", () => {
@@ -2480,16 +2531,33 @@ test("policy status rejects missing fail-closed registration and stale launcher;
   expect(run(open, "--status").status).not.toBe(0);
 });
 
-test("installer refuses a legacy source launcher paired with fail-closed before pin or settings writes", () => {
+test("selected launcher: apply and status use the live commit byte for byte", () => {
+  const fx = pinFixture();
+  const file = "scripts/hooks/fail-open.py";
+  const bytes = "# pinned launcher\n\n";
+  writeFileSync(path.join(live(fx), file), bytes);
+  git(live(fx), "commit", "-qm", "different launcher", "--", file);
+  git(live(fx), "update-ref", "refs/remotes/origin/master", "HEAD");
+  const applied = run(fx, "--apply");
+  expect(applied.status, applied.out).toBe(0);
+  const installed = path.join(fx.home, ".claude/hooks/golems-fail-open.py");
+  expect(readFileSync(installed, "utf8")).toBe(bytes);
+  const status = run(fx, "--status");
+  expect(status.status, status.out).toBe(0);
+  cpSync(wrapper, installed);
+  expect(run(fx, "--status").out).toContain("stale");
+});
+
+test("selected launcher: installer refuses a legacy source launcher paired with fail-closed before pin or settings writes", () => {
   const fx = closedFixture();
-  const source = path.join(fx.root, "installer/scripts/hooks"); mkdirSync(source, { recursive: true });
-  copyInstallerSupport(path.resolve(source, "../.."));
-  for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs"]) cpSync(path.join(path.dirname(installer), name), path.join(source, name));
-  writeFileSync(path.join(source, "fail-open.py"), legacyLauncher);
+  isolateInstaller(fx);
+  const file = "scripts/hooks/fail-open.py";
+  writeFileSync(path.join(fx.repo, file), legacyLauncher);
+  git(fx.repo, "commit", "-qm", "legacy launcher", "--", file);
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
   const before = readFileSync(fx.settingsPath, "utf8");
-  const result = spawnSync("node", [path.join(source, "install-hooks.mjs"), "--repo", fx.repo,
-    "--manifest", fx.manifest, "--host", "mbp", "--apply"], { encoding: "utf8", env: fixtureEnv(fx) });
-  expect(result.status).not.toBe(0); expect(result.stderr).toContain("fail-closed protocol");
+  const result = run(fx, "--apply");
+  expect(result.status).not.toBe(0); expect(result.out).toContain("fail-closed protocol");
   expect(readFileSync(fx.settingsPath, "utf8")).toBe(before); expect(existsSync(live(fx))).toBe(false);
 });
 
