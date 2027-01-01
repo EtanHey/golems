@@ -1,4 +1,5 @@
-import { join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJSON, validate, REPO } from '../ci/check-model-role-drift.mjs';
 
@@ -39,7 +40,13 @@ export function resolveStalkerModel(provider = 'codex') {
   return model;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try { console.log(resolveStalkerModel(process.argv[2])); }
   catch (error) { console.error(error.message); process.exitCode = 2; }
 }

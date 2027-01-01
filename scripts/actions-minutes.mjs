@@ -2,9 +2,9 @@
 // Read-only GitHub requests. Local status/cache/alert files are the only writes.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync, mkdirSync, renameSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
+import { realpathSync, readFileSync, writeFileSync, mkdirSync, renameSync, openSync, closeSync, unlinkSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export function ghApi(endpoint, paginate = false) {
@@ -201,4 +201,10 @@ export async function runMeter({ home = homedir(), api = ghApi, now = Date.now()
     }
   }
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = await runMeter();
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+
+if (isMain()) process.exitCode = await runMeter();
