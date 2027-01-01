@@ -49,6 +49,14 @@ def test_names_and_addresses_after_a_written_sign():
         assert value not in reader["mask_text"](line)
 
 
+def test_address_after_a_long_word():
+    reader = runpy.run_path(str(GUARD / "scripts/masked-read.py"))
+    value = "".join(random.Random(2006).choices(string.ascii_letters + string.digits, k=24))
+    for before in ("x" * 40, "9", "a" * 33 + "+", "_"):
+        assert value not in reader["mask_text"](before + "https://user:" + value + "@db.example.com")
+    assert value not in reader["mask_text"]("x" * 40 + "://user:" + value + "@db.example.com")
+
+
 def test_write_keeps_rule_name():
     judge = runpy.run_path(str(GUARD / "hooks/secret_write.py"))["credential_kind"]
     value = sample()
