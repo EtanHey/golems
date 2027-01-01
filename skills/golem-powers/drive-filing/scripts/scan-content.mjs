@@ -120,7 +120,8 @@ export function contentRules() {
 // A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
 // as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
 // again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
-const ESCAPES = /(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z]|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+const TERMINAL = /(?:\x1b|\\(?:u001b|x1b|033|e))(?:[()][0-~]|\[[0-?]{0,20}[ -/]{0,4}[@-~])/i;
+const ESCAPES = new RegExp(TERMINAL.source + String.raw`|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])`, 'gi');
 const undo = (_, ...codes) => {
   const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
   return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';

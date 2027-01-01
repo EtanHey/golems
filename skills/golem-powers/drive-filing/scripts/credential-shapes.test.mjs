@@ -168,6 +168,14 @@ test.each(forms)('a %s key cut short, or its start inside another word, stays cl
 });
 
 const before = [['github', 'gh' + 'p_', mixed(36)], ['google', 'AI' + 'za', mixed(35)], ['aws', 'AK' + 'IA', 'QZ3X5V7T2R4P6N8M'], ['supabase', 'sb' + 'p_', hex(40)]];
+test('terminal character sets and private or intermediate codes separate keys', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const esc of ['\x1b', '\\u001b', '\\x1b', '\\033', '\\e']) {
+    for (const suffix of ['(B', ')B', '[>4;2m', '[0 q']) {
+      expect((await scanData(Buffer.from('x' + esc + suffix + value))).shapes).toContain('github');
+    }
+  }
+});
 const wrapped = {
   'a line break in a session file': k => JSON.stringify({ text: `first\n${k}\nlast` }),
   'a line break written twice over': k => JSON.stringify({ text: JSON.stringify({ text: `first\n${k}\nlast` }) }),
