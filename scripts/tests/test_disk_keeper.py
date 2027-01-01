@@ -408,12 +408,14 @@ echo '[{{"headRefOid": "{head}"}}]'""")
             with self.subTest(tool):
                 if tool == 'gh':
                     self.worktree(merge=False)
-                self.stub(tool, 'exec sleep 50')
-                self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=6)
+                started = self.base / f'{tool}.started'
+                self.stub(tool, f'echo started > "{started}"\nexec sleep 50')
+                self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=3)
                 self.free(50 if tool == 'gh' else 44)
                 began = time.monotonic()
                 self.assertRegex(self.keep(), f'not done: {missed}\n')
                 self.assertLess(time.monotonic() - began, 40)
+                self.assertTrue(started.exists(), f'look budget expired before {tool} ran')
 
     def test_one_huge_folder_cannot_outlast_the_time(self):
         loader = importlib.machinery.SourceFileLoader('disk_keeper', str(KEEPER))

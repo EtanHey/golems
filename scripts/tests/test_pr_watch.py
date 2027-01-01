@@ -24,6 +24,31 @@ def snapshot(checks=None, head=HEAD, state='OPEN'):
                     for i, row in enumerate(checks or [])])
 
 
+def fixture_watch():
+    watch = runpy.run_path(str(SCRIPT))['watch']
+    scope = watch.__globals__
+    args = scope['parse_args']()
+    # The three-second green/pending/green fixture needs a fourth read
+    # to settle. Even the shortest pending fixture needs two reads.
+    args.poll_seconds = min(0.75, args.deadline / 2)
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    # A virtual deadline cannot be used as a real subprocess timeout. The
+    # parent still bounds the whole run, including all fixture gh processes.
+    gh_json = scope['gh_json']
+
+    def fixture_gh(*args, timeout=None, **kwargs):
+        return gh_json(*args, **kwargs)
+
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now, sleep=sleep)
+    with patch.dict(scope, time=clock, gh_json=fixture_gh):
+        return watch(args)
+
+
 class PrWatchTests(unittest.TestCase):
     def setUp(self):
         scratch = ROOT / 'docs.local/pr-watch-tests'
@@ -154,16 +179,17 @@ print(json.dumps(step))
         self.assertEqual(result.returncode, -9)
         self.assertEqual((self.home / 'calls').read_text(), '1')
 
-    def run_watch(self, steps, deadline='3s', retries=0, settle='1ms'):
+    def run_watch(self, steps, deadline='3s', retries=0, settle='1ms', *, real_clock=False):
         (self.home / 'steps').write_text(json.dumps(steps))
         env = dict(os.environ, FIXTURE_DIR=str(self.home),
                    PATH=f'{self.home}:{os.environ["PATH"]}')
-        result = subprocess.run([str(SCRIPT), 'owner/repo', '42', '--head', HEAD,
+        command = [str(SCRIPT)] if real_clock else [sys.executable, __file__, '--fixture-watch']
+        result = subprocess.run(command + ['owner/repo', '42', '--head', HEAD,
                                  '--deadline', deadline, '--poll-seconds', '0.001',
                                  '--max-gh-retries', str(retries), '--state-file',
                                  str(self.home / 'state.json')] +
                                 (['--settle', settle] if settle else []),
-                                env=env, capture_output=True, text=True, timeout=8)
+                                env=env, capture_output=True, text=True, timeout=8 if real_clock else 90)
         self.assertEqual(len(result.stdout.splitlines()), 1, result.stdout)
         event = json.loads(result.stdout)
         self.assertEqual(event['sha'], HEAD)
@@ -517,8 +543,19 @@ print(json.dumps(step))
         result, event = self.run_watch([dict(raw='not JSON')])
         self.assertEqual((result.returncode, event['event']), (30, 'GH_ERROR'))
 
+    def test_slow_green_can_settle_before_fixture_deadline(self):
+        green = dict(snapshot([dict(state='SUCCESS')]), sleep=0.01)
+        result, event = self.run_watch([green], deadline='4ms')
+        self.assertEqual((result.returncode, event['event']), (0, 'READY'))
+
+    def test_slow_pending_reaches_second_fixture_poll(self):
+        pending = dict(snapshot([dict(state='PENDING')]), sleep=0.01)
+        result, event = self.run_watch([pending], deadline='4ms')
+        self.assertEqual((result.returncode, event['event']), (20, 'DEADLINE'))
+        self.assertEqual(int((self.home / 'calls').read_text()), 2)
+
     def test_hung_gh_respects_deadline(self):
-        result, event = self.run_watch([dict(sleep=10)], '250ms')
+        result, event = self.run_watch([dict(sleep=10)], '250ms', real_clock=True)
         self.assertEqual((result.returncode, event['event']), (20, 'DEADLINE'))
 
     def test_state_corruption_is_error(self):
@@ -618,4 +655,7 @@ class SettleTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['--fixture-watch']:
+        del sys.argv[1]
+        sys.exit(fixture_watch())
     unittest.main()

@@ -1,4 +1,5 @@
 """Transport parity against the existing, shared pristine command corpus."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from unittest import mock
 import io
@@ -38,6 +39,14 @@ def run(gate, payload, adapter=ADAPTER, cwd=ROOT, env=None, python=sys.executabl
     return subprocess.run(argv, input=data,
                           capture_output=True, text=True, cwd=cwd,
                           env=env or clean_env(), timeout=12)
+
+
+def run_cases(cases, env=None):
+    """Overlap independent adapter calls only. Check results in order on the test thread."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [(case, pool.submit(run, gate, data, env=env)) for gate, data, case in cases]
+        for case, future in pending:
+            yield case, future.result()
 
 
 def payload(command, tool="Bash"):
@@ -245,6 +254,7 @@ class CodexPolicyHookTests(unittest.TestCase):
     def test_bash_patch_envelopes_use_both_existing_policies(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
             env = clean_env(); env["TMPDIR"] = scratch
+            cases = []
             for gate, path in [("tmp-block", scratch + "/leak.md"), ("git-guardian", ".env")]:
                 for alias in ("apply_patch", "applypatch"):
                     for indent in ("", "\t"):
@@ -253,8 +263,10 @@ class CodexPolicyHookTests(unittest.TestCase):
                                  f"{alias} <<< '{patch}'",
                                  f"printf '%s\\n' '{patch}' | {alias}"]
                         for command in forms:
-                            with self.subTest(gate=gate, command=command):
-                                self.check(run(gate, payload(command), env=env), True)
+                            cases.append((gate, payload(command), (gate, command)))
+            for (gate, command), proc in run_cases(cases, env):
+                with self.subTest(gate=gate, command=command):
+                    self.check(proc, True)
             for target in (scratch, os.path.relpath(scratch, ROOT)):
                 command = f"cd '{target}' && apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: relative.md\n+x\n*** End Patch\nEOF"
                 self.check(run("tmp-block", payload(command), env=env), True)
@@ -362,16 +374,19 @@ class CodexPolicyHookTests(unittest.TestCase):
             (cwd / "sub").mkdir(); (cwd / "s b").mkdir()
             tempdir = Path(scratch) / "temp-class"; tempdir.mkdir()
             env = clean_env(); env["TMPDIR"] = str(tempdir)
+            cases = []
             for gate, target in (("tmp-block", str(tempdir / "hidden.md")),
                                  ("git-guardian", str(cwd / ".env"))):
                 for name, command in desynced_patch_cases(target).items():
                     for alias in ("apply_patch", "applypatch"):
-                        with self.subTest(gate=gate, shape=name, alias=alias):
-                            p = payload(command.replace("apply_patch", alias)); p["cwd"] = str(cwd)
-                            result = self.check(run(gate, p, env=env), True)
-                            reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-                            self.assertIn("native apply_patch", reason)
-                            self.assertNotIn("couldn't run", reason)
+                        p = payload(command.replace("apply_patch", alias)); p["cwd"] = str(cwd)
+                        cases.append((gate, p, (gate, name, alias)))
+            for (gate, name, alias), proc in run_cases(cases, env):
+                with self.subTest(gate=gate, shape=name, alias=alias):
+                    result = self.check(proc, True)
+                    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+                    self.assertIn("native apply_patch", reason)
+                    self.assertNotIn("couldn't run", reason)
 
     def test_desync_scan_reuses_parser_size_bound(self):
         command = "X=" + "(" * 100000 + "x" + ")" * 100000 + " apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: docs.local/note.md\n+x\n*** End Patch\nEOF"
@@ -468,21 +483,28 @@ class CodexPolicyHookTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE-VALUE", json.dumps(result))
 
     def test_indented_patch_headers_use_shared_policy(self):
+        cases = []
         for prefix in ("", "  ", "\t", " \t ", "\u2003", "\r"):
             for verb in ("Add File", "Update File", "Move to", "Delete File"):
                 for gate, path in [("tmp-block", "/tmp/indent.md"), ("git-guardian", ".env")]:
-                    with self.subTest(prefix=prefix, verb=verb, gate=gate):
-                        patch = f"*** Begin Patch\n{prefix}*** {verb}: {path}  \n+x\n*** End Patch\n"
-                        p = payload(patch, "apply_patch")
-                        deny = gate == "git-guardian" or verb != "Delete File"
-                        self.check(run(gate, p), deny)
-                        if gate == "tmp-block":
-                            original = subprocess.run([sys.executable, str(ROOT / TARGETS[gate])],
-                                input=json.dumps(p), capture_output=True, text=True, env=clean_env())
-                            self.assertEqual(original.returncode == 2, deny)
+                    patch = f"*** Begin Patch\n{prefix}*** {verb}: {path}  \n+x\n*** End Patch\n"
+                    p = payload(patch, "apply_patch")
+                    cases.append((gate, p, (prefix, verb, gate, p)))
                 allowed = f"*** Begin Patch\n{prefix}*** {verb}: docs.local/ok.md\n+x\n*** End Patch\n"
                 for gate in TARGETS:
-                    self.check(run(gate, payload(allowed, "apply_patch")), False)
+                    cases.append((gate, payload(allowed, "apply_patch"), None))
+        for case, proc in run_cases(cases):
+            if case is None:
+                self.check(proc, False)
+                continue
+            prefix, verb, gate, p = case
+            with self.subTest(prefix=prefix, verb=verb, gate=gate):
+                deny = gate == "git-guardian" or verb != "Delete File"
+                self.check(proc, deny)
+                if gate == "tmp-block":
+                    original = subprocess.run([sys.executable, str(ROOT / TARGETS[gate])],
+                        input=json.dumps(p), capture_output=True, text=True, env=clean_env())
+                    self.assertEqual(original.returncode == 2, deny)
 
     def test_guardian_library_override_cannot_replace_pinned_policy(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
