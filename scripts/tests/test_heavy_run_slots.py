@@ -1191,6 +1191,19 @@ class PressureTests(unittest.TestCase):
         self.assertTrue(self.allowed())
         self.assertEqual(self.idle_reads, 0)
 
+    def test_just_below_load_ceiling(self):
+        self.load = 59.9
+        with self.subTest(idle=90):
+            self.interval = '5 5 90 59.9 15 10'
+            self.assertTrue(self.allowed())
+            self.assertEqual(self.idle_reads, 1)
+        self.advance(5)
+        with self.subTest(idle=49.9):
+            self.interval = '30 20.1 49.9 59.9 15 10'
+            self.assertFalse(self.allowed())
+            self.assertEqual(self.slot.pressure_detail, 'load 59.9 (limit 20) with 49.9% idle (needs 50%)')
+            self.assertEqual(self.idle_reads, 2)
+
     def test_load_ceiling(self):
         self.load = 60
         self.interval = '5 5 90 60.0 15.0 10.0'
@@ -1198,12 +1211,15 @@ class PressureTests(unittest.TestCase):
 
     def test_invalid_idle(self):
         self.load = 25
-        for self.interval in ('', 'broken', '30 20 50', '30 20 nan 25 15 10',
-                              '30 20 101 25 15 10', '30 20 50 25 15 10 extra'):
-            with self.subTest(row=self.interval):
+        bad_rows = ('', 'broken', '30 20 50', '30 20 nan 25 15 10',
+                    '30 20 101 25 15 10', '30 20 50 25 15 10 extra', '40 40 10 25 15 10')
+        readings = [(self.boot, row) for row in bad_rows]
+        readings.append(('disk0 ' + self.boot, self.interval))
+        for self.boot, self.interval in readings:
+            with self.subTest(reading=self.boot + self.interval):
                 self.assertFalse(self.allowed())
-                self.assertIn('reading failed', self.slot.pressure_detail)
-                self.advance(60)
+                self.assertRegex(self.slot.pressure_detail, r'^reading failed: .*iostat')
+            self.advance(60)
 
     def test_missing_iostat(self):
         self.load = 25
@@ -1236,6 +1252,7 @@ class PressureTests(unittest.TestCase):
         self.pages += 2000
         self.assertFalse(self.allowed())
         self.assertIn('swapouts', self.slot.pressure_detail)
+        self.assertEqual(self.idle_reads, 1)
 
     def test_memory(self):
         self.level = 2

@@ -82,8 +82,9 @@ On M1, heavy-run requires normal memory pressure (level 1) and fewer than
 the CPU must be at least 50% idle over two seconds. A load of 60 or more
 always holds the line. The first check samples the swap counter twice,
 two seconds apart. Later checks compare successive polls at the same rate
-limit. Allow about two seconds for the first check, or four if it also
-needs the CPU reading.
+limit. At load 20 or more, each check takes about two extra seconds for
+the CPU reading unless memory pressure, swap or the load ceiling already
+holds the line. On M1, `heavy-run --line` can take about six seconds.
 After a quiet window, sampling starts fresh. Failed readings retry
 once a minute. After ten minutes of continuous failures a warning allows
 slot admission. A busy Mac keeps the first waiter at the front, so jobs
