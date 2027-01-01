@@ -7,6 +7,7 @@
  */
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { networkInterfaces } from "node:os";
 
 const SCOPES = [
   "https://www.googleapis.com/auth/gmail.readonly",
@@ -26,6 +27,7 @@ export async function handleCallback(
   url: URL,
   expectedState: string,
   exchange: (code: string) => Promise<void>,
+  claim: () => boolean = () => true,
 ): Promise<CallbackResult> {
   const state = url.searchParams.get("state");
   const received = Buffer.from(state ?? "");
@@ -36,6 +38,9 @@ export async function handleCallback(
 
   const code = url.searchParams.get("code");
   const error = url.searchParams.get("error");
+  if ((code || error) && !claim()) {
+    return { response: new Response("Callback already received.", { status: 409 }) };
+  }
   if (error) {
     console.error("\n❌ Auth error:", error);
     return {
@@ -65,6 +70,79 @@ export async function handleCallback(
   }
 }
 
+function ipv6LoopbackMissing() {
+  try {
+    const addresses = Object.values(networkInterfaces()).flat();
+    return addresses.some((a) => a?.address === "127.0.0.1") &&
+      !addresses.some((a) => a?.address === "::1");
+  } catch {
+    // An unreadable interface list cannot establish that IPv6 is absent.
+    return false;
+  }
+}
+
+export function startCallback(
+  port: number,
+  state: string,
+  exchange: (code: string) => Promise<void>,
+  timeoutMs = 5 * 60_000,
+) {
+  const done = Promise.withResolvers<0 | 1>();
+  let claimed = false;
+  function claim() {
+    if (claimed) return false;
+    claimed = true;
+    return true;
+  }
+
+  async function fetch(req: Request) {
+    const result = await handleCallback(new URL(req.url), state, exchange, claim);
+    if (result.exit && !stopping) {
+      const { code, delay } = result.exit;
+      clearTimeout(timer);
+      timer = setTimeout(() => stop(code), delay);
+    }
+    return result.response;
+  }
+
+  function bind(hostname: string) {
+    try {
+      return Bun.serve({ hostname, port, fetch });
+    } catch (cause) {
+      throw new Error(`Cannot listen on ${hostname} port ${port}`, { cause });
+    }
+  }
+
+  const servers = [bind("127.0.0.1")];
+  port = servers[0].port!;
+  try {
+    servers.push(bind("::1"));
+  } catch (error) {
+    if (!ipv6LoopbackMissing()) {
+      void servers[0].stop(true);
+      throw error;
+    }
+    console.warn("No IPv6 loopback (::1). Using 127.0.0.1 only.");
+  }
+
+  let stopping = false;
+  let timer = setTimeout(() => {
+    console.error("Google sign-in timed out.");
+    void stop(1);
+  }, timeoutMs);
+
+  async function stop(code: 0 | 1 = 1) {
+    if (stopping) return done.promise;
+    stopping = true;
+    clearTimeout(timer);
+    await Promise.all(servers.map((server) => server.stop(true)));
+    done.resolve(code);
+    return code;
+  }
+
+  return { port, done: done.promise, stop };
+}
+
 if (import.meta.main) {
   await import("@golems/shared/lib/load-env");
   const { google } = await import("googleapis");
@@ -92,33 +170,23 @@ if (import.meta.main) {
     state,
   });
 
-  console.log("\n🔑 Opening browser for Google OAuth...\n");
-  console.log("If it doesn't open, visit:\n", authUrl, "\n");
-
-  // Open in Brave
-  Bun.spawn(["open", "-a", "Brave Browser", authUrl]);
-
-  // Start local server to catch the callback
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 9876,
-    async fetch(req) {
-      const result = await handleCallback(new URL(req.url), state, async (code) => {
-        const { tokens } = await oauth2Client.getToken(code);
-        console.log("\n✅ Got tokens!");
-        console.log("\nGMAIL_REFRESH_TOKEN=" + tokens.refresh_token);
-        console.log("\nScopes:", tokens.scope);
-        console.log(
-          "\nUpdate your .env file and 1Password with the new GMAIL_REFRESH_TOKEN above.",
-        );
-      });
-      if (result.exit) {
-        const { code, delay } = result.exit;
-        setTimeout(() => process.exit(code), delay);
-      }
-      return result.response;
-    },
+  const listener = startCallback(9876, state, async (code) => {
+    const { tokens } = await oauth2Client.getToken(code);
+    console.log("\n✅ Got tokens!");
+    console.log("\nGMAIL_REFRESH_TOKEN=" + tokens.refresh_token);
+    console.log("\nScopes:", tokens.scope);
+    console.log(
+      "\nUpdate your .env file and 1Password with the new GMAIL_REFRESH_TOKEN above.",
+    );
   });
 
-  console.log(`Listening on http://localhost:${server.port} for callback...`);
+  try {
+    console.log(`Listening on ${REDIRECT_URI} for callback...`);
+    console.log("\n🔑 Opening browser for Google OAuth...\n");
+    console.log("If it doesn't open, visit:\n", authUrl, "\n");
+    Bun.spawn(["open", "-a", "Brave Browser", authUrl]);
+    process.exit(await listener.done);
+  } finally {
+    await listener.stop();
+  }
 }

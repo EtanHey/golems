@@ -101,11 +101,25 @@ To install only these agents after merge, use
 `bash scripts/install-gemini-context.sh --host mbp --agents-only --apply`.
 This skips repo GEMINI.md writes and retains the same backup/rollback contract.
 
-Existing repo files identical to CLAUDE.md and at most 200 lines are treated as
-stale copies. Larger copies and other existing content are conservatively marked
-`REVIEW` and kept unless `--force-repo <registered-name>` is
-supplied. Missing repos and symlinked repo context or parents get per-repo skip
-rows. Registry aliases for one destination are deduplicated; a force on any
+The installer proposes `CREATE` for a missing GEMINI.md and `REPLACE` for a
+copy of CLAUDE.md up to 200 lines. A template match gets `KEEP`. Other existing
+content gets `REVIEW` and stays in place.
+
+Before creating or replacing a file inside a Git worktree, including a
+subfolder, the installer skips tracked paths (`SKIP-TRACKED`) and leaves
+visible untracked paths alone (`REVIEW-VISIBLE`). Ignored, untracked paths
+and folders outside Git keep the usual rules. `--force-repo <registered-name>`
+allows that destination through content and Git visibility checks. If Git
+cannot answer, even a forced write gets `REVIEW-VISIBLE` and a reason on stderr.
+
+Repeat `--exclude-repo <registered-name>` to leave projects and their aliases
+untouched (`SKIP-EXCLUDED`). Exclusion takes precedence over a forced alias.
+Unknown names and using the same name for both options stop the run.
+
+Missing repos and symlinked repo context or parents get per-repo skip
+rows. A linked GEMINI.md is checked for rituals only when its target is a
+regular file of at most 1 MiB and its parents are unlinked. The installer
+never writes through the link. Registry aliases for one destination are deduplicated; a force on any
 alias applies to that destination. Device boot descriptions, bootstrap paths,
 reboot timers, and ordinary `brain_recall` mentions are not agent rituals.
 
@@ -117,8 +131,9 @@ replacement. Every target and backup directory is checked for writability;
 all replacement and rollback files are staged before committing any target.
 Each rename is atomic and writes use mode 0600. If a write or rename fails,
 already-committed targets are restored from verified backups, newly created
-files are removed, and the command exits non-zero with a result table. Backups
-remain available; if rollback itself fails, its destination is explicitly
+files are removed, and the command exits non-zero with a result table.
+Verified backups and directories created during the run remain in place.
+If rollback itself fails, its destination is explicitly
 reported for manual restoration. To restore manually, copy the relevant backup
 to its original destination.
 

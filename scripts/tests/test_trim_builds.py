@@ -11,6 +11,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'trim-builds'
 
@@ -155,7 +156,7 @@ exit 1''')
         self.assertEqual(self.rows()[0][-1], f'REFUSED worktree: {reason}')
         self.assertTrue(output.is_dir())
 
-    def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
+    def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None, cwd=None):
         env = {'PATH': os.environ['PATH'], 'HOME': str(self.base)}
         env['T3CODE_HOME'] = str(self.t3_home)
         if settle:
@@ -178,7 +179,7 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         if driver is not None:
             command = [sys.executable, str(driver), str(SCRIPT), str(root or self.tree), *args]
         if wrapper is None:
-            return subprocess.run(command, capture_output=True, text=True, env=env)
+            return subprocess.run(command, capture_output=True, text=True, env=env, cwd=cwd)
         # T3's settle shape: a shell whose cwd is the worktree runs the command
         # in a subshell that first leaves it (ProjectSetupScriptRunner wrapPosixCommand).
         script = '( cd "$1" && shift && exec "$@" ); status=$?; exit $status'
@@ -236,6 +237,15 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertNotIn(str(path), result.stdout)
         self.assertFalse((self.main / 'docs.local/trim-builds').exists())
         child.kill()
+
+    def test_manual_dry_run_from_inside_worktree(self):
+        path = self.output()
+        for cwd in (self.main, self.tree):
+            with self.subTest(cwd=cwd):
+                result = self.run_trim('--dry-run', real_lsof=True, cwd=cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'{path}\t', result.stdout)
+                self.assertIn('eligible:', result.stdout)
 
     def test_caller_shell_inside_worktree_is_not_a_user(self):
         # T3's settle terminal keeps its cwd in the worktree; that is the caller.
@@ -436,6 +446,18 @@ exit "$rc"'''
 
     def test_terminal_missing_on_both_sides(self):
         self.terminal_trim('headless')
+
+    def test_missing_lsof_refuses(self):
+        path = self.output()
+        (self.bin / 'lsof').unlink()
+        for tool in ('git', 'ps'):
+            (self.bin / tool).symlink_to(shutil.which(tool))
+        with patch.dict(os.environ, PATH=str(self.bin)):
+            result = self.run_trim('--dry-run')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f'REFUSED\t{self.tree}\t', result.stderr)
+        self.assertIn('lsof', result.stderr)
+        self.assertNotIn(str(path), result.stdout)
 
     def test_lsof_cwd_errors_refuse(self):
         path = self.output()

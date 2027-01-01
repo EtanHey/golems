@@ -1373,7 +1373,7 @@ test('client hooks survive four release installs: verified pins, drift zero and 
 function outageFixture() {
   const dir = home(), runtimeEnv = runtime(dir);
   const { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER } = runtimeEnv;
-  const env = { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER,
+  const env = { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER, TMPDIR: dir,
     NODE_OPTIONS: '--import=' + pathToFileURL(join(PATH, 'fixture-hostname.mjs')).href };
   ok(update(dir, env, release));
   ok(hooks(dir, env, '--apply'));
@@ -1383,6 +1383,7 @@ function outageFixture() {
     import os from 'node:os';
     import { syncBuiltinESMExports } from 'node:module';
     const spawn = child.spawnSync;
+    if (process.env.FAIL_RECEIPT && process.argv[1]?.endsWith('/skills-sync-receipt.mjs')) process.exit(1);
     if (process.env.CHECK_EXIT && process.argv[1]?.endsWith('/firecrawl-services.mjs')) process.exit(37);
     if (process.env.UNFINISHED && process.argv[1]?.endsWith('/install-hooks.mjs')) {
       process.on('exit', code => { if (code === 78) process.exitCode = 79; });
@@ -1402,7 +1403,7 @@ function outageFixture() {
       const { writeFileSync } = await import('node:fs');
       writeFileSync(process.env.STALE_MARKER, '');
     }
-    os.userInfo = () => ({ homedir: process.env.HOME });
+    os.userInfo = () => ({ homedir: process.env.HOME, username: 'fixture' });
     child.spawnSync = (file, args, ...rest) => {
       if (file === 'scutil') return { status: 0, stdout: process.env.OTHER_HOST ? 'fixture' : 'Locals-MacBook-Pro' };
       if (file === '/usr/bin/curl') return { status: args.at(-1).endsWith('/ready') ? 1 : 0 };
@@ -1511,6 +1512,24 @@ test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', (
   expect(failed.stderr).toContain('readiness check failed (exit 37)');
   expect(failed.stderr).not.toContain('Firecrawl is down');
   ok(update(dir, { ...env, OTHER_HOST: '1' }, release));
+});
+for (const code of [78, 79]) test(`Firecrawl exit ${code} records the newly active release`, () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  const result = update(dir, code === 79 ? { ...env, UNFINISHED: '1' } : env, next);
+  expect(result.status).toBe(code);
+  expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+  const latest = join(dir, '.local/state/golems/install-receipts/golems/latest-skills-sync-release-channel.json');
+  expect(JSON.parse(readFileSync(latest)).installed.embedded_commit, result.stderr).toBe(next.commit);
+});
+test('receipt failure preserves the Firecrawl exit and active release', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  const result = update(dir, { ...env, FAIL_RECEIPT: '1' }, next);
+  expect(result.status).toBe(78);
+  expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+  expect(result.stderr).toContain('SKILLS-SYNC RECEIPT FAILED (install succeeded)');
+  expect(result.stderr.trim().split('\n').at(-1)).toBe('installed, but Firecrawl is down');
 });
 test('Firecrawl unfinished departure leaves committed hooks and a distinct error', () => {
   const { dir, env } = outageFixture();

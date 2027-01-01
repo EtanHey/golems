@@ -166,8 +166,7 @@ test("human output names its saved handoff before the final summary", () => {
   expect(result.lines.at(-2)).toMatch(/^handoff: .*rollup-handoff-.*\.json$/);
   expect(result.lines.at(-1)).toMatch(/^drive-filing rollup:/);
 });
-test("an interruption after handoff creation still reconciles progress with new notes next month", () => {
-  const repo = fixture({ "2026-01-01-a.md": "a" });
+function interruptPublication(repo, now = NOW) {
   const preload = join(repo, "handoff-interrupt.mjs");
   writeFileSync(preload, `
     import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
@@ -176,17 +175,64 @@ test("an interruption after handoff creation still reconciles progress with new 
     childProcess.spawnSync = (exe, args, opts) => {
       const result = spawn(exe, args, opts);
       if (args.at(-3) === 'rename-exclusive' && result.status === 0
-          && args.at(-1).includes('/rollup-handoff-')) process.exit(86);
+          && args.at(-1).includes('/rollup-handoff-')) process.kill(process.pid, "SIGKILL");
       return result;
     };
     const write = fs.writeFileSync;
     fs.writeFileSync = (path, ...args) => {
       write(path, ...args);
-      if (String(path).includes('/rollup-handoff-') && String(path).endsWith('.json')) process.exit(86);
+      if (String(path).includes('/rollup-handoff-') && String(path).endsWith('.json')) process.kill(process.pid, "SIGKILL");
     };
     syncBuiltinESMExports();
   `);
-  expect(apply(repo, "--import", preload).status).toBe(86);
+  const result = spawnSync(realNode, ["--import", preload, ROLLUP, "--repo", repo,
+    "--keep-months", "2", "--now", now, "--apply", "--json"], { encoding: "utf8" });
+  expect(result.signal, result.stderr).toBe("SIGKILL");
+}
+const currentFile = (repo) => join(repo, "docs.local/_drive-filing/rollup-current.json");
+test("retry reuses an unchanged published handoff", () => {
+  const repo = fixture({ "2026-01-01-a.md": "a" });
+  interruptPublication(repo);
+  const intent = read(intents(repo)[0]);
+  const retry = apply(repo);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(JSON.parse(retry.stdout)).toEqual(read(intent.handoffFile));
+  expect(listFiles(repo).filter((p) => /\/rollup-handoff-.*\.json$/.test(p))).toEqual([intent.handoffFile]);
+  expect(read(currentFile(repo)).handoffFile).toBe(intent.handoffFile);
+});
+test("an edited publication is preserved even with no new notes", () => {
+  const repo = fixture({ "2026-01-01-a.md": "a" });
+  interruptPublication(repo);
+  const first = read(intents(repo)[0]).handoffFile;
+  writeFileSync(first, "work in progress");
+  const retry = apply(repo);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(readFileSync(first, "utf8")).toBe("work in progress");
+  const latest = read(read(currentFile(repo)).handoffFile);
+  expect(latest).toEqual(JSON.parse(retry.stdout));
+  expect(uploadPaths(latest)).toEqual(["docs.local/2026-01/2026-01-01-a.md"]);
+});
+test("two interrupted publications keep an edited handoff and select the latest inventory", () => {
+  const repo = fixture({ "2026-01-01-a.md": "a" });
+  interruptPublication(repo);
+  const first = read(intents(repo)[0]).handoffFile;
+  const edited = { ...read(first), upload: [], annotation: "check this" };
+  writeFileSync(first, JSON.stringify(edited));
+  writeFileSync(join(repo, "docs.local/2026-01-02-b.md"), "b");
+  interruptPublication(repo, "2026-07-15");
+  const second = intents(repo).map(read).find((intent) => intent.now === "2026-07-15");
+  const retry = spawnSync(realNode, [ROLLUP, "--repo", repo, "--keep-months", "2",
+    "--now", "2026-07-15", "--apply", "--json"], { encoding: "utf8" });
+  expect(retry.status, retry.stderr).toBe(0);
+  const latest = JSON.parse(retry.stdout);
+  expect(latest.planFile).toBe(second.handoffFile);
+  expect(read(first)).toEqual(edited);
+  expect(uploadPaths(latest).sort()).toEqual(["docs.local/2026-01/2026-01-01-a.md", "docs.local/2026-01/2026-01-02-b.md"]);
+  expect(read(read(currentFile(repo)).handoffFile)).toEqual(latest);
+});
+test("an interruption after handoff creation still reconciles progress with new notes next month", () => {
+  const repo = fixture({ "2026-01-01-a.md": "a" });
+  interruptPublication(repo);
   const intent = read(intents(repo)[0]);
   expect(read(intent.progressFile).complete).toBe(false);
   const published = readFileSync(intent.handoffFile, "utf8");

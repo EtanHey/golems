@@ -6,12 +6,57 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
+import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-RITUAL = re.compile(r"\bbrain_recall\s*\(\s*mode\s*=|^\s*(?:#+\s*)?first\s+boot\b(?!\s+(?:of|the)\b)|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M)
+RITUAL = re.compile(
+    r"^[ \t]*(?:#+[ \t]*)?first\s+boot\b(?!\s+(?:of|the)\b)"
+    r"|^[ \t]*(?:[-+*][ \t]+)?(?:\*\*|__)?(?:on[ \t]+)?first[ \t]+boot\b"
+    r"(?:\*\*|__)?[ \t]*(?::|\r?$)"
+    # recall_with_mode loses its place at an apostrophe in prose; this form needs no parsing.
+    r"|\bbrain_recall\s*\(\s*mode\s*="
+    r"|\bboot[\s_-]*timer\b|\btimer\b[^\n]*\bboot\b", re.I | re.M,
+)
 NAME = re.compile(r"[A-Za-z0-9._-]+\Z")
+RECALL = re.compile(r"\bbrain_recall\s*\(", re.I)
+MODE = re.compile(r"\s*mode\s*=(?!=)", re.I)
+
+
+def recall_with_mode(text):
+    # Scan each call once, even when many nested calls never close.
+    stack = []
+    quote = None
+    i = 0
+    while i < len(text):
+        if not stack:
+            call = RECALL.search(text, i)
+            if not call:
+                return False
+            i = call.start()
+        char = text[i]
+        if quote:
+            if char == "\\":
+                i += 1
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif call := RECALL.match(text, i):
+            stack.append(True)
+            i = call.end() - 1
+            if MODE.match(text, i + 1):
+                return True
+        elif char in "([{":
+            stack.append(False)
+        elif char in ")]}":
+            stack.pop()
+        elif char == "," and stack[-1] and MODE.match(text, i + 1):
+            return True
+        i += 1
+    return False
 
 
 def safe_path(path):
@@ -25,6 +70,30 @@ def safe_path(path):
 def read(path):
     safe_path(path)
     return path.read_bytes() if path.exists() else b""
+
+
+LINK_LIMIT = 1024 * 1024
+
+
+def read_link(path, name):
+    def validate(info):
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("target is not a regular file")
+        if info.st_size > LINK_LIMIT:
+            raise ValueError("target too large")
+
+    try:
+        validate(path.stat())
+        # Recheck the open file and bound the read in case the target changed.
+        with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as stream:
+            validate(os.fstat(stream.fileno()))
+            data = stream.read(LINK_LIMIT + 1)
+            if len(data) > LINK_LIMIT:
+                raise ValueError("target too large")
+            return data
+    except (OSError, ValueError) as error:
+        print(f"{name}: SKIP-SYMLINK: {error}", file=sys.stderr)
+        return b""
 
 
 def writable(path):
@@ -105,6 +174,43 @@ def apply(plans, backup):
                 os.unlink(temporary)
 
 
+def git_refusal(repo, name, forced):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["LC_ALL"] = "C"
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(repo), *args], env=env,
+                              capture_output=True, timeout=5)
+
+    try:
+        # A damaged .git can look like no repository, or expose an outer one.
+        root = git("rev-parse", "--show-toplevel")
+        for folder in (repo, *repo.parents):
+            try:
+                (folder / ".git").lstat()
+            except FileNotFoundError:
+                continue
+            if root.returncode or not folder.samefile(os.fsdecode(root.stdout.removesuffix(b"\n"))):
+                raise ValueError(f"cannot verify repository at {folder}")
+            break
+        if root.returncode:
+            if root.returncode == 128 and root.stderr.startswith(b"fatal: not a git repository ("):
+                return None
+            raise ValueError(os.fsdecode(root.stderr).strip() or "repository discovery failed")
+        tracked = git("ls-files", "--cached", "-z", "--", "GEMINI.md")
+        if tracked.returncode:
+            raise ValueError(os.fsdecode(tracked.stderr).strip() or "ls-files failed")
+        if tracked.stdout:
+            return None if forced else "SKIP-TRACKED"
+        ignored = git("check-ignore", "-q", "--", "GEMINI.md")
+        if ignored.returncode not in (0, 1) or ignored.stderr:
+            raise ValueError(os.fsdecode(ignored.stderr).strip() or "check-ignore failed")
+        return "REVIEW-VISIBLE" if ignored.returncode and not forced else None
+    except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+        print(f"{name}: Git visibility unknown: {error}", file=sys.stderr)
+        return "REVIEW-VISIBLE"
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--host", required=True, choices=("mbp", "m1"), help="target label; run locally on that Mac")
@@ -114,6 +220,7 @@ def main():
     mode.add_argument("--apply", action="store_true")
     mode.add_argument("--check", action="store_true")
     p.add_argument("--force-repo", action="append", default=[], metavar="NAME")
+    p.add_argument("--exclude-repo", action="append", default=[], metavar="NAME")
     p.add_argument("--agents-only", action="store_true", help="install gatherer, brain-worker, video-qa and shell-worker without repo context writes")
     p.add_argument("--lead-persona", type=Path, help="private persona source; never inserted into GEMINI.md")
     p.add_argument("--lead-agent", help="registry agentByCli.gemini name for the private persona")
@@ -129,6 +236,10 @@ def main():
         raise ValueError("invalid registry project names")
     if set(a.force_repo) - projects.keys():
         p.error("--force-repo names must exist in this registry")
+    if set(a.exclude_repo) - projects.keys():
+        p.error("--exclude-repo names must exist in this registry")
+    if set(a.force_repo).intersection(a.exclude_repo):
+        p.error("a project cannot be both forced and excluded")
     template = (ROOT / "templates/gemini/GEMINI.md").read_bytes()
     agents = {name: (ROOT / f"templates/gemini/agents/{name}.md").read_bytes()
               for name in ("gatherer", "brain-worker", "video-qa", "shell-worker")}
@@ -145,17 +256,19 @@ def main():
         digest = hashlib.sha256(os.fsencode(str(dest.resolve()))).hexdigest()
         plans.append((dest, data, name + "-" + digest + suffix, before if dest.exists() else None))
 
-    forced = set()
-    for name in a.force_repo:
+    forced, excluded = set(), set()
+    for name in a.force_repo + a.exclude_repo:
         raw = projects[name]["path"]
         if not isinstance(raw, str) or not raw:
             raise ValueError(f"invalid project path: {name}")
         repo = home / raw[2:] if raw.startswith("~/") else Path(raw)
         if repo.is_dir():
-            forced.add((repo.stat().st_dev, repo.stat().st_ino))
+            destinations = excluded if name in a.exclude_repo else forced
+            destinations.add((repo.stat().st_dev, repo.stat().st_ino))
 
     def row(name, action, before, after):
-        ritual = bool(RITUAL.search(before.decode("utf-8", errors="replace")))
+        text = before.decode("utf-8", errors="replace")
+        ritual = bool(RITUAL.search(text)) or recall_with_mode(text)
         rows.append((name, action, len(before.splitlines()), len(after.splitlines()), "yes" if ritual else "no"))
         return ritual
 
@@ -164,6 +277,9 @@ def main():
     global_ritual = row("GLOBAL", "VERIFY" if global_file.exists() else "MISSING", global_bytes, global_bytes)
     found_ritual = global_ritual
     for name, project in sorted(projects.items()) if not a.agents_only else []:
+        if name in a.exclude_repo:
+            row(name, "SKIP-EXCLUDED", b"", b"")
+            continue
         raw_path = project["path"]
         if not isinstance(raw_path, str) or not raw_path:
             raise ValueError(f"invalid project path: {name}")
@@ -171,15 +287,21 @@ def main():
         if not repo.is_absolute():
             raise ValueError(f"unresolved project path: {name}; use the generated registry")
         dest = repo / "GEMINI.md"
-        if any(path.is_symlink() for path in (dest, *dest.parents)):
+        if any(path.is_symlink() for path in dest.parents):
             row(name, "SKIP-SYMLINK", b"", b"")
             continue
         if not repo.is_dir():
             row(name, "SKIP-MISSING", b"", b"")
             continue
-        dest = repo / "GEMINI.md"
-        before = read(dest)
         canonical = (repo.stat().st_dev, repo.stat().st_ino)
+        if canonical in excluded:
+            row(name, "SKIP-EXCLUDED", b"", b"")
+            continue
+        if dest.is_symlink():
+            before = read_link(dest, name)
+            found_ritual |= row(name, "SKIP-SYMLINK", before, before)
+            continue
+        before = read(dest)
         if canonical in seen:
             found_ritual |= row(name, "SKIP-DUPLICATE", before, before)
             continue
@@ -190,7 +312,9 @@ def main():
         action = "KEEP" if dest.exists() and before == template else "REPLACE" if dest.exists() else "CREATE"
         if dest.exists() and before != template and not stale and canonical not in forced:
             action = "REVIEW"
-        after = before if action in ("REVIEW", "KEEP") else template
+        if action in ("CREATE", "REPLACE"):
+            action = git_refusal(repo, name, canonical in forced) or action
+        after = template if action in ("CREATE", "REPLACE") else before
         found_ritual |= row(name, action, before, after)
         if action in ("CREATE", "REPLACE"):
             plan(dest, after, name, before, "-GEMINI.md")

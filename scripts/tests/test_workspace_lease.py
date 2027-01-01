@@ -54,11 +54,11 @@ def lease(tmp_path, monkeypatch, durable_ledger):
             assert (result.returncode == 0) is ok, result.stderr
             return result
 
-        def reserve(self, ownership="created", lease_id="sample"):
+        def reserve(self, ownership="created", lease_id="sample", repo_path=repo, **kwargs):
             return self.run(
                 "reserve", "--lease-id", lease_id, "--allocator", "direct-git",
-                "--owner", "parent-task", "--repo", repo, "--kind", "worktree",
-                "--ownership", ownership,
+                "--owner", "parent-task", "--repo", repo_path, "--kind", "worktree",
+                "--ownership", ownership, **kwargs,
             )
 
         def bind(self):
@@ -89,6 +89,94 @@ def lease(tmp_path, monkeypatch, durable_ledger):
             return json.loads(result.stdout)["close_token"]
 
     return Lease()
+
+
+def test_reserve_uses_git_common_dir_despite_ambient_git(lease, tmp_path):
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "init", "--bare", "-q", bare], check=True)
+    nested = lease.path / "nested"
+    nested.mkdir()
+    common = lease.common_dir
+    env = dict(os.environ, GIT_DIR=str(bare), GIT_COMMON_DIR=str(bare))
+    for index, path in enumerate((common.parent, lease.path, nested, common, bare)):
+        result = lease.reserve(lease_id=str(index), repo_path=path, env=env)
+        assert json.loads(result.stdout)["repo_common_dir"] == str(bare if path == bare else common)
+
+
+def test_reserve_refuses_non_repository(lease, tmp_path):
+    for path in (tmp_path / "missing", Path(os.devnull).parent, ""):
+        result = lease.reserve(repo_path=path, ok=False)
+        assert "do not allocate: not a Git repository" in result.stderr
+        assert not (lease.ledger / "sample.json").exists()
+
+
+@pytest.fixture
+def legacy(lease):
+    lease.reserve()
+    lease.bind()
+    target = lease.ledger / "sample.json"
+    record = lease.read()
+    record["repo_common_dir"] = str(lease.common_dir.parent)
+    target.write_text(json.dumps(record))
+
+    def repair(owner="parent-task", common=lease.common_dir, ok=True):
+        before = target.read_bytes()
+        result = lease.run("repair-repo", "--lease-id", "sample", "--owner", owner,
+                           "--repo-common-dir", common, ok=ok)
+        if not ok:
+            assert target.read_bytes() == before
+        return result
+
+    return repair
+
+
+def test_repair_records_once_and_keeps_receipt_identity_strict(lease, legacy, tmp_path):
+    other = tmp_path / "other"
+    subprocess.run(["git", "init", "-q", other], check=True)
+    legacy(common=other / ".git", ok=False)
+    legacy(owner="someone-else", ok=False)
+    before = lease.read()
+    legacy()
+    repaired = lease.read()
+    assert repaired["repo_common_dir"] == str(lease.common_dir)
+    event, = repaired["history"]
+    assert event["old_repo_common_dir"] == before["repo_common_dir"]
+    assert event["new_repo_common_dir"] == repaired["repo_common_dir"]
+    assert event["owner"] == before["owner"]
+    legacy()
+    assert lease.read() == repaired
+    token = lease.begin_close()
+    assert "lease is closing" in legacy(ok=False).stderr
+    foreign = lease.receipt(repo_common_dir=str(other / ".git"))
+    refusal = lease.close("--close-token", token, "--receipt", foreign, ok=False)
+    assert "receipt repo_common_dir does not match lease" in refusal.stderr
+    lease.close("--close-token", token, "--receipt", lease.receipt())
+    assert "already closed" in legacy(ok=False).stderr
+
+
+@pytest.mark.parametrize("source", ["foreign", "missing", "nested", "unregistered"])
+def test_repair_requires_checkout_owning_bound_worktree(lease, legacy, tmp_path, source):
+    checkout = tmp_path / "other"
+    if source == "foreign":
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+    elif source == "nested":
+        checkout = lease.common_dir.parent / "nested"
+        checkout.mkdir()
+    elif source == "unregistered":
+        checkout = lease.common_dir.parent
+        original = tmp_path / "original"
+        subprocess.run(["git", "-C", checkout, "worktree", "move", lease.path, original],
+                       check=True)
+        lease.path.mkdir()
+        (lease.path / ".git").write_bytes((original / ".git").read_bytes())
+    record = lease.read()
+    record["repo_common_dir"] = str(checkout)
+    (lease.ledger / "sample.json").write_text(json.dumps(record))
+    common = lease.common_dir if source == "nested" else checkout / ".git"
+    result = legacy(common=common, ok=False)
+    assert "lease refused:" in result.stderr
+    if source == "unregistered":
+        assert "not registered" in result.stderr
 
 
 def test_reserved_crash_is_visible_in_audit(lease):
