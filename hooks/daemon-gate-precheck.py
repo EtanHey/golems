@@ -50,8 +50,8 @@ def block(reason: str) -> None:
     sys.exit(2)
 
 
-def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False)
+def run(cmd: list[str], cwd: Path, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False, timeout=timeout)
 
 
 def repo_root(start: Path) -> Path | None:
@@ -106,7 +106,7 @@ def merge_commands(command: str, start: Path):
         if not args or (args[0] in ("echo", "printf", "rg", "grep") and "--admin" not in args):
             continue
 
-        target = None
+        target = os.environ.get("GH_REPO") or None  # gh reads it too
         for i, word in enumerate(args):
             if word.startswith("GH_REPO="):
                 target = word.split("=", 1)[1]
@@ -181,10 +181,12 @@ def current_branch_changed_files(root: Path) -> list[str]:
 def pr_changed_files(root: Path, selector: str, target: str | None = None) -> tuple[list[str], str | None]:
     repo_args = ["--repo", target] if target else []
     try:
-        diff = run(["gh", "pr", "diff", selector, "--name-only", *repo_args], root)
-        view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid", *repo_args], root)
+        diff = run(["gh", "pr", "diff", selector, "--name-only", *repo_args], root, timeout=10)
+        view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid", *repo_args], root, timeout=10)
     except OSError:
         block("Cannot run gh to check the VoiceLayer PR. Verify the target before merging.")
+    except subprocess.TimeoutExpired:
+        block("GitHub did not answer within 10 seconds, so the VoiceLayer PR is not checked. Retry the merge.")
     if diff.returncode != 0 or view.returncode != 0 or not view.stdout.strip():
         if target:
             block(f"Cannot verify the diff and head of {target} PR {selector}. Retry before merging.")

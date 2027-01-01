@@ -40,7 +40,7 @@ class DaemonGatePrecheckTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def invoke(self, command):
+    def invoke(self, command, **env):
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": command},
@@ -49,7 +49,7 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         return run(
             ["python3", str(HOOK)],
             cwd=self.repo,
-            env={"PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}", "CLAUDE_PROJECT_DIR": str(self.repo)},
+            env={"PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}", "CLAUDE_PROJECT_DIR": str(self.repo), **env},
             input=json.dumps(payload),
         )
 
@@ -70,6 +70,24 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(body["decision"], "block")
         self.assertIn("NON-NEGOTIABLE DAEMON VERIFICATION GATE", body["reason"])
         self.assertIn("./scripts/voicelayer-verify.sh", body["reason"])
+
+    def test_blocks_repository_named_in_the_environment(self):
+        command = f"cd {self.repo.parent} && gh pr merge 123 --admin"
+
+        self.assertEqual(self.invoke(command).returncode, 0)
+        self.assertEqual(self.invoke(command, GH_REPO="example/other").returncode, 0)
+        result = self.invoke(command, GH_REPO="example/voicelayer")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("example/voicelayer PR 123", json.loads(result.stdout)["reason"])
+
+    def test_blocks_when_github_does_not_answer(self):
+        self.gh.write_text("#!/bin/sh\nexec sleep 60\n")
+
+        result = self.invoke("gh pr merge 123 --squash")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("did not answer within 10 seconds", json.loads(result.stdout)["reason"])
 
     def test_allows_admin_merge_when_matching_runtime_artifact_exists(self):
         self.commit_file("src/socket-handlers.ts")
