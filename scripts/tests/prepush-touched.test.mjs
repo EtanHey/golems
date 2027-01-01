@@ -97,6 +97,7 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: ${bunLane}
+      ${options.files?.['scripts/ci/node-suites.json'] ? '- run: node scripts/ci/run-lanes.mjs scripts/ci/node-suites.json' : ''}
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
       ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
@@ -290,7 +291,8 @@ const consumers = ['launchd-release-payload', 'stalker-morning-launchd', 'launch
   'google-drive-oauth-guard', 'stalker-launchd-adoption'].map(name => `scripts/tests/${name}.test.mjs`);
 function launchdSelection(t, file) {
   const paths = readdirSync(join(source, 'launchd')).filter(p => /\.(sh|test\.mjs)$/.test(p)).map(p => 'launchd/' + p);
-  const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json', ...consumers, ...paths]
+  const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json',
+    'scripts/ci/node-suites.json', ...consumers, ...paths]
     .map(path => [path, readFileSync(join(source, path), 'utf8')]));
   files['scripts/ci/bats-suites.json'] = JSON.stringify({ run: ['test-digest-unload.bats'], skip: {} });
   files['scripts/tests/another-consumer.test.mjs'] = '// launchd/' + file;

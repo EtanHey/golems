@@ -1089,6 +1089,10 @@ def command_inventory(document):
     return found
 
 
+def node_units():
+    return json.loads((ROOT / "scripts/ci/node-suites.json").read_text())["units"]
+
+
 def bun_units():
     return json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())["units"]
 
@@ -1150,14 +1154,21 @@ def test_bun_coverage_reports_unlisted_spec(tmp_path):
         "scripts/tests/example.spec.ts"]
 
 
+def node_row_commands(units):
+    # The original Node row also ran standalone Bun tests with --no-env-file.
+    return [u["command"] for u in units if u["command"][0] == "node" or "--no-env-file" in u["command"]]
+
+
 def test_bun_lane_coverage():
     expected = json.loads(INVENTORY.read_text())
     actual = command_inventory(workflow())
     assert actual["script-tests/bun"] == ["node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json"]
-    units = bun_units()
+    assert "node scripts/ci/run-lanes.mjs scripts/ci/node-suites.json" in actual["script-tests/node"]
+    units = bun_units() + node_units()
     push, = [unit["command"] for unit in units if unit["name"] == "ratchet-push"]
     assert "./scripts/tests/ratchet-post-merge-m4-release.test.mjs" in push
-    commands = [u["command"] for u in units]
+    standalone = node_row_commands(node_units())
+    commands = [u["command"] for u in units if u["command"] not in standalone]
     original = [line.split() for line in expected["bun_units"]]
     # Count the installer as one file only after checking both exact commands.
     installer = ["bun", "test", INSTALLER]
@@ -1179,7 +1190,25 @@ def test_bun_lane_coverage():
     assert sorted(paths) == sorted(arg for cmd in original for arg in cmd if arg.startswith("./"))
 
     # Freeze the existing exceptions, including tests run by other workflows.
+    paths.extend(arg for command in standalone for arg in command)
     assert unlisted_bun_tests(ROOT, actual, paths) == expected["scripts_outside_inventory"]
+
+
+def check_node_commands(units):
+    expected = json.loads(INVENTORY.read_text())["node_units"]
+    fleet = " ".join(sorted(str(p.relative_to(ROOT)) for p in (ROOT / "scripts/fleet").glob("*.test.mjs")))
+    commands = [" ".join(command) for command in node_row_commands(units)]
+    assert sorted(commands) == sorted(line.replace("scripts/fleet/*.test.mjs", fleet) for line in expected)
+
+
+def test_node_lane_coverage():
+    check_node_commands(node_units())
+
+
+def test_node_lane_rejects_missing_file():
+    units = node_units()
+    with pytest.raises(AssertionError):
+        check_node_commands([u for u in units if "scripts/tests/prune-runs.test.mjs" not in u["command"]])
 
 
 def unlisted_bun_tests(root, actual, paths):
@@ -1194,7 +1223,7 @@ def file_overlaps(inventory):
     """Test files run by more than one command, and named Python files run-skill-tests also collects."""
     counts = {}
     lanes = [" ".join(u["command"]) for part in (1, 2) for u in python_units(part)]
-    lanes.extend(" ".join(u["command"]) for u in bun_units())
+    lanes.extend(" ".join(u["command"]) for u in bun_units() + node_units())
     for commands in [*inventory.values(), lanes]:
         for command in commands:
             for token in command.split():
@@ -1284,7 +1313,7 @@ def move_step(jobs):
 
 def drop_command(jobs):
     step = next(s for s in jobs["script-tests"]["steps"] if s.get("name") == "node suites")
-    step["run"] = step["run"].replace("node --test scripts/tests/prune-runs.test.mjs\n", "")
+    step["run"] = ""
 
 
 @pytest.mark.parametrize("edit", [drop_bun, drop_skill_shard, drop_mutant_shard, duplicate_step,
