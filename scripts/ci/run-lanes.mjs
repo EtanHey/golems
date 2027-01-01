@@ -15,7 +15,10 @@ export function checkManifest({ units, timeoutSeconds, ownHome, quietLanes = 2 }
       !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds * 1000 > 2147483647)
     throw new Error('Invalid units, ownHome or timeoutSeconds');
   const names = new Set();
-  for (const { name, command, seconds, quiet, alone, pairOnly } of units) {
+  for (const unit of units) {
+    const { name, command, seconds, quiet, alone, pairOnly } = unit;
+    if (Object.hasOwn(unit, 'ownHome') && unit.ownHome !== false)
+      throw new Error('Invalid ownHome: ' + name);
     if (pairOnly !== undefined && (!quiet || pairOnly !== true))
       throw new Error('Invalid pairOnly: ' + name);
     if (!oneLine(name) || names.has(name)) throw new Error('Invalid or duplicate name: ' + name);
@@ -60,7 +63,7 @@ function stopUnit(name, pid) {
   }
 }
 
-function execute({ name, command }, { timeoutSeconds, ownHome }, active, nodePath) {
+function execute({ name, command, ownHome: unitHome }, { timeoutSeconds, ownHome }, active, nodePath) {
   const owned = [];
   function directory(prefix) {
     const path = mkdtempSync(join(tmpdir(), prefix));
@@ -69,7 +72,7 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active, nodePat
   }
   return new Promise(resolve => {
     const env = { ...process.env, TMPDIR: directory('checks-') };
-    if (ownHome) {
+    if (ownHome && unitHome !== false) {
       env.PATH = nodePath;
       env.HOME = directory('home-');
     }

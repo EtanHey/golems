@@ -26,7 +26,7 @@
     {"name":"boundary-credentials","command":["node","--test","scripts/tests/boundary-credentials.test.mjs","scripts/tests/boundary-ipv4.test.mjs"],"seconds":17.93},
     {"name":"boundary-clones-alias","command":["node","--test","scripts/tests/boundary-clones-alias.test.mjs"],"seconds":0.67,"quiet":"The chained pre-commit hooks have a 3 second timeout."},
     {"name":"install-receipt-status","command":["node","--test","scripts/tests/install-receipt-status.test.mjs"],"seconds":0.33},
-    {"name":"prepush-selection","command":["node","--test","scripts/tests/prepush-selection.test.mjs"],"seconds":10.99},
+    {"name":"prepush-selection","command":["node","--test","scripts/tests/prepush-selection.test.mjs"],"seconds":10.99,"ownHome":false,"quiet":"Adds and removes a detached worktree in the same checkout as ratchet-guarded-set."},
     {"name":"skills-sync-receipt","command":["node","--test","scripts/tests/skills-sync-receipt.test.mjs"],"seconds":3.14},
     {"name":"stalker-card-media","command":["node","--test","scripts/tests/stalker-card-media.test.mjs"],"seconds":0.18},
     {"name":"stalker-complete-run","command":["node","--test","scripts/tests/stalker-complete-run.test.mjs"],"seconds":2.73},

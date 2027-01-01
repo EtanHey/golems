@@ -76,6 +76,19 @@ for (const [mode, action] of Object.entries({
   });
 }
 
+test('only the opted-out unit keeps the caller home and both get private temp directories', () => {
+  const r = run([
+    { ...unit('caller', 'test "$HOME" = "$DIR" && test "$TMPDIR" != "$DIR"'), ownHome: false },
+    unit('neighbor', 'test -d "$HOME" && test "$HOME" != "$DIR" && test "$TMPDIR" != "$DIR"'),
+  ], [], 'process.env.HOME = process.env.DIR;');
+  assert.equal(r.status, 0, r.stderr);
+});
+
+test('unit ownHome only accepts false', () => {
+  for (const ownHome of [true, null, 0, 'false'])
+    assert.match(run([{ ...unit('bad', 'true'), ownHome }], ['--check']).stderr, /Invalid ownHome/);
+});
+
 test('unit cleanup warns once and continues after a removal error', () => {
   const r = run([unit('sample', 'echo "$HOME" > "$DIR/home"')], [], `
     import fs from 'node:fs';
