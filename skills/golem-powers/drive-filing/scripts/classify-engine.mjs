@@ -6,6 +6,7 @@ import { credentialPathRule, packageTree } from './credential-policy.mjs';
 import { ScanPool, defaultWorkers } from './scan-pool.mjs';
 import { scanHistory } from './git-history.mjs';
 import { cacheAuthenticator } from './cache-auth.mjs';
+import { startedDirectly } from './started-directly.mjs';
 
 export const budgetFor = (bytes, files) => Math.min(3_600_000, Math.ceil(60_000 + bytes / (25 * 1024 * 1024) * 1000 + files * 5));
 const within = (root, path) => path === root || path.startsWith(root.endsWith(sep)?root:root+sep);
@@ -32,6 +33,7 @@ export async function classifyAsync(root, options = {}) {
     } catch { hold(path,'scan-unreadable'); }
   }
   walk(root);
+  if (!inventory.length && !held.length) hold('.', 'scan-no-files');
   const budgetMs = options.budgetMs ?? budgetFor(inventory.reduce((n,f)=>n+f.stat.size,0), inventory.length);
   if (!Number.isFinite(budgetMs) || budgetMs <= 0 || budgetMs > 86_400_000) throw new Error('invalid-budget');
   const deadline = started + budgetMs;
@@ -114,7 +116,7 @@ export async function classifyAsync(root, options = {}) {
   }
   return report;
 }
-if (process.argv[1] === new URL(import.meta.url).pathname) {
+if (startedDirectly(import.meta.url)) {
   try { const {root,options}=JSON.parse(process.argv[2]); console.log(JSON.stringify(await classifyAsync(root,options))); }
   catch { console.error('scan-classification-error'); process.exitCode=1; }
 }

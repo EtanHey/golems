@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { realpathSync, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -29,7 +29,13 @@ export function repositories(roots, depth = 2, unavailable = (_candidate, error)
   for (const root of roots) visit(root, depth);
   return [...found].sort();
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   const blocked = [];
   for (const repo of repositories(process.argv.slice(2), 3, candidate => blocked.push(candidate))) {
     console.log('repo\t' + repo);

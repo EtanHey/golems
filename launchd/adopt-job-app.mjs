@@ -908,7 +908,13 @@ function rollbackLocked(c, options, log) {
   return newest;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     if (process.platform !== 'darwin') throw Error('macOS required');
     const options = parse(process.argv.slice(2));

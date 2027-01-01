@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, REPO } from './ci/check-model-role-drift.mjs';
 // Etan 2026-10-04, via orc: mechanical internal children use the mechanical role.
@@ -23,7 +23,13 @@ export function resolveModelRole(name, root = REPO, { use } = {}) {
   return role.model;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   const argv = process.argv.slice(2);
   const stable = argv.at(-1) === '--stable';
   if (stable) argv.pop();

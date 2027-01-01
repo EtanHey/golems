@@ -38,7 +38,7 @@
 // Exit: 0 = measured, 1 = stale allow entry, 2 = a guard failed its self-check,
 // a hook errored, or the run could not start.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { realpathSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { cpus } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -393,6 +393,12 @@ async function main(argv) {
   return result.stale.length ? 1 : 0;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   main(process.argv.slice(2)).then(code => process.exit(code), err => { process.stderr.write(`skill-recipes: ${err.message}\n`); process.exit(2); });
 }
