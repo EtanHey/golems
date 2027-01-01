@@ -148,7 +148,7 @@ class SourceCopyTests(unittest.TestCase):
             path = top / '.build.noindex/copy'
             shutil.copytree(inside, path, symlinks=True)
             with self.subTest(top=top.name):
-                self.refused('name one copy below .build.noindex at the top', self.row(path=path))
+                self.refused('name one copy below .build.noindex or .build at the top', self.row(path=path))
 
     def test_not_ignored(self):
         (self.repo / '.gitignore').write_text('')

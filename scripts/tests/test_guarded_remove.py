@@ -493,6 +493,37 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def test_source_copy_build_parent(self):
+        self.repo = self.home / 'project'
+        self.fixture_git('init', '-q', self.repo)
+        (self.repo / 'file.txt').write_text('known')
+        (self.repo / '.gitignore').write_text('/.build/\n/.build.noindex/\n/other/\n/sub/.build/\n')
+        self.commit_all(self.repo)
+        oid = self.repo_git('rev-parse', 'HEAD').decode().strip()
+        untagged = self.repo / '.build/unreachable'
+        self.put(untagged / 'file.txt', b'known')
+        with self.subTest('untagged'):
+            self.check_evaluation(self.entry(untagged, 'source-copy', commits=[oid]), 'no tag or remote-tracking branch')
+        self.repo_git('tag', 'fixture')
+        for place, refusal in (('.build.noindex/run', None), ('.build/run', None), ('.build/deep/run', None),
+                               ('sub/.build/run', 'top of its Git checkout'), ('other/run', 'top folder'),
+                               ('.build/edited', 'no listed commit'), ('.build/metadata', 'Git metadata'),
+                               ('.build/tracked', 'Git tracks content'), ('.build/visible', 'does not ignore')):
+            with self.subTest(place):
+                target = self.repo / place
+                self.put(target / 'file.txt', b'edited' if target.name == 'edited' else b'known')
+                if target.name == 'metadata':
+                    self.put(target / 'nested/.git', b'fixture')
+                elif target.name == 'tracked':
+                    self.repo_git('add', '-f', place)
+                elif target.name == 'visible':
+                    (self.repo / '.gitignore').write_text('/.build/tracked/\n/.build/unreachable/\n')
+                entry = self.entry(target, 'source-copy', commits=[oid])
+                self.check_evaluation(entry, refusal)
+        self.check_evaluation(self.entry(self.repo / '.build', 'source-copy', commits=[oid]), 'top folder')
+        with self.assertRaisesRegex(self.module.Refused, 'below .build.noindex'):
+            self.module.source_copy_place(self.repo / '.build/run', kind='unreleased-bundle', name='app')
+
     def codeql_database(self, run='f0'):
         self.repo = self.home / 'project'
         self.fixture_git('init', '-q', self.repo)
@@ -4357,6 +4388,95 @@ class GuardedRemoveTests(unittest.TestCase):
     def t3_scratch_worktree(self, home=None):
         self.scratch_worktree(parent='.t3/worktrees/project', home=home)
 
+    def t3_build(self, repo):
+        (repo / '.gitignore').write_text('docs.local/\n')
+        site = repo / 'docs.local/w29/1'
+        self.put_tree(site, {'package.json': '{}', '.next/BUILD_ID': 'fixture'})
+        return site / '.next'
+
+    def test_t3_build_next_removes_only_the_output(self):
+        self.t3_scratch_worktree(home=self.home)
+        other = self.add_worktree(self.home / '.t3/worktrees/group/id/repo').parent
+        for repo in (self.repo, other, self.main_checkout):
+            with self.subTest(repo=repo.name):
+                target = self.t3_build(repo)
+                result = self.apply_with([self.entry(target)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(target.exists())
+                self.assertEqual((target.parent / 'package.json').read_text(), '{}')
+
+    def test_t3_build_next_requires_registered_checkout(self):
+        self.t3_scratch_worktree(home=self.home)
+        root = self.home / '.t3/worktrees'
+        fake = self.put_tree(root / 'project/fake', {'.git': 'synthetic'})
+        main = root / 'project/main'
+        self.fixture_git('init', '-q', main)
+        for repo, reason in (
+                (fake, 'expected a readable linked worktree'),
+                (main, 'expected a readable linked worktree'),
+                (self.add_worktree(root / 'shallow').parent, 'a checkout directly'),
+                (self.add_worktree(root / 'a/b/c/deep').parent, 'expected a readable linked worktree'),
+                (self.add_worktree(self.repo / 'child').parent, 'target belongs to a nested Git checkout')):
+            with self.subTest(repo=repo.name):
+                self.assert_refused(self.entry(self.t3_build(repo)), 'build-output: ' + reason)
+        target = self.t3_build(self.repo)
+        gitdir = Path(self.repo_git('rev-parse', '--absolute-git-dir').decode().strip())
+        (gitdir / 'gitdir').write_text(str(fake / '.git') + '\n')
+        self.assert_refused(self.entry(target), 'build-output: worktree gitdir backlink does not match')
+
+    def test_t3_build_next_rechecks_registration_before_unlink(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        gitdir = Path(self.repo_git('rev-parse', '--absolute-git-dir').decode().strip())
+        late = self.during_removal(self.module, 'tree_identity', 1, (gitdir / 'gitdir').unlink)
+        self.assert_kept(self.entry(target), late, 'build-output: worktree gitdir backlink does not match')
+        self.assertTrue((target / 'BUILD_ID').exists())
+
+    def test_t3_build_next_keeps_build_checks(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        row = self.entry(target)
+        manifest = target.parent / 'package.json'
+        child = target / 'BUILD_ID'
+        with self.subTest('manifest'):
+            manifest.unlink()
+            self.assert_refused(row, 'nothing beside this .next')
+        manifest.write_text('{}')
+        with self.subTest('visible'):
+            (self.repo / '.gitignore').write_text('')
+            self.assert_refused(row, 'holds files Git does not ignore')
+        (self.repo / '.gitignore').write_text('docs.local/\n')
+        with self.subTest('key in an ordinary file'):
+            child.write_bytes(self.KEY_PEM)
+            self.assert_refused(row, 'contains PEM private key')
+        child.write_text('fixture')
+        with self.subTest('busy'):
+            self.stub('lsof', 'exit 0')
+            self.assert_refused(row, 'busy: a process has a file open')
+        self.stub('lsof', 'exit 1')
+        with self.subTest('tracked'):
+            self.repo_git('add', '-f', str(child))
+            self.assert_refused(row, 'Git tracks files in this .next')
+
+    def test_t3_build_next_refuses_links_roots_and_other_outputs(self):
+        self.t3_scratch_worktree(home=self.home)
+        target = self.t3_build(self.repo)
+        self.assert_refused(self.entry(self.repo), 'protected root ~/.t3')
+        for name in ('node_modules', '.venv', '.build', 'dist', '.build.noindex', '.build.noindex/.next'):
+            with self.subTest(name=name):
+                folder = target.parent / name
+                folder.mkdir(parents=True)
+                self.assert_refused(self.entry(folder), 'only .next')
+        alias = self.repo / 'alias'
+        alias.symlink_to(self.t3_build(self.main_checkout).parent)
+        link = self.repo / '.next'
+        link.symlink_to(target)
+        for path in (alias / '.next', link):
+            with self.subTest(path=path):
+                self.assert_refused(self.entry(path), 'path is a symlink or is reached through one')
+        self.fixture_git('init', '-q', target)
+        self.assert_refused(self.entry(target), 'path is a Git repository root')
+
     def test_t3_scratch_previews_a_directory_and_file(self):
         self.t3_scratch_worktree()
         for path in (self.scratch, self.scratch / 'note'):
@@ -7838,16 +7958,22 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(cache, 'cache'), needle)
                 self.assertTrue(cache.exists())
 
-    def test_packaged_model_outside_kind_cache_is_refused(self):
+    def test_packaged_model_outside_proven_install_is_refused(self):
         model = self.torch_save_bytes()
         dist = self.fresh('proj/dist')
         self.wheel(dist / 'archive-v0/w1', {self.MODEL_REL: model})
         venv = self.fresh('proj/.venv')
-        self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        record = self.wheel(venv / 'lib/python3.12/site-packages', {self.MODEL_REL: model})
+        with self.module.check_path(venv, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, 'contains model'):
+                self.module.inspect_tree(bound, self.home, None)
+        other = venv / 'lib/python3.13/site-packages'
+        other.mkdir(parents=True)
+        record.parent.rename(other / record.parent.name)
         for target in (dist, venv):
             with self.subTest(target.name):
                 self.assert_refused(self.entry(target), 'contains model')
-        # The RECORD rule is for kind cache alone, even on a uv cache path.
+        # A uv archive still needs kind cache.
         cache = self.fresh('.cache/uv')
         self.wheel(cache / 'archive-v0/w1', {self.MODEL_REL: model})
         with self.module.check_path(cache, self.home) as bound:
@@ -10904,6 +11030,17 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertFalse(folder.exists())
                 self.assertTrue(evidence.exists())
 
+    def test_noindex_deep_build_in_nested_checkout_refuses(self):
+        folder = self.swiftpm_folder('inner/.build.noindex/run/build')
+        inner = folder.parents[2]
+        self.fixture_git('init', '-q', inner)
+        (inner / '.gitignore').write_text('.build.noindex/\n')
+        self.assert_refused(self.entry(folder), 'nested checkout or archive inside a build folder')
+
+    def test_noindex_deep_build_inside_archive_refuses(self):
+        folder = self.swiftpm_folder('run/docs.local/worktree-archive/old/build')
+        self.assert_refused(self.entry(folder), 'nested checkout or archive inside a build folder')
+
     def test_noindex_nested_folder_limits(self):
         folder = self.swiftpm_folder('run/x/build')
         empty = folder.parent / 'empty'
@@ -10960,6 +11097,96 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         files[f'{products}/Modules/Core.swiftmodule'] = b'module'
         files[f'{products}/CoreTests.xctest/Contents/MacOS/CoreTests'] = b'fixture'
         return self.put_tree(folder, files)
+
+    def index_only_build(self, tracked=True):
+        repo = self.noindex_repo('indexed')
+        (repo / '.gitignore').write_text('.build/\n')
+        self.put_tree(repo, {'pkg/Tests/FormatTokenTests.swift': 'struct FormatTokenTests {}'})
+        if tracked:
+            self.fixture_git('-C', repo, 'add', 'pkg/Tests/FormatTokenTests.swift')
+        return self.put_tree(repo / 'pkg/.build', {
+            'index-build/workspace-state.json': json.dumps({'version': 7, 'object': {}}),
+            f'{self.NATIVE_OBJECTS}/FormatTokenTests.d': b'product'})
+
+    def test_package_build_index_only(self):
+        folder = self.index_only_build()
+        with self.subTest('products only'):
+            self.eligible(self.entry(folder))
+        index = folder / 'index-build'
+        (index / 'debug').symlink_to('arm64-apple-macosx/debug')
+        (index / 'build.db').touch()
+        self.eligible(self.entry(folder))
+
+    def test_package_build_index_only_limits(self):
+        folder = self.index_only_build()
+        index = folder / 'index-build'
+        row = self.entry(folder)
+        rel = f'{self.NATIVE_OBJECTS}/FormatTokenTests.d'
+        reason = f'contains secret ({rel})'
+        for path in (folder / 'notes', folder / 'out', folder / 'debug', index / 'notes'):
+            with self.subTest(path.name, parent=path.parent.name):
+                if path.name == 'out':
+                    path.mkdir()
+                elif path.name == 'debug':
+                    path.symlink_to('index-build')
+                else:
+                    path.touch()
+                self.assert_refused(row, reason)
+                if path.name == 'out':
+                    path.rmdir()
+                else:
+                    path.unlink()
+        state = index / 'workspace-state.json'
+        saved = state.rename(folder.parent / 'state')
+        self.assert_refused(row, reason)
+        state.write_text('{}')
+        self.assert_refused(row, reason)
+        state.unlink()
+        state.symlink_to(saved)
+        self.assert_refused(row, reason)
+        state.unlink()
+        saved.rename(state)
+        (folder / rel).write_bytes(self.TOKEN)
+        with self.subTest('credential'):
+            self.assert_refused(row, 'contains provider token')
+        (folder / rel).write_bytes(b'product')
+        (folder.parent.parent / '.gitignore').write_text('')
+        self.assert_refused(row, reason)
+        self.new_home('untracked')
+        self.assert_refused(self.entry(self.index_only_build(tracked=False)), reason)
+
+    def test_package_build_index_only_links_and_missing_products(self):
+        folder = self.index_only_build()
+        index = folder / 'index-build'
+        row = self.entry(folder)
+        product = folder / self.NATIVE_OBJECTS / 'FormatTokenTests.d'
+        product.unlink()
+        product.symlink_to('other.d')
+        self.assert_refused(row, 'contains secret')
+        triple = index / 'arm64-apple-macosx'
+        saved = triple.rename(folder.parent / 'saved')
+        (index / 'build.db').touch()
+        self.assert_refused(row, 'contains database')
+        triple.symlink_to(saved)
+        self.assert_refused(row, 'contains database')
+        triple.unlink()
+        saved.rename(triple)
+        product.unlink()
+        product.write_bytes(b'product')
+        nested = index.rename(folder.parent / 'nested')
+        index.symlink_to(nested)
+        fd = os.open(folder, self.module.DIR_FLAGS)
+        try:
+            self.assertIsNotNone(self.module.swiftpm_layout(fd, allow_index_only=True))
+        finally:
+            os.close(fd)
+        index.unlink()
+        index.mkdir()
+        nested.rename(index / 'index-build')
+        self.assert_refused(row, 'contains secret')
+        link = folder.parent.parent / '.build'
+        link.symlink_to(folder)
+        self.assert_refused(self.entry(link), 'symlink')
 
     def test_package_build_backends(self):
         for backend in ('native', 'swiftbuild'):
@@ -11356,6 +11583,362 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             with self.subTest(label):
                 self.eligible(self.entry(make()))
 
+    def check_evaluation(self, entry, refusal=None):
+        with mock.patch.dict(os.environ, self.child_env()):
+            result, = self.module.evaluate([entry], self.home, None)
+        self.assertEqual(result['verdict'], 'REFUSED' if refusal else 'ELIGIBLE', result)
+        if refusal:
+            self.assertIn(refusal, result['why'])
+
+    def test_names_venv_backup_record(self):
+        for case in ('script', 'plist', 'source', 'no size', 'no row', 'no hash', 'changed', 'wrong size', 'other site',
+                     'linked record', 'linked folder', 'duplicate', 'alias', 'editable', 'Backup', 'backups',
+                     'database', 'secret', 'credential content', 'other root'):
+            with self.subTest(case):
+                repo = self.home / case
+                self.fixture_git('init', '-q', repo)
+                root = repo / ('.build' if case == 'other root' else '.venv')
+                site = root / 'lib/python3.12/site-packages'
+                rel = {'plist': 'pkg/backup.plist', 'source': 'pkg/backup.py', 'database': 'pkg/backup.db',
+                       'secret': 'pkg/backup-token.sh', 'editable': '../../../bin/backup.sh'}.get(
+                           case, 'pkg/launchd/backup-daily.sh')
+                if case in ('Backup', 'backups'):
+                    rel = f'pkg/{case}/backup.sh'
+                data = self.KEY_PEM if case == 'credential content' else b'echo daily\n'
+                site.mkdir(parents=True)
+                record = self.wheel(site, {rel: data}, {rel: None} if case == 'no row' else None)
+                row = record.read_text().splitlines()[0]
+                if case == 'no hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case == 'changed':
+                    (site / rel).write_bytes(b'echo other\n')
+                elif case in ('wrong size', 'no size'):
+                    record.write_text(row.rsplit(',', 1)[0] + (',1\n' if case == 'wrong size' else ',\n'))
+                elif case == 'script':
+                    record.write_text(row + '\n../../../bin/run,,\n')
+                elif case == 'other site':
+                    other = root / 'lib/python3.13/site-packages/other.dist-info'
+                    other.mkdir(parents=True)
+                    record.rename(other / 'RECORD')
+                elif case in ('linked record', 'linked folder'):
+                    link = record if case == 'linked record' else record.parent
+                    link.symlink_to(link.rename(repo / 'elsewhere'))
+                elif case == 'duplicate':
+                    record.write_text((row + '\n') * 2)
+                elif case == 'alias':
+                    record.write_text('../site-packages/' + row + '\n')
+                if case in ('script', 'plist', 'source', 'no size'):
+                    self.check_evaluation(self.entry(root))
+                else:
+                    needle = {'database': 'contains database', 'credential content': 'contains PEM private key'}.get(
+                        case, 'contains backup')
+                    self.check_evaluation(self.entry(root), needle)
+
+    def test_names_venv_published_example(self):
+        for case in ('exact', 'no size', 'across chunks'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/oauth/credentials.py'
+                data = (b' ' * (self.module.SCAN_CHUNK - 4) if case == 'across chunks' else b'') + self.TOKEN
+                record = self.wheel(site, {rel: data})
+                if case == 'no size':
+                    record.write_text(self.record_line(rel, data).rsplit(',', 1)[0] + ',\n')
+                self.wheel(site, {}, info='other.dist-info').with_name('direct_url.json').touch()
+                result = self.apply_with([self.entry(root)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
+
+    def test_names_venv_published_record_boundaries(self):
+        rel = 'pkg/credentials.py'
+        data = self.TOKEN + b'\n# example'
+        for case in ('unlisted', 'changed byte', 'wrong size', 'missing hash', 'duplicate', 'second owner',
+                     'linked record', 'unreadable', 'other site', 'local', 'archive', 'git', 'empty', 'link',
+                     'directory', 'hard link'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                record = self.wheel(site, {rel: data})
+                marker = record.with_name('direct_url.json')
+                if case == 'unlisted':
+                    record.write_text('')
+                elif case == 'changed byte':
+                    (site / rel).write_bytes(data[:-1] + b'!')
+                elif case == 'wrong size':
+                    record.write_text(self.record_line(rel, data).rsplit(',', 1)[0] + ',1\n')
+                elif case == 'missing hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case == 'duplicate':
+                    record.write_text(record.read_text() + self.record_line(rel, data[::-1]))
+                elif case == 'second owner':
+                    self.put(site / 'other.dist-info/RECORD', record.read_bytes())
+                elif case == 'linked record':
+                    record.symlink_to(record.rename(root.parent / 'elsewhere'))
+                elif case == 'unreadable':
+                    record.chmod(0)
+                elif case == 'other site':
+                    other = root / 'lib/python3.13/site-packages/pkg.dist-info'
+                    other.mkdir(parents=True)
+                    record.rename(other / 'RECORD')
+                elif case in ('local', 'archive', 'git'):
+                    marker.write_text(json.dumps({'url': case}))
+                elif case == 'empty':
+                    marker.touch()
+                elif case == 'link':
+                    marker.symlink_to('missing')
+                elif case == 'directory':
+                    marker.mkdir()
+                elif case == 'hard link':
+                    os.link(site / rel, site / 'pkg/token.py')
+                self.check_evaluation(self.entry(root), 'contains provider token')
+
+    def test_names_venv_published_scope(self):
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/credentials.py': self.TOKEN})
+                self.check_evaluation(self.entry(root, kind), 'contains provider token')
+        root = self.home / 'nested/.venv'
+        self.wheel(root / 'lib/python3.12/site-packages',
+                   {'pkg/node_modules/lib/package.json': b'{}', 'pkg/node_modules/lib/token.py': self.TOKEN})
+        self.check_evaluation(self.entry(root), 'contains provider token')
+        outside = self.home / 'outside/.venv'
+        self.put(outside / 'bin/credentials.py', self.TOKEN)
+        self.check_evaluation(self.entry(outside), 'contains secret')
+
+    def test_names_venv_published_secret_names(self):
+        names = {pattern.replace('*', 'x') for pattern in self.module.DENY_PATTERNS['secret']}
+        names.update(pattern.replace('*', '.py') for pattern in self.module.NEVER_EXEMPT)
+        for i, name in enumerate(sorted(names)):
+            with self.subTest(name):
+                root = self.home / str(i) / '.venv'
+                record = self.wheel(root / 'lib/python3.12/site-packages', {'pkg/' + name: self.TOKEN})
+                if name in ('id_x', 'x.key', 'xcredentialx', 'xpasswordx', 'xsecretx', 'xtokenx'):
+                    self.check_evaluation(self.entry(root))
+                    record.with_name('direct_url.json').touch()
+                self.check_evaluation(self.entry(root), 'contains provider token' if name == 'x.pem' else 'contains secret')
+
+    def test_names_venv_secret_record(self):
+        for rel in ('pkg/iamcredentials.v1.json', 'pkg/tokenizers.abi3.so', 'pkg/tests/id_1/a.json.gz',
+                    'pkg/tokens/doc.so', 'tiktoken_ext/openai_public.py'):
+            with self.subTest(rel):
+                root = self.home / Path(rel).name / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: b'package bytes'})
+                result = self.apply_with([self.entry(root)])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(root.exists())
+
+    def test_names_venv_secret_record_and_credential(self):
+        root = self.home / 'project/.venv'
+        site = root / 'lib/python3.12/site-packages'
+        rel = 'pkg/test/test.key'
+        data = self.KEY_PEM + b' ' * self.module.SCAN_CHUNK
+        self.wheel(site, {rel: data})
+        self.check_evaluation(self.entry(root))
+        (site / rel).write_bytes(data[:-1] + b'!')
+        self.check_evaluation(self.entry(root), 'contains secret')
+
+    def test_names_venv_secret_record_limits(self):
+        rel = 'pkg/secret.json'
+        for case in ('unlisted neighbour', 'changed', 'size', 'direct', 'duplicate', 'two owners',
+                     'link', 'unlisted link', 'hard link', 'namespace', 'inner folder'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                record = self.wheel(site, {rel: b'data', 'tiktoken_ext/mod.py': b'pass', 'pkg/tokens/a.so': b'a'})
+                if case == 'unlisted neighbour':
+                    self.put(site / 'pkg/token.json', b'data')
+                elif case == 'changed':
+                    (site / rel).write_bytes(b'datB')
+                elif case == 'size':
+                    record.write_text(record.read_text().replace(',4\n', ',5\n'))
+                elif case == 'direct':
+                    record.with_name('direct_url.json').touch()
+                elif case == 'duplicate':
+                    record.write_text(record.read_text() + self.record_line(rel, b'data'))
+                elif case == 'two owners':
+                    self.put(site / 'other.dist-info/RECORD', self.record_line(rel, b'data').encode())
+                elif case == 'link':
+                    (site / rel).symlink_to((site / rel).rename(site / 'pkg/plain'))
+                elif case == 'unlisted link':
+                    (site / 'pkg/token.json').symlink_to('secret.json')
+                elif case == 'hard link':
+                    os.link(site / rel, site / 'pkg/token.json')
+                elif case == 'namespace':
+                    self.put(site / 'tiktoken_ext/extra.py', b'pass')
+                else:
+                    self.put(site / 'pkg/tokens/extra.so', b'a')
+                self.check_evaluation(self.entry(root), 'contains secret')
+
+    def test_names_venv_secret_record_scope(self):
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {'pkg/secret.json': b'data'})
+                self.check_evaluation(self.entry(root, kind), 'contains secret')
+        root = self.home / 'project/.venv'
+        self.wheel(root / 'lib/python3.12/site-packages', {'pkg/secret.json': b'data'})
+        with self.module.check_path(root, self.home) as bound:
+            for kind in set(self.module.KINDS) - {'build-output'}:
+                with self.subTest(kind), self.assertRaisesRegex(self.module.Refused, 'contains secret'):
+                    self.module.inspect_tree(bound, self.home, None, name_rules=kind)
+
+    def test_names_venv_secret_record_other_rules(self):
+        cases = {'pkg/backup/secret.json': 'backup', 'pkg/backup-token.sh': 'backup',
+                 'pkg/backup/data.gz': 'backup', 'pkg/db_backup/data.gz': 'secret',
+                 'pkg/secret.sqlite': 'database', 'pkg/tokens/a.onnx': 'secret', 'pkg/secret.pt': 'model',
+                 'pkg/models/token.bin': 'secret', 'weights/secret.json': 'secret', 'pkg/sessions/token.jsonl': 'secret',
+                 'pkg/node_modules/lib/secret.json': 'secret', 'pkg/token.keychain': 'secret',
+                 'pkg/.env.local/x.py': 'secret', 'pkg/token.pem': 'secret'}
+        for i, (rel, label) in enumerate(cases.items()):
+            with self.subTest(rel):
+                root = self.home / str(i) / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: b'data'})
+                self.check_evaluation(self.entry(root), 'contains ' + label)
+
+    def test_names_venv_secret_record_change_after_preview(self):
+        for case in ('new file', 'changed file', 'changed record'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'tiktoken_ext/module.py'
+                record = self.wheel(site, {rel: b'pass'})
+                entry = self.entry(root)
+                preview = self.eligible(entry)
+                if case == 'new file':
+                    self.put(site / 'tiktoken_ext/other.py', b'pass')
+                else:
+                    path = record if case == 'changed record' else site / rel
+                    before = path.stat()
+                    path.write_bytes(record.read_bytes().replace(b'RECORD', b'OTHERX') if path == record else b'true')
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+                self.assertTrue((site / rel).exists())
+
+    def test_names_venv_published_bytecode(self):
+        # Even an exact timestamp header can be followed by unrelated bytes.
+        for case in ('matching header', 'missing source', 'changed source', 'flags', 'size', 'time', 'listed'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                source = 'pkg/credentials.py'
+                compiled = 'pkg/__pycache__/credentials.cpython-312.pyc'
+                data = b'pass\n'
+                record = self.wheel(site, {source: data})
+                if case == 'changed source':
+                    (site / source).write_bytes(b'true\n')
+                stamp = int((site / source).stat().st_mtime)
+                if case == 'missing source':
+                    (site / source).unlink()
+                fields = (int(case == 'flags'), stamp + (case == 'time'), len(data) + (case == 'size'))
+                body = b'\xcb\r\r\n' + b''.join(n.to_bytes(4, 'little') for n in fields) + self.TOKEN
+                self.put(site / compiled, body)
+                if case == 'listed':
+                    record.write_text(record.read_text() + self.record_line(compiled, body))
+                self.check_evaluation(self.entry(root), 'contains provider token')
+
+    def test_names_venv_published_change_after_preview(self):
+        for case in ('file', 'record', 'direct url', 'new file', 'new record'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/credentials.py'
+                record = self.wheel(site, {rel: self.TOKEN})
+                entry = self.entry(root)
+                preview = self.eligible(entry)
+                if case == 'direct url':
+                    record.with_name('direct_url.json').touch()
+                elif case == 'new file':
+                    self.put(site / 'pkg/other.py', b'pass\n')
+                elif case == 'new record':
+                    self.wheel(site, {}, info='other.dist-info')
+                else:
+                    victim = site / rel if case == 'file' else record
+                    before = victim.stat()
+                    # A different, still parseable self-row leaves the credential hash intact.
+                    victim.write_bytes(self.TOKEN[::-1] if case == 'file' else record.read_bytes().replace(b'RECORD', b'OTHERX'))
+                    os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+                self.assertTrue((site / rel).exists())
+
+    def test_names_venv_model_record(self):
+        data = self.torch_save_bytes()
+        for case in ('exact', 'no size', 'no row', 'no hash', 'wrong size', 'changed', 'duplicate',
+                     'linked record', 'unreadable', 'linked file', 'credential content'):
+            with self.subTest(case):
+                root = self.home / case / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                rel = 'pkg/net.onnx' if case == 'credential content' else self.MODEL_REL
+                record = self.wheel(site, {rel: self.KEY_PEM if case == 'credential content' else data})
+                row = record.read_text().splitlines()[0]
+                if case == 'no row':
+                    record.write_text('')
+                elif case == 'no hash':
+                    record.write_text(f'{rel},,{len(data)}\n')
+                elif case in ('wrong size', 'no size'):
+                    record.write_text(row.rsplit(',', 1)[0] + (',1\n' if case == 'wrong size' else ',\n'))
+                elif case == 'changed':
+                    (site / rel).write_bytes(data[::-1])
+                elif case == 'duplicate':
+                    record.write_text(row + '\n' + f'{rel},sha256={"A" * 43},{len(data)}\n')
+                elif case in ('linked record', 'linked file'):
+                    link = record if case == 'linked record' else site / rel
+                    link.symlink_to(link.rename(root.parent / 'outside'))
+                elif case == 'unreadable':
+                    record.chmod(0)
+                refusal = {'exact': None, 'no size': None, 'credential content': 'contains PEM private key',
+                           'changed': 'bytes differ from RECORD'}.get(case, 'contains model')
+                self.check_evaluation(self.entry(root), refusal)
+
+    def test_names_venv_model_boundaries(self):
+        cases = {'pkg/token.pth': 'model', 'pkg/state.sqlite.onnx': 'database', 'pkg/backup.pt': 'model',
+                 'pkg/Backup/x.pt': 'backup', 'pkg/x.mlmodel.pem': 'model', 'pkg/x.mlmodel.db': 'database',
+                 'pkg/models/data.bin': 'model', 'pkg/node_modules/foo/x.pt': 'model', 'x.onnx': 'model'}
+        cases.update({f'{folder}/x.pt': 'model' for folder in self.module.MODEL_DIRS})
+        cases.update({'pkg/' + pattern.replace('*', 'x') + ('.pt' if pattern.endswith('*') else ''):
+                      'model' if pattern.endswith('*') else 'secret'
+                      for pattern in self.module.NEVER_EXEMPT})
+        for i, (rel, label) in enumerate(cases.items()):
+            with self.subTest(rel):
+                root = self.home / str(i) / '.venv'
+                self.wheel(root / 'lib/python3.12/site-packages', {rel: self.torch_save_bytes()})
+                self.check_evaluation(self.entry(root), 'contains ' + label)
+        for root, kind in ((self.js_checkout('js'), 'build-output'), (self.home / '.cache/pip', 'cache'),
+                           (self.home / 'other/dist', 'build-output')):
+            with self.subTest(root.name):
+                self.wheel(root / 'lib/python3.12/site-packages', {self.MODEL_REL: self.torch_save_bytes()})
+                self.check_evaluation(self.entry(root, kind), 'contains model')
+
+    def test_names_venv_model_and_backup_external_links(self):
+        for rel in ('pkg/backup.sh', 'pkg/network.onnx'):
+            with self.subTest(rel):
+                root = self.home / Path(rel).stem / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                self.wheel(site, {rel: b'package bytes'})
+                outside = root.parent / 'outside'
+                os.link(site / rel, outside)
+                applied = self.apply_with([self.entry(root)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(root.exists())
+                self.assertEqual(outside.read_bytes(), b'package bytes')
+
+    def test_names_venv_model_change_after_preview(self):
+        root = self.home / 'project/.venv'
+        site = root / 'lib/python3.12/site-packages'
+        self.wheel(site, {self.MODEL_REL: self.torch_save_bytes()})
+        entry = self.entry(root)
+        preview = self.eligible(entry)
+        victim = site / self.MODEL_REL
+        before = victim.stat()
+        changed = victim.read_bytes()[::-1]
+        victim.write_bytes(changed)
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+        self.assertEqual(victim.read_bytes(), changed)
+
     def test_names_backup_and_id_twins_still_refuse(self):
         cases = [
             ('id_rsa', 'better-sqlite3/id_rsa', 'contains secret (better-sqlite3/id_rsa)'),
@@ -11388,6 +11971,20 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         applied = self.apply_with([self.entry(modules)])
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertFalse(modules.exists())
+
+    def test_names_db_script_change_after_preview_refuses(self):
+        modules = self.js_checkout('changed-runner')
+        script = 'pkg/runner.db-hash.js'
+        self.put_tree(modules, {'pkg/package.json': '{}', script: 'one'})
+        entry = self.entry(modules)
+        preview = self.eligible(entry)
+        victim = modules / script
+        before = victim.stat()
+        victim.write_text('two')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        self.assertEqual(victim.read_text(), 'two')
 
     def test_names_db_script_limits(self):
         script = 'runner.db-hash.js'
@@ -11470,6 +12067,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
         self.assertFalse(root.exists())
 
+    def test_names_next_page_in_cleared_subfolder_refuses(self):
+        root = self.js_checkout('nested-page', '.next')
+        package = 'server/app/node_modules/pkg'
+        page = package + '/tokens/password.html'
+        self.put_tree(root, {package + '/package.json': '{}', page: 'page'})
+        self.assert_refused(self.entry(root), f'and {page} is not one')
+
     def test_names_next_pages_limits(self):
         for i, path in enumerate(('static/password.html', 'server/password.html', 'server/app/token.json',
                                   'server/pages/token.txt', 'server/app/token.env', 'server/app/token',
@@ -11482,6 +12086,47 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
         root = self.js_checkout('bad-page', '.next')
         self.assert_refused(self.entry(self.put_tree(root, {path: self.KEY_PEM})), 'contains PEM private key')
+
+    def test_names_next_route_cache_bound_and_removed(self):
+        root = self.js_checkout('route-cache', '.next')
+        prefix = f"server/route-cache/APP_PAGE/{'ab' * 32}/$/golems/skills/1password"
+        pages = [f'{prefix}.{ext}' for ext in ('html', 'meta', 'rsc')]
+        self.put_tree(root, dict.fromkeys(pages, 'one'))
+        self.put_tree(root, {f"server/route-cache/PAGES/{'0' * 64}/$/token.body": 'x'})
+        entry = self.entry(root)
+        for page in pages:
+            with self.subTest(page):
+                preview = self.eligible(entry)
+                victim = root / page
+                before = victim.stat()
+                victim.write_text('two')
+                os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                changed = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertIn('tree or verdict changed since preview', changed.stdout + changed.stderr)
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(root.exists())
+
+    def test_names_next_route_cache_limits(self):
+        digest = 'ab' * 32
+        prefix = f'server/route-cache/APP_PAGE/{digest}/$/'
+        page = prefix + 'token.html'
+        for i, path in enumerate((prefix + 'token.json', prefix + 'token.env', prefix + 'token',
+                                  page.replace(digest, digest[:-1]), page.replace(digest, digest + 'a'),
+                                  page.replace(digest, digest.upper()), page.replace(digest, 'g' * 64),
+                                  page.replace('$/', ''), page.replace('$/', 'other/'),
+                                  page.replace('APP_PAGE', 'UNKNOWN'), page.replace('APP_PAGE', 'APP_ROUTE'))):
+            with self.subTest(path):
+                root = self.js_checkout(f'cache{i}', '.next')
+                self.assert_refused(self.entry(self.put_tree(root, {path: 'x'})), 'contains secret')
+        root = self.js_checkout('outside-cache', 'dist')
+        self.assert_refused(self.entry(self.put_tree(root, {page: 'x'})), 'contains secret')
+        root = self.js_checkout('bad-cache', '.next')
+        self.assert_refused(self.entry(self.put_tree(root, {page: self.KEY_PEM})), 'contains PEM private key')
+        root = self.js_checkout('linked-cache', '.next')
+        self.put_tree(root, {prefix + 'index.html': 'x'})
+        (root / page).symlink_to('index.html')
+        self.assert_refused(self.entry(root), 'contains secret')
 
     def test_names_next_chunks_pass_and_twins_refuse(self):
         chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'
@@ -11617,6 +12262,43 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 path.unlink()
                 if path.parent.name.endswith('@@@1') and not any(path.parent.iterdir()):
                     path.parent.rmdir()
+
+    def test_names_swiftpm_collection_cache(self):
+        db = 'package-collection.db'
+        cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
+            db: b'SQLite format 3\0', db + '-wal': b'', db + '-shm': b'index'})
+        entry = self.entry(cache, 'cache')
+        preview = self.eligible(entry)
+        victim = cache / (db + '-shm')
+        before = victim.stat()
+        victim.write_bytes(b'other')
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('tree or verdict changed since preview', result.stdout + result.stderr)
+        self.assertTrue(victim.exists())
+
+    def test_names_swiftpm_collection_limits(self):
+        db = 'package-collection.db'
+        cache = self.home / 'Library/Caches/org.swift.swiftpm'
+        for root, rel in ((cache, 'manifests/' + db), (cache, 'other.db'), (cache, db + '-journal'),
+                          (cache, db + '-wal'), (self.home / 'Library/Caches/Homebrew', db),
+                          (self.home / 'Library/Caches/Homebrew/org.swift.swiftpm', db),
+                          (cache.parent, db)):
+            with self.subTest(root=root, rel=rel):
+                path = self.put_tree(root, {rel: b'SQLite format 3\0'}) / rel
+                self.assert_refused(self.entry(root, 'cache'), 'database' if root == cache or root.name == 'Homebrew'
+                                    else 'closed cache list')
+                path.unlink()
+        self.put_tree(cache, {db: b'handwritten text'})
+        self.assert_refused(self.entry(cache, 'cache'), 'missing SQLite header')
+        (cache / 'alias').hardlink_to(cache / db)
+        self.assert_refused(self.entry(cache, 'cache'), 'linked package collection file')
+        (cache / 'alias').unlink()
+        self.put_tree(cache, {db: b'SQLite format 3\0' + self.KEY_PEM})
+        self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key')
+        (cache / db).unlink()
+        (cache / db).symlink_to('absent')
+        self.assert_refused(self.entry(cache, 'cache'), 'contains database')
 
     def test_names_swiftpm_cache_own_manifest_index_passes(self):
         cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
