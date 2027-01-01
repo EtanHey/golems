@@ -97,6 +97,7 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: ${bunLane}
+      ${options.files?.['scripts/ci/node-suites.json'] ? '- run: node scripts/ci/run-lanes.mjs scripts/ci/node-suites.json' : ''}
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
       ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
@@ -290,7 +291,8 @@ const consumers = ['launchd-release-payload', 'stalker-morning-launchd', 'launch
   'google-drive-oauth-guard', 'stalker-launchd-adoption'].map(name => `scripts/tests/${name}.test.mjs`);
 function launchdSelection(t, file) {
   const paths = readdirSync(join(source, 'launchd')).filter(p => /\.(sh|test\.mjs)$/.test(p)).map(p => 'launchd/' + p);
-  const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json', ...consumers, ...paths]
+  const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json',
+    'scripts/ci/node-suites.json', ...consumers, ...paths]
     .map(path => [path, readFileSync(join(source, path), 'utf8')]));
   files['scripts/ci/bats-suites.json'] = JSON.stringify({ run: ['test-digest-unload.bats'], skip: {} });
   files['scripts/tests/another-consumer.test.mjs'] = '// launchd/' + file;
@@ -382,6 +384,23 @@ test('Bun lane discovery keeps individual paths and offline flags', t => {
   assert.equal(r.status, 0, r.stderr);
   const suites = JSON.parse(r.stdout).suites;
   for (const command of [commands[0], ...commands[1].slice(2).map(path => ['bun', 'test', path])])
+    assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
+});
+
+test('Node lane discovery selects Node files and preserves both Bun flag sets', t => {
+  const commands = [
+    ['node', '--test', 'scripts/tests/one.test.mjs', 'scripts/tests/two.test.mjs'],
+    ['bun', 'test', '--no-env-file', './scripts/tests/standalone.test.ts'],
+    ['bun', 'test', './scripts/tests/moved.test.ts'],
+  ];
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/node-suites.json\n`,
+    'scripts/ci/node-suites.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of [...commands[0].slice(2).map(path => ['node', '--test', path]), ...commands.slice(1)])
     assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
 });
 

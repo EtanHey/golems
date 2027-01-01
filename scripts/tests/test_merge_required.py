@@ -2,12 +2,18 @@
 import os
 import runpy
 import unittest
+from functools import lru_cache
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 WATCH = runpy.run_path(str(Path(os.environ.get('MERGE_RULE_ROOT', ROOT)) / 'scripts/pr-watch'))
 # A PR with no changed files: the UI design-skills gate has nothing to check.
 NO_FILES = {'api_list': lambda *a, **kw: []}
+
+# runpy compiles both scripts on every load. Cache by source and filename,
+# leaving execution, module metadata and each fresh globals dict to runpy.
+compile_script = lru_cache(maxsize=2)(compile)
 
 
 def load_preflight(case):
@@ -47,7 +53,8 @@ def load_preflight(case):
             child.stdout.close()
         case.assertEqual(child.returncode, 0)
 
-    ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+    with patch.object(runpy, 'compile', compile_script, create=True):
+        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
     ns['preflight'].__globals__['subprocess'] = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
     return ns
 

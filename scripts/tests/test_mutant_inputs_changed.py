@@ -1,6 +1,7 @@
 """The semantic-mutant CI step runs on PRs only when its inputs change."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -16,17 +17,29 @@ def git(repo: Path, *args: str) -> str:
                           capture_output=True).stdout.strip()
 
 
-def repo_with_change(tmp_path: Path, changed: str, *, rename_from: str | None = None) -> tuple[Path, str]:
-    repo = tmp_path / "repo"
-    repo.mkdir()
+def seed_repo(repo: Path, name: str) -> Path:
     git(repo, "init", "-q", "-b", "master")
     git(repo, "config", "user.email", "ci@example.com")
     git(repo, "config", "user.name", "t")
-    seed = repo / (rename_from or "README.md")
+    seed = repo / name
     seed.parent.mkdir(parents=True, exist_ok=True)
     seed.write_text("base\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "base")
+    return repo
+
+
+@pytest.fixture(scope="module")
+def readme_seed(tmp_path_factory):
+    return seed_repo(tmp_path_factory.mktemp("base"), "README.md")
+
+
+@pytest.fixture
+def readme_repo(tmp_path, readme_seed):
+    return shutil.copytree(readme_seed, tmp_path / "repo")
+
+
+def repo_with_change(repo: Path, changed: str, *, rename_from: str | None = None) -> tuple[Path, str]:
     base = git(repo, "rev-parse", "HEAD")
     target = repo / changed
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -56,8 +69,8 @@ def detect(repo: Path, base: str) -> subprocess.CompletedProcess:
     "scripts/repogolem/golem-dispatch.zsh",
     ".github/workflows/golem-powers-skill-tests.yml",
 ])
-def test_relevant_paths_select_mutants(tmp_path, path):
-    repo, base = repo_with_change(tmp_path, path)
+def test_relevant_paths_select_mutants(readme_repo, path):
+    repo, base = repo_with_change(readme_repo, path)
     result = detect(repo, base)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "relevant=true"
@@ -68,21 +81,21 @@ def test_relevant_paths_select_mutants(tmp_path, path):
     "skills/golem-powers/git-guardian/SKILL.md",
     "packages/shared/package.json",
 ])
-def test_unrelated_paths_skip_mutants(tmp_path, path):
-    repo, base = repo_with_change(tmp_path, path)
+def test_unrelated_paths_skip_mutants(readme_repo, path):
+    repo, base = repo_with_change(readme_repo, path)
     result = detect(repo, base)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "relevant=false"
 
 
 def test_rename_out_of_a_relevant_path_selects_mutants(tmp_path):
-    repo, base = repo_with_change(tmp_path, "attic/old_safety.py",
-                                  rename_from="skills/golem-powers/git-guardian/git_safety.py")
+    source = "skills/golem-powers/git-guardian/git_safety.py"
+    repo, base = repo_with_change(seed_repo(tmp_path, source), "attic/old_safety.py", rename_from=source)
     assert detect(repo, base).stdout.strip() == "relevant=true"
 
 
-def test_unknown_base_fails_instead_of_skipping(tmp_path):
-    repo, _ = repo_with_change(tmp_path, "README2.md")
+def test_unknown_base_fails_instead_of_skipping(readme_repo):
+    repo, _ = repo_with_change(readme_repo, "README2.md")
     result = detect(repo, "0" * 40)
     assert result.returncode != 0
     assert "relevant=false" not in result.stdout
