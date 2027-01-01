@@ -413,9 +413,10 @@ and no other kind changes.
   against that site's `*.dist-info/RECORD`. The exact path, whole-file SHA-256 and any stated size
   must match. A packaged model or `*backup*` file also needs a clean credential scan. A packaged model,
   a secret-like name, data in a folder named like a secret, or a credential hit such as `test.key` requires
-  exactly one matching row, one owner and no `direct_url.json` beside its RECORD. Every file in a namespace
-  such as `tiktoken_ext/` needs that proof. Apply rechecks the file and its owning RECORD against
-  the preview. This trusts local installation records. Links,
+  exactly one matching row, one owner and no `direct_url.json` beside its RECORD. A `*backup*` file
+  relying on RECORD needs that proof too, unless it ends in `.sh`, `.bash`, `.zsh` or `.plist`.
+  Every file in a namespace such as `tiktoken_ext/` needs that proof. Apply rechecks the file and
+  its owning RECORD against the preview. This trusts local installation records. Links,
   never-exempt names, certificates, bytecode hits, model stores and unrelated refusals keep
   their checks. The model and secret exceptions exclude `node_modules`.
 

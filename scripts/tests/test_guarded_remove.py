@@ -11593,6 +11593,26 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         if refusal:
             self.assertIn(refusal, result['why'])
 
+    def test_names_venv_backup_owner(self):
+        for name, owner, refusal in (
+                ('backup.tar.gz', 'local', 'contains backup'),
+                ('backup-2026-12-31.json', 'local', 'contains backup'),
+                ('backup-2026-12-31.json', 'shared', 'contains backup'),
+                ('backup-2026-12-31.json', 'published', None),
+                ('backup-daily.sh', 'local', None),
+                ('backup.BASH', 'local', None),
+                ('backup.zsh', 'local', None),
+                ('backup.plist', 'local', None)):
+            with self.subTest(name=name, owner=owner):
+                root = self.home / owner / name / '.venv'
+                site = root / 'lib/python3.12/site-packages'
+                record = self.wheel(site, {f'brainlayer/launchd/{name}': b'fixture\n'})
+                if owner == 'local':
+                    record.with_name('direct_url.json').write_text(json.dumps({'url': 'file:///local'}))
+                elif owner == 'shared':
+                    self.put(site / 'other.dist-info/RECORD', record.read_bytes())
+                self.check_evaluation(self.entry(root), refusal)
+
     def test_names_venv_backup_record(self):
         for case in ('script', 'plist', 'source', 'no size', 'no row', 'no hash', 'changed', 'wrong size', 'other site',
                      'linked record', 'linked folder', 'duplicate', 'alias', 'editable', 'Backup', 'backups',

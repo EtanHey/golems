@@ -1077,7 +1077,11 @@ class NameRules:
         return want[1] if want and want[0] == info.st_size else None
 
     def recorded_file(self, rel, parts, info, label):
-        digest = self.recorded_hash(rel, parts, info)
+        # Local installs can ship launchd backup scripts and plists.
+        if label == 'backup' and parts[-1].casefold().endswith(('.sh', '.bash', '.zsh', '.plist')):
+            digest = self.recorded_hash(rel, parts, info)
+        else:
+            digest = self.published_python(rel, info)
         if digest is None:
             return False
         self.record_hashes[rel] = (label, digest)
@@ -1108,11 +1112,7 @@ class NameRules:
                 or any('backup' in part.casefold() for part in parts[3:-1])
                 or deny_class(name, self.base + tuple(parts[:-1]), info.st_size, True, skip=DENY_PATTERNS['secret'])):
             return False
-        digest = self.published_python(rel, info)
-        if digest is None:
-            return False
-        self.record_hashes[rel] = ('secret', digest)
-        return True
+        return self.recorded_file(rel, parts, info, 'secret')
 
     def recorded_model(self, rel, parts, info):
         """Only a model name pattern can lift. Keep folder, large binary and overlapping deny rules."""
@@ -1124,11 +1124,7 @@ class NameRules:
                 or deny_class(name, self.base + tuple(parts[:-1]), info.st_size, True,
                               skip=DENY_PATTERNS['model'])):
             return False
-        digest = self.published_python(rel, info)
-        if digest is None:
-            return False
-        self.record_hashes[rel] = ('model', digest)
-        return True
+        return self.recorded_file(rel, parts, info, 'model')
 
     def clear(self, rel, parts, info, name):
         """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
