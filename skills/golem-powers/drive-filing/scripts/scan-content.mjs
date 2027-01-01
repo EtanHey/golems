@@ -101,7 +101,8 @@ export function contentRules() {
     ['hugging-face', /(?<![A-Za-z0-9_])hf_[A-Za-z]{34}(?![A-Za-z0-9])/],
     ['npm', /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
     ['resend', /(?<![A-Za-z0-9_])re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?![A-Za-z0-9])/],
-    ['telegram-bot', /(?<![A-Za-z0-9_])(?:[Bb][Oo][Tt])?\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+    // Keep the digit run first in the forward search, even for API paths.
+    ['telegram-bot', /(?:(?<![A-Za-z0-9_])|(?<=(?<![A-Za-z0-9_])[Bb][Oo][Tt]))\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
     ['1password-service', /(?<![A-Za-z0-9_])ops_eyJ[A-Za-z0-9_-]{60,}/],
     ['openai', /(?<![A-Za-z0-9_-])sk-(?:proj-)?[A-Za-z0-9_-]{20,}/],
     ['aws', /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/],
@@ -120,20 +121,42 @@ export function contentRules() {
 // A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
 // as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
 // again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
-const TERMINAL = /(?:\x1b|\\(?:u001b|x1b|033|e))(?:[()][0-~]|\[[0-?]{0,20}[ -/]{0,4}[@-~])/i;
-const ESCAPES = new RegExp(TERMINAL.source + String.raw`|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])`, 'gi');
-const undo = (_, ...codes) => {
-  const code = parseInt(codes.slice(0, 3).find(Boolean) ?? '20', 16);
-  return code > 32 && code < 127 ? String.fromCharCode(code) : ' ';
-};
-export function unescaped(text, join = false) {
-  const replace = join ? (match, ...codes) => TERMINAL.test(match) ? '' : undo(match, ...codes) : undo;
-  for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, replace)];
-  return text;
+const ESCAPES = /((?:\x1b|\\(?:u001b|x1b|033|e))(?:[()][0-~]|\[[0-?]{0,20}[ -/]{0,4}[@-~]))|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+function decode(text, join = false) {
+  let terminal = false;
+  for (let round = 0; round < 4 && /[\\%\x1b]/.test(text); round++) {
+    // A replace callback retains every match. Flush output in batches instead,
+    // keeping one cursor over the input so even nested escapes stay intact.
+    const pieces = [], parts = [];
+    let end = 0, match;
+    while ((match = ESCAPES.exec(text))) {
+      if (match.index > end) parts.push(text.slice(end, match.index));
+      const hex = match[2] ?? match[3] ?? match[4];
+      if (hex) {
+        const code = parseInt(hex, 16);
+        parts.push(code > 32 && code < 127 ? String.fromCharCode(code) : ' ');
+      } else if (match[1]) {
+        terminal = true;
+        if (!join) parts.push(' ');
+      } else parts.push(' ');
+      end = ESCAPES.lastIndex;
+      if (parts.length >= 16384) {
+        pieces.push(parts.join(''));
+        parts.length = 0;
+      }
+    }
+    if (!end) break;
+    pieces.push(parts.join(''), text.slice(end));
+    text = pieces.join('');
+  }
+  return { text, terminal };
+}
+export function unescaped(text) {
+  return decode(text).text;
 }
 function textShapes(text, rules) {
-  const plain = unescaped(text);
-  const joined = TERMINAL.test(text) ? unescaped(text, true) : text;
+  const { text: plain, terminal } = decode(text);
+  const joined = terminal ? decode(text, true).text : text;
   return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain)) ||
     (joined !== text && re.test(joined))).map(([name]) => name);
 }

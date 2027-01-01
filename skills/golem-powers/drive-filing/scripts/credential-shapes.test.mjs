@@ -188,6 +188,14 @@ const wrapped = {
   'a line break whose backslash is a code': k => `{"text":"first\\u005cn${k}"}`,
   'a session line break in a link': k => `https://example.org/?q=first%5Cn${k}`,
 };
+test('a key spanning a decoded piece boundary holds', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  // The first 16,383 spaces and two literal letters fill the output batch
+  // when the next letter is decoded. The following code appears on round two.
+  const prefix = '%20'.repeat(16383);
+  const text = prefix + value.slice(0, 2) + '%70%5Cu001b[32m' + value.slice(3);
+  expect((await scanData(Buffer.from(text))).shapes).toContain('github');
+});
 test('a highlighted part of a key still holds', async () => {
   const { scanData } = await import('./scan-content.mjs');
   for (const esc of ['\x1b', '\\u001b', '\\x1b', '\\033', '\\e']) {
