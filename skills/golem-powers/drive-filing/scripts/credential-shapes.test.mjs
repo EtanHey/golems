@@ -74,6 +74,15 @@ test.each([
   expect(classify(join(repo, 'docs.local/2026-01-01-run')).reasons).toHaveProperty('github', 1);
   expect(plan(repo).upload).toEqual([]);
 });
+test('escaped keys in wide media tags hold', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  for (const code of ['\\u003d', '\\n', '\x1b[32m']) {
+    const text = 'name' + code + value;
+    for (const tag of [Buffer.from(text, 'utf16le'), wide(text, c => Buffer.from([0, 0, 0, c]))]) {
+      expect((await scanData(Buffer.concat([Buffer.from('ID3'), tag]))).shapes).toContain('github');
+    }
+  }
+});
 test('the shortest credential shape in a UTF-16 tag holds', () => {
   const content = Buffer.concat([Buffer.from('ID3\x03\0\0\0\0\x01\0COMM', 'latin1'), Buffer.from('ya' + '29.', 'utf16le')]);
   expect(plan(fixture({ '2026-01-01-run/clip.mp3': content })).upload).toEqual([]);

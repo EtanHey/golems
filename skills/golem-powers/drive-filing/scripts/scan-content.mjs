@@ -49,7 +49,7 @@ function wideShapes(data) {
     const little = data.subarray(start, start + ((data.length - start) & ~1));
     return [little, Buffer.from(little).swap16()].flatMap(bytes => {
       const text = bytes.toString('utf16le').replaceAll('\0', '');
-      return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+      return textShapes(text, rules);
     });
   });
 }
@@ -129,6 +129,10 @@ export function unescaped(text) {
   for (let round = 0, before; round < 4 && before !== text; round++) [before, text] = [text, text.replace(ESCAPES, undo)];
   return text;
 }
+function textShapes(text, rules) {
+  const plain = unescaped(text);
+  return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
+}
 export function scanner() {
   const rules = contentRules();
   const chunks = [];
@@ -142,8 +146,7 @@ export function scanner() {
     result() {
       // A whole bounded text catches even unbounded policy spans across chunks.
       const text = Buffer.concat(chunks).toString('latin1');
-      const plain = unescaped(text);
-      return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain))).map(([name]) => name);
+      return textShapes(text, rules);
     },
   };
 }
