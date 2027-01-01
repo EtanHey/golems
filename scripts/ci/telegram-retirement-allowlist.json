@@ -168,7 +168,7 @@
     "scripts/ci/node-suites.json": {
       "reason": "The Node row runs the retirement guard regression suite as a standalone unit.",
       "patterns": [
-        "^    \\{\"name\":\"retirement-check\",\"command\":\\[\"node\",\"--test\",\"scripts/tests/check-telegram-retirement\\.test\\.mjs\"\\],\"seconds\":1\\.16\\},$"
+        "^    \\{\"name\":\"retirement-check\",\"command\":\\[\"node\",\"--test\",\"scripts/tests/check-telegram-retirement\\.test\\.mjs\"\\],\"seconds\":\\d+(?:\\.\\d+)?\\},$"
       ]
     },
     ".github/workflows/golem-powers-skill-tests.yml": {
