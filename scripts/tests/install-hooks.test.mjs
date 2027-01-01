@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync,
-  statSync, symlinkSync, unlinkSync, writeFileSync, renameSync,
+  statSync, symlinkSync, unlinkSync, writeFileSync, renameSync, readdirSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -986,6 +986,108 @@ test("--status: ok, drift, then copy(not link) and dangling exit nonzero; missin
   expect(r.out).toContain("E1 idle-dwell-gate PRESENT");
 });
 
+function pinFixture() {
+  const fx = fixture();
+  const tmp = path.join(fx.root, "tmp");
+  mkdirSync(tmp);
+  fx.env = { TMPDIR: tmp };
+  const bin = path.join(fx.root, "machine-bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  fx.pin = path.join(fx.home, ".claude/hooks/golems-hooks-live.sha");
+  fx.first = git(fx.repo, "rev-parse", "HEAD");
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), fx.first);
+  return fx;
+}
+
+function homeSnapshot(home) {
+  return readdirSync(home, { recursive: true }).sort().map(rel => {
+    const file = path.join(home, rel);
+    const stat = lstatSync(file);
+    return [rel, stat.mode, stat.isSymbolicLink() ? readlinkSync(file) : stat.isDirectory() ? null : readFileSync(file)];
+  });
+}
+
+function expectPinRefusal(fx, reason, ...args) {
+  const before = homeSnapshot(fx.home);
+  const head = git(live(fx), "rev-parse", "HEAD");
+  const result = run(fx, "--apply", ...args);
+  expect(result.status).toBe(1);
+  expect(result.out).toContain(reason);
+  expect(homeSnapshot(fx.home)).toEqual(before);
+  expect(git(live(fx), "rev-parse", "HEAD")).toBe(head);
+  const dry = run(fx, ...args);
+  expect(dry.status).toBe(0);
+  expect(dry.out).toContain(`WARN ${reason}`);
+  expect(dry.out).toContain("dry-run: nothing written");
+  expect(homeSnapshot(fx.home)).toEqual(before);
+}
+
+test("pin checks: refuse a clean move along master", () => {
+  const fx = pinFixture();
+  writeFileSync(fx.pin, fx.first + "\n");
+  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "next");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
+  const moved = git(fx.repo, "rev-parse", "HEAD");
+  git(live(fx), "checkout", "-q", "--detach", moved);
+  expectPinRefusal(fx, `hooks-live HEAD ${moved} is not the recorded pin ${fx.first}; inspect ${live(fx)} or run --update`);
+});
+
+for (const recorded of [false, true]) {
+  test(`pin checks: refuse off-master HEAD with ${recorded ? "matching" : "no"} record`, () => {
+    const fx = pinFixture();
+    git(live(fx), "commit", "-q", "--allow-empty", "-m", "local");
+    const moved = git(live(fx), "rev-parse", "HEAD");
+    if (recorded) writeFileSync(fx.pin, moved + "\n");
+    expectPinRefusal(fx, `hooks-live HEAD ${moved} is not on origin/master`);
+  });
+}
+
+test("pin checks: refuse explicit update after refreshing stale master", () => {
+  const fx = pinFixture();
+  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "local");
+  const local = git(fx.repo, "rev-parse", "HEAD");
+  git(fx.repo, "update-ref", "refs/remotes/origin/master", local);
+  // A narrow clone may not map fetched master to its tracking ref.
+  git(fx.repo, "config", "remote.origin.fetch", "+refs/heads/other:refs/remotes/origin/other");
+  expectPinRefusal(fx, `update target ${local} is not on origin/master`, "--update", local);
+  expect(git(fx.repo, "rev-parse", "origin/master")).toBe(fx.first);
+});
+
+test("pin checks: adopt an unrecorded master ancestor", () => {
+  const fx = pinFixture();
+  git(fx.repo, "commit", "-q", "--allow-empty", "-m", "next");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
+  const result = run(fx, "--apply");
+  expect([result.status, result.out]).toEqual([0, expect.stringContaining("applied")]);
+  expect(readFileSync(fx.pin, "utf8").trim()).toBe(fx.first);
+});
+
+test("pin checks: --source still checks release integrity independently of checkout drift", () => {
+  const fx = pinFixture();
+  writeFileSync(fx.pin, "stale\n");
+  const source = path.join(fx.root, "release");
+  mkdirSync(source);
+  writeFileSync(path.join(source, "MANIFEST.json"), "{}");
+  const result = spawnSync("node", [installer, "--repo", fx.repo, "--source", source, "--host", "client"],
+    { encoding: "utf8", env: fixtureEnv(fx) });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("release integrity: invalid MANIFEST.json");
+  expect(result.stdout + result.stderr).not.toContain("recorded pin");
+});
+
+test("pin checks: a symlink to a non-Git release still follows first-install handling", () => {
+  const fx = pinFixture();
+  git(fx.repo, "worktree", "move", live(fx), path.join(fx.root, "old"));
+  const source = path.join(fx.root, "release");
+  mkdirSync(source);
+  symlinkSync(source, live(fx));
+  writeFileSync(fx.pin, "stale\n");
+  const result = run(fx, "--apply");
+  expect([result.status, result.out]).toEqual([0, expect.stringContaining("moved aside")]);
+  expect(readFileSync(fx.pin, "utf8").trim()).toBe(fx.first);
+});
+
 test("--update moves the pin to a new sha and re-locks; nothing else moves it", () => {
   const fx = fixture();
   expect(run(fx, "--apply").status).toBe(0);
@@ -1609,6 +1711,7 @@ test("apply preserves a settings edit made during live checkout", () => {
   fx.env = { GOLEMS_HEAVY_MAX_LOAD: "1000" };
   git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), "HEAD");
   git(fx.repo, "commit", "--allow-empty", "-qm", "next pin");
+  git(fx.repo, "push", "-q", "origin", "HEAD:master");
   const sha = git(fx.repo, "rev-parse", "HEAD");
   const hooks = path.join(fx.root, "checkout-hooks");
   mkdirSync(hooks);
@@ -1646,6 +1749,7 @@ for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
     const testFile = path.join(fx.repo, "scripts/tests/test_codex_policy_hook.py");
     writeFileSync(testFile, `import os, py_compile\nfrom pathlib import Path\ndef test_concurrent_cache():\n    live=Path(os.environ['HOME']).parent/'golems/.worktrees/hooks-live'\n    cache=live/'skills/golem-powers/demo-gate/hooks/__pycache__'\n    assert not cache.exists(), 'pre-gate purge missing'\n    py_compile.compile(str(live/'skills/golem-powers/demo-gate/hooks/demo-gate.py'), doraise=True)\n    assert cache.exists()\n`);
     git(fx.repo, "add", testFile); git(fx.repo, "commit", "-qm", "gate cache writer");
+    if (mode === "new-sha" || mode === "gate-refused") git(fx.repo, "push", "-q", "origin", "HEAD:master");
     const next = git(fx.repo, "rev-parse", "HEAD");
     // Keep and same-sha still exercise a concurrent write through the private stage.
     const privateRoot = path.join(fx.repo, "docs.local/private-guard-suites");
@@ -1658,8 +1762,10 @@ for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
     if (mode === "new-sha") { m.fixtures.pop(); m.expectedCases--; writeFileSync(path.join(privateRoot, "manifest.json"), JSON.stringify(m)); }
     const current = git(live(fx), "rev-parse", "HEAD");
     const result = run(fx, ...(mode === "keep" ? [] : ["--update", mode === "same-sha" ? current : next]), "--apply");
-    if (mode === "gate-refused") expect(result.status).not.toBe(0);
-    else expect(result.status).toBe(0);
+    if (mode === "gate-refused") {
+      expect(result.status).not.toBe(0);
+      expect(result.out).toContain("private regression gate refused");
+    } else expect(result.status).toBe(0);
     expect(existsSync(cache)).toBe(false);
     expect(git(live(fx), "rev-parse", "HEAD")).toBe(mode === "new-sha" ? next : current);
   });

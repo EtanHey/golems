@@ -120,7 +120,7 @@ function context(o, sha) {
   }
   const entries = hosts?.[o.host];
   if (!Array.isArray(entries)) die(`manifest ${o.manifest ?? sha} has no host "${o.host}"`);
-  const hooksDir = path.join(homedir(), ".claude", "hooks");
+  const hooksDir = checkoutHooksDir();
   const live = path.join(o.repo, ".worktrees", "hooks-live");
   const settingsPath = path.join(homedir(), ".claude", "settings.json");
   const { hookNode, cloneRoot } = resolveCheckoutNode(entries, hooksDir, settingsPath, o);
@@ -318,12 +318,36 @@ function liveHead(live) {
   return git(live, "rev-parse", "HEAD");
 }
 
+const checkoutHooksDir = () => path.join(homedir(), ".claude", "hooks");
+const pinRecord = () => path.join(checkoutHooksDir(), "golems-hooks-live.sha");
+const recordedPin = () => existsSync(pinRecord()) ? readFileSync(pinRecord(), "utf8").trim() : null;
+
+function checkPin(o, live, sha) {
+  const recorded = o.update ? null : recordedPin();
+  let problem;
+  if (recorded !== null && recorded !== sha) {
+    problem = `hooks-live HEAD ${sha} is not the recorded pin ${recorded}; inspect ${live} or run --update`;
+  } else if (gitProcess(o.repo, ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/master"]).status !== 0) {
+    problem = `${o.update ? "update target" : "hooks-live HEAD"} ${sha} is not on origin/master; inspect ${live} or run --update`;
+  }
+  if (!problem) return;
+  if (o.apply) die(`REFUSED: ${problem}`);
+  console.log(`WARN ${problem}; --apply will refuse.`);
+}
+
 function selectedPin(o, live) {
   const current = liveHead(live);
-  if (current && (!o.update || o.status)) return current;
-  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin", "master");
+  if (current && (!o.update || o.status)) {
+    if (!o.status && !o.restoreLive) checkPin(o, live, current);
+    return current;
+  }
+  const explicit = !o.status && o.update && o.update !== "origin/master";
+  // A narrow fetch configuration may otherwise leave origin/master stale.
+  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin",
+    explicit ? "+refs/heads/master:refs/remotes/origin/master" : "master");
   const sha = git(o.repo, "rev-parse", "--verify", `${o.status ? "origin/master" : o.update ?? "origin/master"}^{commit}`);
   if (!sha) die(`cannot resolve selected hook pin in ${o.repo}`);
+  if (explicit) checkPin(o, live, sha);
   return sha;
 }
 function pinLive(o, live, sha, dirs = []) {
@@ -457,9 +481,6 @@ function treeIntegrity(ctx, head) {
   return problems;
 }
 
-// The recorded pin lets --status notice a hooks-live HEAD moved outside --apply.
-const pinRecord = (ctx) => path.join(ctx.hooksDir, "golems-hooks-live.sha");
-
 function relock(repo, live) {
   gitProcess(repo, ["worktree", "unlock", live]);
   mustGit(repo, "worktree", "lock", "--reason", LOCK_REASON, live);
@@ -576,7 +597,7 @@ async function install(o) {
   console.log(`private regression gate: python3 ${gateArgs.join(" ")}; suites=${o.repo}/docs.local/private-guard-suites`);
   // Never adopt a moved HEAD during --restore-live (#656, #665).
   if (o.restoreLive && liveHead(ctx.live)) {
-    const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
+    const recorded = recordedPin();
     const head = liveHead(ctx.live);
     if (head !== recorded) {
       die(`refusing --restore-live: hooks-live HEAD ${head} is not the recorded pin ${recorded ?? "(none recorded)"}; inspect ${ctx.live} (it may have been tampered with)`);
@@ -650,7 +671,7 @@ async function install(o) {
     else if (state !== "missing") unlinkSync(e.at);
   }
   for (const name of dangling) unlinkSync(path.join(ctx.hooksDir, name));
-  writeFileSync(pinRecord(ctx), `${sha}\n`);
+  writeFileSync(pinRecord(), `${sha}\n`);
   for (const e of ctx.golems) {
     const state = linkState(e.at, e.to);
     if (state === "ok") continue;
@@ -737,7 +758,7 @@ async function status(o) {
       bad = true;
       console.log("hooks-live HEAD is not on origin/master");
     }
-    const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
+    const recorded = recordedPin();
     if (recorded !== current) {
       bad = true;
       console.log(`hooks-live HEAD ${recorded ? `!= recorded pin ${recorded}` : "has no recorded pin (re-run --apply)"}`);
