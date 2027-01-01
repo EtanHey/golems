@@ -150,6 +150,8 @@ def bounded_run(command, timeout, limit=OUTPUT_BYTE_LIMIT):
 
 def roles_file():
     """standards/model-roles.json without git: the installed release (~/.golems/releases/<tag>) is no checkout."""
+    if 'GOLEMS_MODEL_ROLES_ROOT' in os.environ:
+        return Path(os.environ['GOLEMS_MODEL_ROLES_ROOT']) / 'standards/model-roles.json'
     # AIDEV-NOTE: w70 2026-11-12 — `git rev-parse` here failed with exit 128 from every installed release,
     # killing the gatherer route and pushing seats to read frames themselves. Never reintroduce a git probe.
     here = Path(__file__).resolve()
