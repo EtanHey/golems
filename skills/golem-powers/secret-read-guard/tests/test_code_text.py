@@ -44,6 +44,29 @@ def test_named_python(world):
     assert verdict(proc) == "allow", why(proc)
 
 
+ROUTES = """option('--paths', 'Examples: "app/*", "app/**/page.tsx", "app/**,!app/[slug]/**", "app/[a]/[b]/**".')"""
+
+
+@pytest.mark.parametrize("command", ["node tool.js start", "(cd samples && exec node ../tool.js start) &"])
+def test_route_pattern_in_a_started_program(world, command):
+    (world["repo"] / "samples").mkdir()
+    (world["repo"] / "tool.js").write_text(ROUTES)
+    proc = bash(world, command)
+    assert verdict(proc) == "allow", why(proc)
+
+
+@pytest.mark.parametrize("pattern", [
+    "/**", "{home}/.claude/[p]rojects/**", "{home}/.claude/project[s]/**", "{base}/hom[e]/**", "{base}/[a-z]/../**",
+    "../hom[e]/**", "../[x]/../home/.claude/**", "$x[0]/**", "${x[0]}/**", "]/**", "a]/**", "+[x]/**", "[x]/**",
+    "/.claud[e]/**", "/project[s]/**", ".claud[e]/**", "a/.claud[e]/**", "a/../hom[e]/**", "a[b]/../**",
+])
+def test_bracket_pattern_near_sessions_stays_refused(world, pattern):
+    for name in ("home", "base"):
+        pattern = pattern.replace("{" + name + "}", str(world[name]))
+    (world["repo"] / "tool.js").write_text(f"glob(`{pattern}`)")
+    assert verdict(bash(world, "node tool.js")) == "deny"
+
+
 INLINE = """python3 -c 'print("/** title */")'"""
 DOC = document("print('/** title */')")
 SCRIPT = "python3 tool.py"
