@@ -168,7 +168,8 @@
   "overlaps": {
     "run_by_more_than_one_command": [
       "scripts/tests/boundary-prepush.test.mjs",
-      "scripts/tests/boundary-upstream.test.mjs"
+      "scripts/tests/boundary-upstream.test.mjs",
+      "scripts/tests/install-hooks.test.mjs"
     ],
     "named_and_collected_by_run_skill_tests": [
       "scripts/tests/test_agent_browser.py",

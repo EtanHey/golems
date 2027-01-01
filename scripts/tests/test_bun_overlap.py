@@ -85,10 +85,10 @@ if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
     assert f"checks: units=2 lanes={cores} " in result.stdout
     if cores == 1:
         assert (tmp_path / "events").read_text().splitlines() == [
-            "hooks-begin", "hooks-end", "rest-begin", "rest-end"]
+            "rest-begin", "rest-end", "hooks-begin", "hooks-end"]
     paths = []
     for side in ("hooks", "rest"):
-        unit = "install-hooks" if side == "hooks" else "release-hooks"
+        unit = "install-hooks-1" if side == "hooks" else "release-hooks"
         assert f"=== {unit} ===\n{side}-begin\n{side}-end\n" in result.stdout
         assert (f"FAIL {unit}: exit 17" in result.stderr) == (failure in (side, "both"))
         locations = set((tmp_path / f"{side}.paths").read_text().splitlines())
@@ -123,7 +123,7 @@ with open("child.lock", "w") as lock:
         text=True, capture_output=True, timeout=60,
     )
     assert result.returncode == 1, result
-    units = {"hooks": "install-hooks", "rest": "release-hooks"}
+    units = {"hooks": "install-hooks-1", "rest": "release-hooks"}
     assert f"FAIL {units[hung]}: timed out after 12s" in result.stderr
     assert f"=== {units[hung]} ===\nstarting\nchild waiting\n" in result.stdout
     assert f"=== {units[peer]} ===\nfinished\n" in result.stdout
