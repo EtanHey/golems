@@ -234,6 +234,11 @@ _QW_EXEC = re.compile(r"\b(\w+)\s*\(?\s*qw\s*([{(\[<]|[^\w\s{(\[<])")
 # a non-literal element of an inline-code argv list).
 RUNTIME_WORD = "__secret_guard_run_time_word__"
 PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
+# `app/[slug]/**`: PATHLIKE cuts at the brackets, and the `/**` left over reads
+# as the whole disk. Only a relative word below a plainly named folder counts: a
+# `$` or `}` before the bracket, a leading `/` or wildcard, or a part that starts
+# with a dot keeps the cut reading.
+_BRACKET_WORD = re.compile(r"(?<![^\s'\"`,!])[\w@][\w.@-]*/[\w.@*/-]*(?:\[[\w.-]+\][\w.@*/-]*)+(?![^\s'\"`,;)])")
 # Block-comment delimiters in JavaScript/TypeScript code (JSDoc `/** text */`).
 # As a path each reads as a glob under `/` or the shell's folder. Only these
 # four, only where a JS lexer finds a real block comment, and only for a JS
@@ -1806,12 +1811,20 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
         if len(program) <= SCRIPT_CAP and not _names_protected(ctx, program):
             text = text[:offset] + documentation_text(program) + text[offset + len(program):]
     comments = _js_block_comments(text) if js else None
+    words = _BRACKET_WORD.finditer(text)
+    word = next(words, None)
     for match in PATHLIKE.finditer(text):
         token = match.group(0).rstrip(".,")
         if _comment_delimiter(comments, match.start(), token):
             continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
+            while word and word.end() <= match.start():
+                word = next(words, None)
+            if reason and token[0] == "/" and word and word.start() < match.start() and "/." not in word.group(0):
+                # Code can join it to the folder that holds the session folders, too.
+                places = [*cwds, *map(os.path.dirname, s.private_paths.values())]
+                reason = _private_paths_reason(ctx, word.group(0), places, "inline code: " + word.group(0))
             # Documentation masking replaces characters with spaces at the same offsets.
             if reason and not (offsets_valid and _divides_numbers(
                     ctx, code, match.start(), token, literals_only=text != code)):
