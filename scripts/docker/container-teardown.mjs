@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const combined = errors => new AggregateError(errors, errors.map(error => error.message).join('; '), { cause: errors[0] });
@@ -187,7 +187,13 @@ export function createLifecycle(selector, { env = process.env, cwd = process.cwd
   return { preflight, protect, teardown, run };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     const [action, selector, separator, ...argv] = process.argv.slice(2);
     if (!['run', 'preflight', 'protect', 'teardown'].includes(action) ||

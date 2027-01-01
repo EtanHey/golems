@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
+import { realpathSync, readFileSync, readdirSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export const REPO = fileURLToPath(new URL('../../', import.meta.url));
 export const readJSON = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -99,7 +99,13 @@ export function lint(root, config, allow) {
   }
   return result;
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     const config = loadConfig();
     const allow = process.argv.includes('--report-only') ? [] : readJSON(join(REPO, 'scripts/ci/model-role-allowlist.json')).exclusions;

@@ -19,7 +19,7 @@
 // be a regular file; a linked, unreadable or odd one is reported as unavailable
 // and the rest is still counted. Whenever a ledger is missing or unavailable,
 // the table and --total say "incomplete" on stdout.
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { realpathSync, closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -280,6 +280,12 @@ function main() {
   } else process.stdout.write(formatTable(days, status));
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try { main(); } catch (e) { process.stderr.write(`refusal-count: ${e.message}\n`); process.exit(2); }
 }
