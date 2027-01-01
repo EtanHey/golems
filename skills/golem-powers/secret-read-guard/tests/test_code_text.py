@@ -59,6 +59,7 @@ def test_route_pattern_in_a_started_program(world, command):
     "/**", "{home}/.claude/[p]rojects/**", "{home}/.claude/project[s]/**", "{base}/hom[e]/**", "{base}/[a-z]/../**",
     "../hom[e]/**", "../[x]/../home/.claude/**", "$x[0]/**", "${x[0]}/**", "]/**", "a]/**", "+[x]/**", "[x]/**",
     "/.claud[e]/**", "/project[s]/**", ".claud[e]/**", "a/.claud[e]/**", "a/../hom[e]/**", "a[b]/../**",
+    "*[s]/**", "**/[x]/**", "project[s]/**", "projects/[x]/**", "sessions/a/[x]/**",
 ])
 def test_bracket_pattern_near_sessions_stays_refused(world, pattern):
     for name in ("home", "base"):
