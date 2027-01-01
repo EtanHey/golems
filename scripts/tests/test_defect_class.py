@@ -112,6 +112,7 @@ class DefectClass(unittest.TestCase):
         gh = self.dir / 'gh'
         gh.write_text('#!/bin/sh\necho "$*" >> calls.log\ncase "$*" in\n'
                       '  *"pr view "*) cat pr.json ;;\n'
+                      '  "api -H Accept: application/vnd.github.diff repos/EtanHey/golems/pulls/1820") cat pr.diff ;;\n'
                       '  "api repos/"*"/pulls/"*"/files?"*) cat files.json ;;\n  *) exit 1 ;;\nesac\n')
         gh.chmod(0o755)
         self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{node_path()}'}
@@ -191,6 +192,51 @@ class DefectClass(unittest.TestCase):
     def test_fix_pr_with_section_is_ready(self):
         lines = self.assertReady(body=SECTION, branch='fix/thing')
         self.assertIn('OK defect-class', lines)
+
+    def diff_calls(self):
+        return (self.dir / 'calls.log').read_text().count('application/vnd.github.diff')
+
+    ESCAPE = '\\' + 'u001b'  # In two pieces, so that gh leaves this file's own patch as it is.
+
+    def escape_case(self, name='scripts/tests/test_a.py', head=ESCAPE, diff=ESCAPE, copies=1):
+        row = dict(filename=name, status='modified', additions=2, patch=TEST_PATCH.replace('context', r'# \^['))
+        source = f'# {head}\ndef test_second_caller():\ndef test_empty_input():'
+        if diff is not None:
+            a, b = json.dumps('a/' + name), json.dumps('b/' + name)
+            hunk = TEST_PATCH.replace('context', '# ' + diff)
+            section = f'diff --git {a} {b}\n--- {a}\n+++ {b}\n{hunk}\n'
+            (self.dir / 'pr.diff').write_text(section * copies + 'diff --git a/x b/x\nold mode 100644\nnew mode 100755\n')
+        return dict(body=SECTION, branch='fix/thing', files=[row], sources={quote(name): source})
+
+    def test_exact_patch_spelled_escape(self):
+        self.assertReady(**self.escape_case())
+        self.assertEqual(self.diff_calls(), 1)
+
+    def test_exact_patch_quoted_path(self):
+        self.assertReady(**self.escape_case('scripts/space "here"/test_a.py'))
+
+    def test_exact_patch_real_mismatch(self):
+        self.assertBlocked('Variant tests: cannot verify scripts/tests/test_a.py (line 1 does not match the head)',
+                           **self.escape_case(head='different'))
+        self.assertEqual(self.diff_calls(), 1)
+
+    def test_exact_patch_failed_request(self):
+        self.assertBlocked('Variant tests: cannot verify scripts/tests/test_a.py (line 1 does not match the head)',
+                           **self.escape_case(diff=None))
+        self.assertEqual(self.diff_calls(), 1)
+
+    def test_exact_patch_missing_or_duplicate(self):
+        for copies in (0, 2):
+            with self.subTest(copies=copies):
+                self.assertBlocked('Variant tests: cannot verify scripts/tests/test_a.py (line 1 does not match the head)',
+                                   **self.escape_case(copies=copies))
+
+    def test_exact_patch_literal_caret(self):
+        self.assertReady(**self.escape_case(head=r'\^[', diff=r'\^['))
+
+    def test_exact_patch_ordinary_needs_no_diff(self):
+        self.assertReady(body=SECTION, branch='fix/thing')
+        self.assertEqual(self.diff_calls(), 0)
 
     def test_untouched_prs(self):
         for kwargs in (dict(branch='feat/thing'), dict(branch='docs/thing'), dict(title='Make the fix button blue'),
