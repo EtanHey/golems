@@ -101,7 +101,7 @@ export function contentRules() {
     ['hugging-face', /(?<![A-Za-z0-9_])hf_[A-Za-z]{34}(?![A-Za-z0-9])/],
     ['npm', /(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/],
     ['resend', /(?<![A-Za-z0-9_])re_[A-Za-z0-9]{8}_[A-Za-z0-9]{24}(?![A-Za-z0-9])/],
-    ['telegram-bot', /(?<![A-Za-z0-9_])\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
+    ['telegram-bot', /(?<![A-Za-z0-9_])(?:[Bb][Oo][Tt])?\d{8,10}:AA[A-Za-z0-9_-]{33}(?![A-Za-z0-9_-])/],
     ['1password-service', /(?<![A-Za-z0-9_])ops_eyJ[A-Za-z0-9_-]{60,}/],
     ['openai', /(?<![A-Za-z0-9_-])sk-(?:proj-)?[A-Za-z0-9_-]{20,}/],
     ['aws', /(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}/],

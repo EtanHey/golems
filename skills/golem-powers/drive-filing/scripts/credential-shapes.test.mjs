@@ -150,6 +150,14 @@ const forms = [
   ['npm', 'np' + 'm_', mixed(36)], ['resend', 'r' + 'e_', mixed(8) + '_' + mixed(24)], ['telegram-bot', '8123456789' + ':AA', mixed(33)],
   ['1password-service', 'op' + 's_eyJ', mixed(90)],
 ];
+test('Telegram API paths accept only a separate bot prefix', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  const key = '8123456789' + ':AA' + mixed(33);
+  for (const prefix of ['bot', 'BoT', 'BOT', 'robot', 'x', 'bot1', '1']) {
+    const url = 'https://api.telegram.org/' + prefix + key + '/getMe';
+    expect((await scanData(Buffer.from(url))).shapes).toEqual(/^bot$/i.test(prefix) ? ['telegram-bot'] : []);
+  }
+});
 test.each(forms)('a %s key alone in a text holds under its own name', async (rule, start, rest) => {
   const { scanData } = await import('./scan-content.mjs');
   for (const text of [`see ${start}${rest} here`, `"${start}${rest}"`, `${start}${rest}`]) expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual([rule]);
