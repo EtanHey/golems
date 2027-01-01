@@ -6,12 +6,14 @@ Installed as a symlink into hooks-live, it must resolve git_safety next to its
 real path and ignore whatever the main checkout holds.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
 import os
 import signal
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -390,34 +392,36 @@ def _run_copied_hook(hook, launcher, cwd, env, command):
 
 
 def test_wrapper_depth_matrix_blocks_through_copied_hook_and_fail_open_launcher(tmp_path):
-    guardian, hook, launcher, other_cwd, env = _copied_hook(tmp_path)
     broad_kinds = ("sudo", "nice", "xargs", "find-exec", "mixed")
     boundary_kinds = (
         "env", "env-unset", "time-posix", "command", "exec", "nohup",
         "builtin", "env-split",
     )
+
+    def check_case(case):
+        kind, depth, tail = case
+        command = _nested_wrapper(kind, depth, tail)
+        with tempfile.TemporaryDirectory(dir=tmp_path) as scratch:
+            guardian, hook, launcher, other_cwd, env = _copied_hook(Path(scratch))
+            result = _run_copied_hook(hook, launcher, other_cwd, env, command)
+            assert not (guardian / "git_safety_impl" / "__pycache__").exists(), case
+        should_block = tail != "echo safe" or depth > 64
+        assert result.returncode == (2 if should_block else 0), (
+            kind, depth, tail, result.stdout, result.stderr
+        )
+        if depth > 64:
+            reason = json.loads(result.stdout)["reason"]
+            assert "(a destructive operation)" in reason, case
+        assert "golems-fail-open" not in result.stderr, case
+
+    cases = []
     for kind in (*broad_kinds, *boundary_kinds):
         depths = (63, 64, 65, 500, 1000, 5000) if kind in broad_kinds else (64, 65)
         for depth in depths:
             for tail in ("rm -rf /", "git push --force origin main", "echo safe"):
-                command = _nested_wrapper(kind, depth, tail)
-                result = subprocess.run(
-                    ["python3", str(launcher), str(hook)], cwd=other_cwd, env=env,
-                    input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "session_id": "t"}),
-                    text=True, capture_output=True, check=False,
-                )
-                should_block = tail != "echo safe" or depth > 64
-                assert result.returncode == (2 if should_block else 0), (
-                    kind, depth, tail, result.stdout, result.stderr
-                )
-                if depth > 64:
-                    reason = json.loads(result.stdout)["reason"]
-                    if len(command.encode("utf-8")) > 32 * 1024:
-                        assert "(a destructive operation)" in reason
-                    else:
-                        assert "(a destructive operation)" in reason
-                assert "golems-fail-open" not in result.stderr
-    assert not (guardian / "git_safety_impl" / "__pycache__").exists()
+                cases.append((kind, depth, tail))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(check_case, cases))
 
 
 def test_policy_error_blocks_value_free_through_fail_open_launcher(tmp_path):

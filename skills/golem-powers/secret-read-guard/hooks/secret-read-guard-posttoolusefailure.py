@@ -11,4 +11,5 @@ sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != _HERE] + [_HE
 import runpy
 
 if __name__ == "__main__":
-    runpy.run_path(os.path.join(_HERE, "secret-read-guard-posttooluse.py"), run_name="__main__")
+    hook = runpy.run_path(os.path.join(_HERE, "secret-read-guard-posttooluse.py"))
+    sys.exit(hook["main"]("PostToolUseFailure"))

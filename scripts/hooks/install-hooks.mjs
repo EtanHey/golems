@@ -8,7 +8,7 @@
 // to preserve shared imports. Leave external scripts alone, wrapping only as declared.
 // Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -22,6 +22,8 @@ import { isDeepStrictEqual } from "node:util";
 import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
+import { die, gitProcess, git, mustGit, createBackup, moveAside } from "./install-basics.mjs";
+import { checkoutHooksDir, pinRecord, recordedPin, checkPin } from "./hook-pin.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython, resolveCheckoutNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
 
@@ -32,7 +34,6 @@ export const E1_DELETED = [
 ];
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const WRAPPER_SRC = path.join(here, "fail-open.py");
 const LOCK_REASON = "GO-5 pinned hook source; move only with scripts/hooks/install-hooks.sh --update";
 // Protocol 2 = --budget watchdog (#656 R1 F2); an older launcher would read --budget as the hook path.
 const supportsFailClosed = (bytes) => /^FAIL_CLOSED_PROTOCOL = 2\b/m.test(bytes.toString());
@@ -42,27 +43,6 @@ export { REPAIR_REASON, failClosedCommand, permissionGuardCommand };
 // The interpreter a registered launcher command runs, guarded or not.
 const commandPython = (command) => /(?:^|\s)(\S+)(?: -[A-Za-z]+)* \S*golems-fail-open\.py/
   .exec(String(command).replace(/'|\$\(/g, " "))?.[1] ?? String(command).split(" ")[0];
-
-function die(message, code = 1) {
-  process.stderr.write(`install-hooks: ${message}\n`);
-  process.exit(code);
-}
-
-function gitProcess(cwd, args, options = {}) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
-  return spawnSync("git", ["--no-optional-locks", "-C", cwd, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
-    "--no-replace-objects", ...args], { encoding: "utf8", ...options, env });
-}
-function git(cwd, ...args) {
-  const r = gitProcess(cwd, args);
-  return r.status === 0 ? r.stdout.trim() : null;
-}
-
-function mustGit(cwd, ...args) {
-  const r = gitProcess(cwd, args);
-  if (r.status !== 0) die(`git ${args.join(" ")} failed: ${r.stderr.trim()}`);
-  return r.stdout.trim();
-}
 
 function parseArgs(argv) {
   const o = { apply: false, status: false, update: null, host: null,
@@ -84,12 +64,15 @@ function parseArgs(argv) {
   return o;
 }
 
-function stamp() {
-  return new Date().toISOString().replace(/[:.]/g, "").replace("T", "-").slice(0, 17);
-}
-
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
 const tried = (o) => (o.python ? [o.python] : [...HOOK_PYTHON_CANDIDATES, "PATH python3"]).join(", ");
+
+function pinnedLauncher(repo, sha) {
+  const file = "scripts/hooks/fail-open.py";
+  const result = gitProcess(repo, ["show", `${sha}:${file}`], { encoding: null });
+  if (result.status !== 0) die(`cannot read pinned launcher ${file} at ${sha}`);
+  return result.stdout;
+}
 
 function context(o, sha) {
   const retiredHooks = retiredHookNames(git(o.repo, "show", sha + ":" + retiredList));
@@ -120,7 +103,7 @@ function context(o, sha) {
   }
   const entries = hosts?.[o.host];
   if (!Array.isArray(entries)) die(`manifest ${o.manifest ?? sha} has no host "${o.host}"`);
-  const hooksDir = path.join(homedir(), ".claude", "hooks");
+  const hooksDir = checkoutHooksDir();
   const live = path.join(o.repo, ".worktrees", "hooks-live");
   const settingsPath = path.join(homedir(), ".claude", "settings.json");
   const { hookNode, cloneRoot } = resolveCheckoutNode(entries, hooksDir, settingsPath, o);
@@ -320,10 +303,20 @@ function liveHead(live) {
 
 function selectedPin(o, live) {
   const current = liveHead(live);
-  if (current && (!o.update || o.status)) return current;
-  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin", "master");
+  if (current && (!o.update || o.status)) {
+    if (!o.status && !o.restoreLive) checkPin(o, live, current);
+    return current;
+  }
+  const explicit = !o.status && o.update && o.update !== "origin/master";
+  // A narrow fetch configuration may otherwise leave origin/master stale.
+  if (o.apply && !o.status) mustGit(o.repo, "fetch", "-q", "origin",
+    explicit ? "+refs/heads/master:refs/remotes/origin/master" : "master");
   const sha = git(o.repo, "rev-parse", "--verify", `${o.status ? "origin/master" : o.update ?? "origin/master"}^{commit}`);
   if (!sha) die(`cannot resolve selected hook pin in ${o.repo}`);
+  if (!o.apply && !o.status && o.update === "origin/master") {
+    console.log(`dry-run: ${sha} is origin/master from the last fetch. --apply fetches first and may select a newer commit.`);
+  }
+  if (explicit) checkPin(o, live, sha);
   return sha;
 }
 function pinLive(o, live, sha, dirs = []) {
@@ -338,9 +331,8 @@ function pinLive(o, live, sha, dirs = []) {
   }
   if (!current) {
     if (spawnSync("python3", [path.join(here, "../repogolem/worktree-disk-floor.py"), live], { stdio: "inherit" }).status !== 0) die("worktree creation refused: disk floor");
-    if (existsSync(live)) {
-      const aside = `${live}.bak-${stamp()}`;
-      renameSync(live, aside);
+    if (lstatSync(live, { throwIfNoEntry: false })) { // also a link to a removed release
+      const aside = moveAside(live);
       console.log(`hooks-live: not a worktree; moved aside to ${aside}`);
     }
     // A registration of this path may survive (missing, maybe locked). Unlock
@@ -457,9 +449,6 @@ function treeIntegrity(ctx, head) {
   return problems;
 }
 
-// The recorded pin lets --status notice a hooks-live HEAD moved outside --apply.
-const pinRecord = (ctx) => path.join(ctx.hooksDir, "golems-hooks-live.sha");
-
 function relock(repo, live) {
   gitProcess(repo, ["worktree", "unlock", live]);
   mustGit(repo, "worktree", "lock", "--reason", LOCK_REASON, live);
@@ -554,8 +543,9 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: missing=${linkCatalog(false)}`);
   // Read/validate the immutable selected manifest before creating or moving the pin.
   const ctx = context(o, sha);
-  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(readFileSync(WRAPPER_SRC))) {
-    die("REFUSED: source launcher lacks fail-closed protocol; update the installer checkout before applying");
+  const source = pinnedLauncher(o.repo, sha);
+  if (ctx.golems.some((e) => e.command.includes("--fail-closed")) && !supportsFailClosed(source)) {
+    die("REFUSED: pinned launcher lacks fail-closed protocol; select a compatible pin before applying");
   }
   console.log(`hook python: ${ctx.hookPython.python} (${ctx.hookPython.version})`);
   const settings = readSettings(ctx.settingsPath);
@@ -576,7 +566,7 @@ async function install(o) {
   console.log(`private regression gate: python3 ${gateArgs.join(" ")}; suites=${o.repo}/docs.local/private-guard-suites`);
   // Never adopt a moved HEAD during --restore-live (#656, #665).
   if (o.restoreLive && liveHead(ctx.live)) {
-    const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
+    const recorded = recordedPin();
     const head = liveHead(ctx.live);
     if (head !== recorded) {
       die(`refusing --restore-live: hooks-live HEAD ${head} is not the recorded pin ${recorded ?? "(none recorded)"}; inspect ${ctx.live} (it may have been tampered with)`);
@@ -640,30 +630,29 @@ async function install(o) {
   if (catalogLinks) console.log(`catalog skills: linked=${linkCatalog(true)}`);
   mkdirSync(ctx.hooksDir, { recursive: true });
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(readFileSync(WRAPPER_SRC))) {
-    copyFileSync(WRAPPER_SRC, wrapper);
+  if (!existsSync(wrapper) || !readFileSync(wrapper).equals(source)) {
+    writeFileSync(wrapper, source);
     chmodSync(wrapper, 0o755);
   }
   for (const e of refused) {
     const state = linkState(e.at, e.to);
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
   }
   for (const name of dangling) unlinkSync(path.join(ctx.hooksDir, name));
-  writeFileSync(pinRecord(ctx), `${sha}\n`);
+  writeFileSync(pinRecord(), `${sha}\n`);
   for (const e of ctx.golems) {
     const state = linkState(e.at, e.to);
     if (state === "ok") continue;
-    if (state === "copy(not link)") renameSync(e.at, `${e.at}.bak-${stamp()}`);
+    if (state === "copy(not link)") moveAside(e.at);
     else if (state !== "missing") unlinkSync(e.at);
     mkdirSync(path.dirname(e.at), { recursive: true });
     symlinkSync(e.to, e.at);
   }
   if (changed) {
     if (settings.text) {
-      let bak = `${ctx.settingsPath}.bak-${new Date().toISOString().slice(0, 10)}-hooks`;
-      if (existsSync(bak)) bak = `${ctx.settingsPath}.bak-${stamp()}-hooks`;
-      writeFileSync(bak, settings.text, { mode: settings.mode });
+      const bak = createBackup(ctx.settingsPath, "-hooks", at =>
+        writeFileSync(at, settings.text, { mode: settings.mode, flag: "wx" }));
       chmodSync(bak, settings.mode);
       console.log(`backup: ${bak}`);
     }
@@ -737,7 +726,7 @@ async function status(o) {
       bad = true;
       console.log("hooks-live HEAD is not on origin/master");
     }
-    const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
+    const recorded = recordedPin();
     if (recorded !== current) {
       bad = true;
       console.log(`hooks-live HEAD ${recorded ? `!= recorded pin ${recorded}` : "has no recorded pin (re-run --apply)"}`);
@@ -764,7 +753,7 @@ async function status(o) {
   } else if (codexStatus(ctx.codex)) bad = true;
   for (const gate of ctx.codex?.refused ?? []) console.log(`codex ${gate} refused(unpinned)`);
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
-  const source = readFileSync(WRAPPER_SRC);
+  const source = pinnedLauncher(o.repo, sha);
   const wrapperState = !existsSync(wrapper) ? "dangling" : readFileSync(wrapper).equals(source) ? "ok" : "stale";
   const managed = [...ctx.golems, ...ctx.wrapped];
   for (const e of ctx.entries) {

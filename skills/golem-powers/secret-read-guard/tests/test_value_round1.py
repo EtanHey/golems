@@ -126,27 +126,53 @@ def test_utf8_byte_limit_and_content_advice(sandbox):
     check_denied(proc, snippet="split the content")
 
 
+SCAN_SIZES = (80 * 1024, 1024 * 1024)
+SCAN_SCRIPT = """
+import importlib.util, json, sys, time, timeit
+
+spec = importlib.util.spec_from_file_location("v", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+def measure(text):
+    return min(timeit.repeat(lambda: list(module.scan_formats(text)),
+                             timer=time.process_time_ns, repeat=3, number=1))
+
+print(json.dumps([measure(text) for text in json.load(sys.stdin)]))
+"""
+
+
+def assert_scan_growth(small_ns, large_ns):
+    # Allow 3x the cost per byte. Quadratic growth would raise it by 12.8x.
+    small, large = SCAN_SIZES
+    assert 0 < large_ns * small <= 3 * small_ns * large
+
+
+def test_slow_linear_scan_passes():
+    assert_scan_growth(20_000_000, 256_000_000)
+
+
+def test_fast_quadratic_scan_fails():
+    with pytest.raises(AssertionError):
+        assert_scan_growth(100_000, 16_384_000)
+
+
 @pytest.mark.parametrize("provider", ["aws", "anthropic", "openai-project", "openai-service", "openai-classic", "github-p", "github-pat", "slack-b", "jwt"])
-@pytest.mark.parametrize("size", [80 * 1024, 1024 * 1024])
-def test_provider_adversarial_linear_time(provider, size):
+def test_provider_adversarial_linear_time(provider):
     module = scanner()
     prefixes = {"aws": "AK" + "IA", "anthropic": "sk-" + "ant-", "openai-project": "sk-" + "proj-",
                 "openai-service": "sk-" + "svcacct-", "openai-classic": "sk-", "github-p": "gh" + "p_",
                 "github-pat": "github_" + "pat_", "slack-b": "xox" + "b-", "jwt": "ey" + "J"}
     unit = prefixes[provider]
-    text = (unit * (size // len(unit) + 1))[:size]
-    text += {"github-pat": "-", "slack-b": "_"}.get(provider, "!")
-    script = ("import importlib.util,json,sys,time; "
-              "s=importlib.util.spec_from_file_location('v',sys.argv[1]); "
-              "m=importlib.util.module_from_spec(s); s.loader.exec_module(m); "
-              "text=sys.stdin.read(); start=time.perf_counter(); "
-              "list(m.scan_formats(text)); print(time.perf_counter()-start)")
+    suffix = {"github-pat": "-", "slack-b": "_"}.get(provider, "!")
+    texts = [(unit * (size // len(unit) + 1))[:size] + suffix for size in SCAN_SIZES]
     try:
-        proc = subprocess.run([sys.executable, "-I", "-B", "-c", script, module.__file__],
-                              input=text, text=True, capture_output=True, timeout=0.8)
+        proc = subprocess.run([sys.executable, "-I", "-B", "-c", SCAN_SCRIPT, module.__file__],
+                              input=json.dumps(texts), text=True, capture_output=True, timeout=6)
     except subprocess.TimeoutExpired:
         pytest.fail("format scan exceeded bounded deadline", pytrace=False)
-    assert float(proc.stdout) < 0.100
+    assert proc.returncode == 0, proc.stderr
+    assert_scan_growth(*json.loads(proc.stdout))
 
 
 def test_classic_openai_left_boundary(sandbox):

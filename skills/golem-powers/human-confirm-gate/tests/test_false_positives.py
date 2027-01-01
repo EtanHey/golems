@@ -2,6 +2,7 @@
 
 In-process and platform-independent: the decision mirrors the hook (any
 operation or inspection error denies without a token)."""
+from concurrent.futures import ProcessPoolExecutor
 import json
 import unittest
 from test_commands import ROOT  # puts hooks/ on sys.path
@@ -123,7 +124,12 @@ class FleetCorpus(unittest.TestCase):
     def test_real_fleet_shapes(self):
         rows = json.loads((ROOT / 'tests/fleet_commands.json').read_text())
         self.assertGreaterEqual(len(rows), 5000)
-        self.assertEqual([r['command'][:80] for r in rows if decide(r['command']) != r['expected']], [])
+        with ProcessPoolExecutor(max_workers=4) as pool:
+            answers = pool.map(decide, (row['command'] for row in rows), chunksize=32)
+            mismatches = [(index, row['command'][:80], row['expected'], answer)
+                          for index, (row, answer) in enumerate(zip(rows, answers, strict=True))
+                          if answer != row['expected']]
+        self.assertEqual(mismatches, [])
         denies = [r for r in rows if r['expected'] == 'deny']
         self.assertLessEqual(len(denies), len(rows) * 0.005)
         self.assertTrue(all(r.get('why') for r in denies))
