@@ -1,4 +1,4 @@
-"""Run the two longest workflow units with a recording Bun and two rendezvous files."""
+"""Run install-hooks-1 and release-hooks with a recording Bun and two rendezvous files."""
 import fcntl
 import json
 import os
@@ -38,7 +38,9 @@ def bun_step(tmp_path):
     _, runner, manifest = run.split()
     data = json.loads((ROOT / manifest).read_text())
     assert data["ownHome"] is True and data["timeoutSeconds"] == 900
-    data["units"] = sorted(data["units"], key=lambda u: -u["seconds"])[:2]
+    install, = [u for u in data["units"] if u["name"] == "install-hooks-1"]
+    release, = [u for u in data["units"] if u["name"] == "release-hooks"]
+    data["units"] = [dict(install, seconds=1), dict(release, seconds=2)]
     helper = "scripts/tests/lib/node-home.mjs"
     for path in (runner, helper, manifest, HOOKS, REST):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
