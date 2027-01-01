@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Block admin PR merges for VoiceLayer daemon changes without runtime proof."""
+"""Block PR merges for VoiceLayer daemon changes without runtime proof."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ import sys
 _HOOK_DIR = os.path.dirname(os.path.realpath(__file__))
 sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != _HOOK_DIR] + [_HOOK_DIR]
 
-import glob
 import json
 import os
 import shlex
@@ -51,8 +50,8 @@ def block(reason: str) -> None:
     sys.exit(2)
 
 
-def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False)
+def run(cmd: list[str], cwd: Path, timeout: int | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, cwd=str(cwd), text=True, capture_output=True, check=False, timeout=timeout)
 
 
 def repo_root(start: Path) -> Path | None:
@@ -68,7 +67,7 @@ def is_voicelayer_repo(root: Path) -> bool:
     The DAEMON_PREFIXES (esp. ``launchd/``) and several src/ names are generic
     dir/file names that also occur in other repos (e.g. mcplayer ships
     ``launchd/com.mcplayer.bus.plist``). Without this check the VoiceLayer F5
-    dictation gate false-fires on ANY repo's admin merge. Match via the git
+    dictation gate false-fires on ANY repo's merge. Match via the git
     remote so VoiceLayer worktrees (voicelayer-*) still gate correctly.
     """
     result = run(["git", "remote", "get-url", "origin"], root)
@@ -78,62 +77,71 @@ def is_voicelayer_repo(root: Path) -> bool:
     return root.name.lower().startswith("voicelayer")
 
 
-def is_admin_pr_merge(command: str) -> bool:
-    if "gh" not in command or "pr" not in command or "merge" not in command or "--admin" not in command:
-        return False
+def merge_commands(command: str, start: Path):
+    """Yield the working directory, repository and selector for each merge."""
+    if "gh" not in command or "merge" not in command:
+        return
+    separators = ";&|()\n"
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=separators)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
-        tokens = shlex.split(command)
+        tokens = list(lexer)
     except ValueError:
-        return False
-    for i in range(len(tokens) - 2):
-        if tokens[i] == "gh" and tokens[i + 1] == "pr" and tokens[i + 2] == "merge":
-            return "--admin" in tokens[i + 3 :]
-    return False
+        return
+
+    words = []
+    for token in [*tokens, ";"]:
+        if not token or token.strip(separators):
+            words.append(token)
+            continue
+        args, words = words, []
+        if len(args) == 2 and args[0] == "cd" and token.strip() == "&&":
+            directory = start / os.path.expanduser(args[1])
+            if directory.is_dir():
+                start = directory
+            continue
+
+        if not args or (args[0] in ("echo", "printf", "rg", "grep") and "--admin" not in args):
+            continue
+
+        target = os.environ.get("GH_REPO") or None  # gh reads it too
+        for i, word in enumerate(args):
+            if word.startswith("GH_REPO="):
+                target = word.split("=", 1)[1]
+            elif Path(word).name == "gh":
+                yield from merge_target(args[i + 1 :], start, target)
 
 
-def pr_selector(command: str) -> str | None:
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None
-    for i in range(len(tokens) - 2):
-        if tokens[i] == "gh" and tokens[i + 1] == "pr" and tokens[i + 2] == "merge":
-            skip_value = False
-            for token in tokens[i + 3 :]:
-                if skip_value:
-                    skip_value = False
-                    continue
-                if token == "--":
-                    return None
-                if token in ("--repo", "-R"):
-                    skip_value = True
-                    continue
-                if not token.startswith("-"):
-                    return token
-            return None
-    return None
-
-
-def explicit_repo(command: str) -> str | None:
-    """Return the --repo/-R value of the gh pr merge invocation, if any.
-
-    Without this, a cross-repo merge run from a VoiceLayer cwd resolves the
-    bare PR number against VoiceLayer and false-fires on an unrelated repo's
-    PR (2026-07-17: orchestrator#95 blocked on voicelayer#95's diff).
-    """
-    try:
-        tokens = shlex.split(command)
-    except ValueError:
-        return None
-    for i, token in enumerate(tokens):
-        if token in ("--repo", "-R") and i + 1 < len(tokens):
-            return tokens[i + 1]
-        if token.startswith("--repo="):
-            return token.split("=", 1)[1]
-    return None
+def merge_target(args: list[str], start: Path, target: str | None):
+    positional = []
+    options = iter(args)
+    for option in options:
+        if option in ("--help", "-h", "--disable-auto"):
+            return
+        if option in ("--repo", "-R"):
+            target = next(options, None)
+        elif option.startswith("--repo="):
+            target = option.split("=", 1)[1]
+        elif option.startswith("-R"):
+            target = option[2:].removeprefix("=")
+        elif option in (
+            "--match-head-commit", "--author-email", "-A", "--body", "-b",
+            "--body-file", "-F", "--subject", "-t",
+        ):
+            next(options, None)
+        elif option == "--":
+            positional.extend(options)
+        elif option != "}" and not option.startswith("-"):
+            positional.append(option)
+    if positional[:2] == ["pr", "merge"]:
+        yield start, target, positional[2] if len(positional) > 2 else None
 
 
 def daemon_path(path: str) -> bool:
+    if path.startswith("flow-bar/Tests/"):
+        return False
     if any(path.startswith(prefix) for prefix in DAEMON_PREFIXES):
         return True
     if path in DAEMON_EXACT:
@@ -173,10 +181,12 @@ def current_branch_changed_files(root: Path) -> list[str]:
 def pr_changed_files(root: Path, selector: str, target: str | None = None) -> tuple[list[str], str | None]:
     repo_args = ["--repo", target] if target else []
     try:
-        diff = run(["gh", "pr", "diff", selector, "--name-only", *repo_args], root)
-        view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid", *repo_args], root)
+        diff = run(["gh", "pr", "diff", selector, "--name-only", *repo_args], root, timeout=10)
+        view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid", *repo_args], root, timeout=10)
     except OSError:
         block("Cannot run gh to check the VoiceLayer PR. Verify the target before merging.")
+    except subprocess.TimeoutExpired:
+        block("GitHub did not answer within 10 seconds, so the VoiceLayer PR is not checked. Retry the merge.")
     if diff.returncode != 0 or view.returncode != 0 or not view.stdout.strip():
         if target:
             block(f"Cannot verify the diff and head of {target} PR {selector}. Retry before merging.")
@@ -187,15 +197,24 @@ def pr_changed_files(root: Path, selector: str, target: str | None = None) -> tu
 def has_runtime_artifact(root: Path, sha: str) -> bool:
     if not sha:
         return False
-    short = sha[:7]
-    verified_dir = root / ".verified"
-    candidates = glob.glob(str(verified_dir / f"verified-runtime-*-{short}.txt"))
-    candidates.extend(glob.glob(str(verified_dir / "verified-runtime-*.txt")))
+    try:
+        result = run(["git", "worktree", "list", "--porcelain", "-z"], root)
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
     marker = f"Verified-Runtime: {sha}"
-    for candidate in candidates:
+    for field in result.stdout.split("\0"):
+        if not field.startswith("worktree "):
+            continue
+        verified = Path(field.removeprefix("worktree ")) / ".verified"
         try:
-            if marker in Path(candidate).read_text():
-                return True
+            for candidate in verified.glob("verified-runtime-*.txt"):
+                try:
+                    if marker in candidate.read_text():
+                        return True
+                except (OSError, UnicodeError):
+                    continue
         except OSError:
             continue
     return False
@@ -211,20 +230,21 @@ def main() -> None:
         allow()
 
     command = payload.get("tool_input", {}).get("command", "")
-    if not is_admin_pr_merge(command):
-        allow()
-
     start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    for cwd, target, selector in merge_commands(command, start):
+        check_merge(cwd, target, selector)
+    allow()
+
+
+def check_merge(start: Path, target_repo: str | None, selector: str | None) -> None:
     root = repo_root(start)
-    target_repo = explicit_repo(command)
-    selector = pr_selector(command)
     if target_repo:
         if target_repo.rsplit("/", 1)[-1].lower() != "voicelayer":
-            allow()
+            return
         if not selector:
             block(f"Specify the PR to verify for {target_repo} before merging.")
     elif root is None or not is_voicelayer_repo(root):
-        allow()
+        return
 
     if selector:
         files, sha = pr_changed_files(root or start, selector, target_repo)
@@ -233,25 +253,24 @@ def main() -> None:
 
     daemon_files = [path for path in files if daemon_path(path)]
     if not daemon_files:
-        allow()
+        return
 
     if root and sha and has_runtime_artifact(root, sha):
-        allow()
+        return
 
     daemon_list = "\n".join(f"  - {path}" for path in daemon_files[:20])
     expected = f"Verified-Runtime: {sha}" if sha else "Verified-Runtime: <head-sha>"
     block(
         "BLOCKED: NON-NEGOTIABLE DAEMON VERIFICATION GATE violated.\n\n"
-        "You attempted `gh pr merge --admin` for a branch/PR that touches VoiceLayer "
+        "You attempted `gh pr merge` for a branch/PR that touches VoiceLayer "
         "daemon/socket/MCP files without a matching runtime verification artifact.\n\n"
         f"Changed daemon files:\n{daemon_list}\n\n"
         "Required remediation:\n"
-        "1. Run `./scripts/voicelayer-verify.sh` from the VoiceLayer repo.\n"
-        "2. Rebuild/relaunch VoiceBar when prompted.\n"
-        "3. Press F5 in the real VoiceBar client, speak `verification test`, release, and confirm paste fired.\n"
-        f"4. Ensure `.verified/` contains an artifact with `{expected}`.\n"
-        "5. Add the same `Verified-Runtime: <sha>` line to the PR body before merging.\n\n"
-        "If you used --admin without the verify artifact, brain_store the violation immediately as an orc-correction."
+        "1. Run `./scripts/voicelayer-verify.sh --corpus` in the PR's own checkout. "
+        "It runs unattended in 2 to 3 minutes.\n"
+        f"2. Check that the proof in `.verified/` contains `{expected}`.\n"
+        f"3. Add `{expected}` to the PR body before merging.\n\n"
+        "If you merged without the verify artifact, brain_store the violation immediately as an orc-correction."
     )
 
 

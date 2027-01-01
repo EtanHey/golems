@@ -126,7 +126,7 @@ sh scripts/release/install.sh --from-file golems-2026.10.11-abcdef0.tar.gz --sum
 reach it through the authorized ratchet sync, `scripts/ratchet/live-rows.sh --sync-m1`,
 which calls `scripts/ratchet/sync-m1.py` (Etan #32; standards/ratchet.md § M1 sync).
 That path backs up the skill roots, verifies the assets, installs with
-`--from-file --sums --preserve-releases`, repoints the links and writes the success
+`--from-file --sums` (so it keeps three releases, as below), repoints the links and writes the success
 marker under `~/.golems/m1-sync/`. A direct install writes no marker; unless an earlier
 sync to that same commit already left one, a later `--sync-m1` to it stops with
 "needs attention: no success marker".

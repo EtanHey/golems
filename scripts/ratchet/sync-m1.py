@@ -295,7 +295,7 @@ def remote(mode, head, version, stage):
                 target = json.load(release.extractfile('standards/model-roles.json'))['roles']['codex.implement']['model']
             (work / 'install.sh').write_bytes(release.extractfile('scripts/release/install.sh').read())
         result = subprocess.run(['sh', str(work / 'install.sh'), '--from-file', str(archive),
-                    '--sums', str(work / 'SHA256SUMS'), '--preserve-releases'], capture_output=True, text=True)
+                    '--sums', str(work / 'SHA256SUMS')], capture_output=True, text=True)
         (work / 'install.log').write_text(result.stdout + result.stderr)
         print(result.stdout + result.stderr, end='')
         if result.returncode not in (78, 79):

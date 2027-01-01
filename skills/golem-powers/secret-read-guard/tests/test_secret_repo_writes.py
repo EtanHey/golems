@@ -316,6 +316,7 @@ def test_mcp_config_with_a_real_token_is_still_refused(world):
 
 
 @pytest.mark.parametrize("unit", ["a.", "token=", "auth: ", "sk_live_", "-----BEGIN " + "PRIVATE KEY-----\na: \\n",
+                                  "-----BEGIN " + "PRIVATE KEY-----\na: \\t", "-----BEGIN " + "PRIVATE KEY-----a: ",
                                   "=eyJ", "a.b."])
 def test_large_adversarial_writes_stay_linear(world, unit):
     # Found while building: a scheme regex backtracked on `a.a.a...` (hung) and

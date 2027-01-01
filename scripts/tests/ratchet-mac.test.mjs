@@ -129,6 +129,46 @@ describe("local-run.sh main checkout resolution", () => {
   });
 });
 
+test("scratch install fetches the selected master and restores GitHub even on failure", () => {
+  const script = readFileSync(join(here, "local-run.sh"), "utf8");
+  const step = script.split('|| held=""\n')[1].split('echo "local-run: install exit')[0];
+  const { path, git, commit } = repo();
+  writeFileSync(join(path, "README"), "base");
+  const base = commit("base");
+  git("branch", "-M", "master");
+  const clone = join(path, "clone");
+  git("clone", "-q", path, clone);
+  git("-C", clone, "checkout", "-q", "--detach");
+  writeFileSync(join(clone, "pin"), "fixture");
+  git("-C", clone, "add", "pin");
+  git("-C", clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "fixture pin");
+  const pin = git("-C", clone, "rev-parse", "HEAD").trim();
+  const probe = join(path, "probe");
+  writeFileSync(probe, `#!/bin/bash
+set -eu
+git config --file .git/config --get remote.origin.url > "$RUN/raw-origin"
+git fetch -q origin +refs/heads/master:refs/remotes/origin/master
+git rev-parse origin/master
+exit "$RESULT"
+`, { mode: 0o755 });
+  for (const [sha, result] of [[pin, 1], [base, 0]]) {
+    const run = join(path, sha);
+    mkdirSync(run);
+    git("-C", clone, "checkout", "-q", "--detach", sha);
+    git("-C", clone, "remote", "set-url", "origin", "https://github.com/fixture/repo.git");
+    const out = spawnSync("bash", ["-euc", step], { encoding: "utf8", env: {
+      PATH: process.env.PATH, GIT_ALLOW_PROTOCOL: "file", REPO_SLUG: "fixture/repo",
+      CLONE: clone, SCRATCH: run, SH: run, RUN: run, NODE: probe, INSTALLED: sha, held: "", RESULT: String(result),
+    } });
+    expect([out.status, out.stderr]).toEqual([0, ""]);
+    expect(readFileSync(join(run, "install.log"), "utf8").trim()).toBe(sha);
+    expect(readFileSync(join(run, "install.rc"), "utf8").trim()).toBe(String(result));
+    expect(readFileSync(join(run, "raw-origin"), "utf8").trim()).toBe("https://github.com/fixture/repo.git");
+    expect(git("-C", clone, "config", "--file", ".git/config", "--name-only", "--list")).not.toMatch(/^url\./m);
+    expect(git("-C", clone, "remote", "get-url", "origin").trim()).toBe("https://github.com/fixture/repo.git");
+  }
+});
+
 describe("local-run.sh PR body forwarding", () => {
   const H = "c".repeat(40);
   function fixture(realTable = false) {
@@ -160,7 +200,9 @@ describe("local-run.sh PR body forwarding", () => {
         status)
           if [ -f "$FIXTURE/lease-head" ]; then mode="\${LATE_STATUS:-}"; else mode="\${EARLY_STATUS:-}"; fi
           case "$mode" in dirty) echo ' M tracked' ;; error) exit 1 ;; esac ;;
-        remote|fetch|checkout) ;;
+        remote|fetch|checkout|init) ;;
+        config) [[ "$2" = url.*/install.git.insteadOf || "$2" = --unset && "$3" = url.*/install.git.insteadOf ]] || exit 1 ;;
+        push) [[ "$3" = */install.git ]] && [ "$4" = "\${FIXTURE_PENDING:-$FIXTURE_HEAD}:refs/heads/master" ] || exit 1 ;;
         clone) while [ "$#" -gt 1 ]; do shift; done; mkdir -p "$1" ;;
         *) echo "unexpected git: $*" >&2; exit 1 ;;
       esac`);

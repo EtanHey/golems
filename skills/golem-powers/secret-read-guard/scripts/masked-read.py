@@ -67,8 +67,14 @@ SHAPES = re.compile("|".join([
     # A long random-looking word (letters AND digits), not a path segment.
     r"(?<![A-Za-z0-9_\-/.])(?=[A-Za-z0-9_\-]*[0-9])(?=[A-Za-z0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{32,}(?![A-Za-z0-9_\-])",
 ]))
+# A written code for a space, a control or a sign (never a letter, a digit, `-`
+# or `_`) and a colour code: each leaves a letter or a digit before the next word.
+SIGN = r"(?:[01][0-9a-f]|2[0-9a-cef]|3[a-f]|40|5[b-e]|60|7[b-f])"
+ESCAPED_SEPARATOR = re.compile(
+    r"(?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[a-z]"
+    rf"|\\(?:[bfnrtv]|u00{SIGN}|u202[89]|x{SIGN}|0[0-4][0-7])|%(?:25){{0,3}}{SIGN}", re.I)
 NOT_TAG = r"(?!<redacted)"
-URL_USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.\-]*://[^/\s:@]*:)([^@/\s]+)(@)")
+URL_USERINFO = re.compile(r"(?i)([a-z][a-z0-9+.\-]{0,31}://[^/\s:@]*:)([^@/\s]+)(@)")
 URL = re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^\s'\"]+")
 URL_SEGMENT = re.compile(r"(?<=/)(?=[^/?#\s]*[0-9])(?=[^/?#\s]*[A-Za-z])[A-Za-z0-9_\-]{24,}(?=[/?#]|$)")
 # Every query parameter; its name is percent-decoded before it is judged (api%5Fkey is api_key).
@@ -107,7 +113,27 @@ def mask_text(text):
     text = SCHEME.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = ASSIGN_SECRET.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
     text = FLAG_THEN_VALUE.sub(lambda m: m.group(1) + m.group(2) + redact(m.group(3)), text)
+    for pattern, group in ((SCHEME, 3), (ASSIGN_SECRET, 3), (FLAG_THEN_VALUE, 3), (SHAPES, 0)):
+        text = _mask_after_signs(text, pattern, group)
     return SHAPES.sub(lambda m: redact(m.group(0)), text)
+
+
+def _mask_after_signs(text, pattern, group):
+    """Find with every written sign read as the sign, mask in the text itself."""
+    # The same length, so an offset in the view is an offset in the text.
+    view = ESCAPED_SEPARATOR.sub(lambda m: _sign(m[0]).rjust(len(m[0])), text)
+    if view == text:
+        return text
+    parts, start = [], 0
+    for match in pattern.finditer(view):
+        parts += text[start:match.start(group)], redact(text[match.start(group):match.end(group)])
+        start = match.end(group)
+    return "".join(parts) + text[start:]
+
+
+def _sign(code):
+    """What the view shows for a written code: `=` for `=` and `:`, else a space."""
+    return "=" if code[-2:].lower() in ("3d", "3a") else " "
 
 
 def mask_command_line(text):

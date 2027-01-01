@@ -69,6 +69,9 @@ def test_push_environment_message(tmp_path, command, reason):
     ('git push origin :topic', 'deleting a remote branch'),
     ('git filter-branch HEAD', 'rewriting git history'),
     ('gh repo edit o/r --enable-wiki', 'changing repo settings'),
+    ('gh api -X PATCH repos/o/r', 'changing repo settings'),
+    ('gh api -X POST user/keys', 'changing GitHub secrets or keys'),
+    ('gh api -X PUT user/codespaces/secrets/X', 'changing GitHub secrets or keys'),
     ('gh secret set KEY', 'changing GitHub secrets or keys'),
     ('gh workflow disable build', 'disabling a workflow'),
     ('gh api -X PUT repos/o/r/actions/workflows/1/disable', 'disabling a workflow'),
@@ -96,6 +99,30 @@ def test_plain_denial(tmp_path, command, action):
         expected += (' To delete a fleet branch: run scripts/fleet/archive-and-delete-branch.sh, '
                      'then the command it prints.')
     assert reason == expected
+
+
+def assert_account_denial(tmp_path, request_args):
+    command = f'gh api -X {request_args}'
+    result = subprocess.run([sys.executable, '-I', '-B', str(HOOK)],
+        input=json.dumps(dict(tool_name='Bash', cwd=str(tmp_path), tool_input=dict(command=command))),
+        cwd=tmp_path, text=True, capture_output=True, env={'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}, timeout=10)
+    assert result.returncode == 2 and not result.stderr
+    output = json.loads(result.stdout)['hookSpecificOutput']
+    assert output['permissionDecision'] == 'deny'
+    assert output['permissionDecisionReason'] == (
+        "Blocked: this changes Etan's own GitHub account, so Etan has to do it or approve it. "
+        "Ask the lead to route it to him.")
+
+
+@pytest.mark.parametrize('request_args', [
+    'PUT user/starred/o/r', 'DELETE user/starred/o/r', 'PUT user/starred/o/secrets'])
+def test_star_change_denial(tmp_path, request_args):
+    assert_account_denial(tmp_path, request_args)
+
+
+@pytest.mark.parametrize('request_args', ['PATCH user', 'POST user/ssh_signing_keys', 'POST user/gpg_keys'])
+def test_account_change_denial(tmp_path, request_args):
+    assert_account_denial(tmp_path, request_args)
 
 
 @pytest.mark.parametrize('tool', ['Bash', 'Monitor'])
