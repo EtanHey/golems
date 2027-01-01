@@ -276,18 +276,19 @@ async function main() {
   const security = parse(readFileSync('.github/workflows/security.yml', 'utf8'));
   const scriptSteps = workflow.jobs['script-tests']?.steps ?? [];
   const steps = [...scriptSteps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
-  const bunLane = ['node', 'scripts/ci/run-lanes.mjs', 'scripts/ci/bun-suites.json'];
-  let foundBunLane = false;
+  const lanes = ['bun', 'node'].map(row => ['node', 'scripts/ci/run-lanes.mjs', `scripts/ci/${row}-suites.json`]);
+  const found = new Set();
   for (const step of steps) {
     const lines = (step.run || '').replace(/\\\n\s*/g, ' ').split('\n');
     for (const line of lines.flatMap(line => {
       // Only simple literal words. A wrapper or extra arguments may change the selection.
       const words = line.replace(/\s+#.*$/, '').trim().split(/\s+/)
         .map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
-      if (words.length !== bunLane.length || !bunLane.every((word, i) =>
-        word === words[i] || (i > 0 && './' + word === words[i]))) return [line];
-      if (scriptSteps.includes(step)) foundBunLane = true;
-      return JSON.parse(readFileSync(bunLane[2], 'utf8')).units.map(u => u.command.join(' '));
+      const lane = lanes.find(args => words.length === args.length && args.every((word, i) =>
+        word === words[i] || (i > 0 && './' + word === words[i])));
+      if (!lane) return [line];
+      if (scriptSteps.includes(step)) found.add(lane);
+      return JSON.parse(readFileSync(lane[2], 'utf8')).units.map(u => u.command.join(' '));
     })) {
       const tokens = line.trim().split(/\s+/);
       if (/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-[12]\.json$/.test(line.trim())) {
@@ -316,7 +317,10 @@ async function main() {
       }
     }
   }
-  if (!foundBunLane) throw new Error(`Cannot select Bun suites from script-tests: expected ${bunLane.join(' ')}`);
+  for (const lane of lanes) {
+    if (!found.has(lane) && (lane === lanes[0] || existsSync(lane[2])))
+      throw new Error(`Cannot select suites from script-tests: expected ${lane.join(' ')}`);
+  }
   // run-skill-tests also collects scripts/tests pytest files, beyond named steps.
   const scripts = allScripts ?? walk('scripts');
   for (const path of scripts.filter(p => p.startsWith('scripts/tests/') && /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))

@@ -385,6 +385,23 @@ test('Bun lane discovery keeps individual paths and offline flags', t => {
     assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
 });
 
+test('Node lane discovery selects Node files and preserves both Bun flag sets', t => {
+  const commands = [
+    ['node', '--test', 'scripts/tests/one.test.mjs', 'scripts/tests/two.test.mjs'],
+    ['bun', 'test', '--no-env-file', './scripts/tests/standalone.test.ts'],
+    ['bun', 'test', './scripts/tests/moved.test.ts'],
+  ];
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/node-suites.json\n`,
+    'scripts/ci/node-suites.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of [...commands[0].slice(2).map(path => ['node', '--test', path]), ...commands.slice(1)])
+    assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
+});
+
 test('Bun lane discovery reads command words across whitespace and quoting changes', t => {
   const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
     '.github/workflows/golem-powers-skill-tests.yml': `jobs:
