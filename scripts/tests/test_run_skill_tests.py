@@ -5,6 +5,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNNER = ROOT / "scripts" / "ci" / "run-skill-tests.sh"
@@ -12,7 +14,8 @@ WORKFLOW = ROOT / ".github" / "workflows" / "golem-powers-skill-tests.yml"
 REQUIREMENTS = ROOT / "scripts" / "skill-test-requirements.txt"
 
 
-def test_runner_lists_python_skill_test_suites_only():
+@pytest.fixture(scope="module")
+def listed_suites():
     env = {**os.environ, "RUN_SKILL_TESTS_LIST_ONLY": "1"}
     result = subprocess.run(
         [str(RUNNER)],
@@ -22,7 +25,11 @@ def test_runner_lists_python_skill_test_suites_only():
         capture_output=True,
         check=True,
     )
-    suites = set(result.stdout.splitlines())
+    return frozenset(result.stdout.splitlines())
+
+
+def test_runner_lists_python_skill_test_suites_only(listed_suites):
+    suites = listed_suites
 
     assert "skills/golem-powers/install-runbook-linter/tests" in suites
     assert "skills/golem-powers/tdd-guard/hooks/tests" not in suites
@@ -30,17 +37,8 @@ def test_runner_lists_python_skill_test_suites_only():
     assert "skills/golem-powers/eas-prebuild-check/tests" not in suites
 
 
-def test_runner_collects_python_dunder_tests_dirs_and_scripts_tests():
-    env = {**os.environ, "RUN_SKILL_TESTS_LIST_ONLY": "1"}
-    result = subprocess.run(
-        [str(RUNNER)],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    suites = set(result.stdout.splitlines())
+def test_runner_collects_python_dunder_tests_dirs_and_scripts_tests(listed_suites):
+    suites = listed_suites
 
     assert "skills/golem-powers/weave/scripts/__tests__" in suites
     assert "skills/golem-powers/cursor-workflows/__tests__" in suites
@@ -85,14 +83,10 @@ def test_skill_test_requirements_do_not_pull_optional_trace_deps():
     assert not REQUIREMENTS.exists()
 
 
-def test_runner_also_runs_every_gate_eval_suite():
+def test_runner_also_runs_every_gate_eval_suite(listed_suites):
     # GO-5: the Stop-gate run_suite.py suites drifted (17/38, 16/38, 10/23) because
     # no CI job ran them. The runner now runs every evals/run_suite.py.
-    env = {**os.environ, "RUN_SKILL_TESTS_LIST_ONLY": "1"}
-    result = subprocess.run(
-        [str(RUNNER)], cwd=ROOT, env=env, text=True, capture_output=True, check=True,
-    )
-    listed = set(result.stdout.splitlines())
+    listed = listed_suites
     on_disk = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "skills" / "golem-powers").glob("*/evals/run_suite.py")
