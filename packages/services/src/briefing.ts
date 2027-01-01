@@ -37,7 +37,9 @@ async function sendBriefing() {
       msg += "🗓 *Daily Plan*\n" + planMsg + "\n" + separator;
     }
   } catch (err) {
-    console.log("[Briefing] Could not generate daily plan:", err);
+    console.log(msg);
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`Could not generate daily plan: ${message}`);
   }
 
   console.log("[Briefing] Summary generated\n");

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import importlib.util
@@ -19,9 +20,98 @@ def fixture(tmp_path):
     return home, repo, registry
 
 
-def run(home, registry, *args):
+def run(home, registry, *args, timeout=None):
     return subprocess.run(["bash", str(SCRIPT), "--host", "mbp", "--home", str(home),
-                           "--registry", str(registry), *args], capture_output=True, text=True)
+                           "--registry", str(registry), *args], capture_output=True, text=True, timeout=timeout)
+
+
+def git(repo, *args, check=True):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(["git", "-C", str(repo), *args], env=env,
+                            capture_output=True, check=check)
+    return result.returncode, result.stdout, result.stderr
+
+
+def snapshot(repo):
+    dest = repo / "GEMINI.md"
+    return (dest.read_bytes() if dest.exists() else None,
+            git(repo, "status", "--porcelain", "-uall", check=False))
+
+
+@pytest.mark.parametrize("case", ["tracked", "deleted", "visible", "stale", "nested", "broken", "redirect"])
+def test_git_refusal_preserves_context_and_status(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    if case == "nested":
+        repo = repo / "subfolder"
+        repo.mkdir()
+        registry.write_text(json.dumps({"projects": {"example": {"path": str(repo)}}}))
+    if case in ("tracked", "deleted", "stale"):
+        for name in ("CLAUDE.md", "GEMINI.md"):
+            (repo / name).write_bytes(b"stale copy\r\n")
+        if case != "stale":
+            git(repo, "add", "GEMINI.md")
+        if case == "deleted":
+            (repo / "GEMINI.md").unlink()
+    if case == "broken":
+        (repo / ".git/HEAD").write_text("broken\n")
+    if case == "redirect":
+        git(home, "init", "-q")
+        (home / ".gitignore").write_text("GEMINI.md\n")
+        monkeypatch.setenv("GIT_DIR", str(home / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(home))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(home / ".git/index"))
+    before = snapshot(repo)
+    assert (before[1][0] != 0) == (case == "broken")
+    result = run(home, registry, "--apply")
+    assert snapshot(repo) == before
+    action = "SKIP-TRACKED" if case in ("tracked", "deleted") else "REVIEW-VISIBLE"
+    assert result.returncode == 0 and f"example\t{action}\t" in result.stdout
+    if case == "broken":
+        assert "example" in result.stderr and "git" in result.stderr.lower()
+
+
+@pytest.mark.parametrize("case", ["ignored", "force-visible", "force-tracked"])
+def test_git_allowed_writes(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    args = []
+    if case == "ignored":
+        (repo / ".gitignore").write_text("GEMINI.md\n")
+    else:
+        args = ["--force-repo", "example"]
+        if case == "force-tracked":
+            (repo / "GEMINI.md").write_bytes(b"project guidance")
+            git(repo, "add", "GEMINI.md")
+    before = snapshot(repo)
+    result = run(home, registry, "--apply", *args)
+    assert result.returncode == 0 and (repo / "GEMINI.md").read_bytes() == TEMPLATE.read_bytes()
+    if case == "ignored":
+        assert snapshot(repo)[1] == before[1]
+
+
+@pytest.mark.parametrize("case", ["repeat", "unknown", "conflict"])
+def test_exclude_repo(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text("GEMINI.md\n")
+    registry.write_text(json.dumps({"projects": {n: {"path": str(repo)}
+                                                 for n in ("alias", "example", "second")}}))
+    args = {"repeat": ["--exclude-repo", "second"], "unknown": ["--exclude-repo", "unknown"],
+            "conflict": ["--force-repo", "example"]}[case]
+    before = snapshot(repo)
+    result = run(home, registry, "--apply", "--exclude-repo", "example", *args)
+    assert snapshot(repo) == before
+    if case == "repeat":
+        assert result.returncode == 0
+        for name in ("alias", "example", "second"):
+            assert f"{name}\tSKIP-EXCLUDED\t" in result.stdout
+    else:
+        assert result.returncode == 2 and not (home / ".gemini").exists()
+        assert ("must exist" if case == "unknown" else "both") in result.stderr
 
 
 def test_dry_run_and_apply_are_separate_and_idempotent(tmp_path):
@@ -287,6 +377,130 @@ def test_symlinks_are_rows_and_other_repos_continue(tmp_path, mode, parent):
     assert "example\tSKIP-SYMLINK" in result.stdout and "other\tCREATE" in result.stdout
     assert (external / "GEMINI.md").read_bytes() == b"untouched"
     assert (other / "GEMINI.md").exists() == (mode == ("--apply",))
+
+
+@pytest.mark.parametrize("line", ["**First Boot:** start", "- First boot: start", "On First Boot: start"])
+def test_first_boot_directives(tmp_path, line):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text("Intro\n" + line)
+    assert run(home, registry, "--check").returncode == 1
+
+
+@pytest.mark.parametrize("line", [
+    "it fails on the first boot of a new Mac", "measured first boot time",
+    "See First Boot: setup", "- First boot of the device", "**First Boot** the machine",
+    "On first boot a disk check runs",
+])
+def test_first_boot_prose(tmp_path, line):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text(line)
+    assert run(home, registry, "--check").returncode == 0
+
+
+@pytest.mark.parametrize("call, expected", [
+    ("brain_recall(query='context', mode='boot')", 1),
+    ("brain_recall(\n query=lookup('x'),\n mode = 'boot', limit=1)", 1),
+    ("brain_recall(query='mode=boot', other_mode=1)", 0),
+    ("brain_recall(query=lookup(mode='x'))", 0),
+    ("brain_recall(query='x')\nother(mode='boot')", 0),
+    ("brain_recall(query=the user's question)\nThen brain_recall(mode='boot')", 1),
+    ("brain_recall( don't forget\nbrain_recall(mode='boot')", 1),
+])
+def test_recall_arguments(tmp_path, call, expected):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text(call)
+    assert run(home, registry, "--check").returncode == expected
+
+
+def test_unclosed_recall_calls(tmp_path):
+    home, repo, registry = fixture(tmp_path)
+    (repo / "GEMINI.md").write_text("brain_recall(" * 80000)
+    assert run(home, registry, "--check", timeout=10).returncode == 0
+
+
+@pytest.mark.parametrize("mode, expected", [("--check", 1), ("--apply", 0)])
+def test_linked_ritual(tmp_path, mode, expected):
+    home, repo, registry = fixture(tmp_path)
+    target = tmp_path / "target"
+    target.write_bytes(b"# First Boot\n")
+    link = repo / "GEMINI.md"
+    link.symlink_to(target)
+    result = run(home, registry, mode, "--force-repo", "example")
+    assert result.returncode == expected
+    assert "example\tSKIP-SYMLINK\t1\t1\tyes" in result.stdout
+    assert link.is_symlink() and target.read_bytes() == b"# First Boot\n"
+
+
+@pytest.mark.parametrize("kind, reason", [
+    ("broken", "No such file"), ("loop", "Too many levels"),
+    ("directory", "regular file"), ("pipe", "regular file"), ("large", "too large"),
+])
+def test_skipped_link_reason(tmp_path, kind, reason):
+    home, repo, registry = fixture(tmp_path)
+    target = tmp_path / "target"
+    link = repo / "GEMINI.md"
+    link.symlink_to(target)
+    if kind == "loop":
+        target.symlink_to(link)
+    elif kind == "directory":
+        target.mkdir()
+    elif kind == "pipe":
+        os.mkfifo(target)
+    elif kind == "large":
+        with target.open("wb") as stream:
+            stream.truncate(1024 * 1024 + 1)
+    result = run(home, registry, "--check", timeout=10)
+    assert result.returncode == 0 and "example\tSKIP-SYMLINK" in result.stdout
+    assert "example" in result.stderr and reason in result.stderr
+
+
+def test_link_device_is_rejected_before_open(tmp_path, monkeypatch, capsys):
+    module = installer()
+    link = tmp_path / "GEMINI.md"
+    link.symlink_to(tmp_path / "device")
+    original = Path.stat
+
+    def device_stat(path, **kwargs):
+        if path == link:
+            return os.stat_result((module.stat.S_IFCHR,) + (0,) * 9)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", device_stat)
+    assert module.read_link(link, "example") == b""
+    assert "not a regular file" in capsys.readouterr().err
+
+
+def test_changed_since_planning(tmp_path, capsys):
+    dest = tmp_path / "context"
+    dest.write_bytes(b"edited")
+    with pytest.raises(ValueError, match="destination changed since planning"):
+        installer().apply([(dest, b"new", "context", b"old")], tmp_path / "backup")
+    assert dest.read_bytes() == b"edited" and not (tmp_path / "backup").exists()
+    assert capsys.readouterr().out.splitlines() == ["destination\tresult", f"{dest}\tUNCHANGED"]
+
+
+def test_failure_result_table(tmp_path, monkeypatch, capsys):
+    module = installer()
+    first, second, last = (tmp_path / n for n in ("first", "second", "new/last"))
+    first.write_bytes(b"old")
+    replace = os.replace
+
+    def fail_commit_and_restore(source, dest):
+        if dest == last or (dest == first and first.read_bytes() == b"new"):
+            raise OSError("injected failure")
+        return replace(source, dest)
+
+    monkeypatch.setattr(module.os, "replace", fail_commit_and_restore)
+    plans = [(first, b"new", "first", b"old"), (second, b"new", "second", None),
+             (last, b"new", "last", None)]
+    with pytest.raises(OSError, match="rollback failed"):
+        module.apply(plans, tmp_path / "backup")
+    assert capsys.readouterr().out.splitlines() == [
+        "destination\tresult", f"{first}\tROLLBACK-FAILED",
+        f"{second}\tROLLED-BACK", f"{last}\tUNCHANGED",
+    ]
+    assert (tmp_path / "backup/first").read_bytes() == b"old"
+    assert last.parent.is_dir() and not last.exists() and not second.exists()
 
 
 def installer():

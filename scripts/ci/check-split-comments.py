@@ -5,6 +5,7 @@ python scripts/ci/check-split-comments.py --refresh --allow-remove "<exact text>
 """
 import argparse
 import hashlib
+import io
 import json
 import re
 import subprocess
@@ -26,18 +27,44 @@ def comments(text):
             following = digest(line.strip())
     return result[::-1]
 
-def blob(sha, path):
-    return subprocess.check_output(['git', 'show', f'{sha}:{path}'], cwd=REPO, text=True)
+def split_blobs(transitions):
+    specs = []
+    for split in transitions:
+        specs.append(f"{split['pre_split_sha']}:{split['original_path']}")
+        specs.extend(f"{split['split_sha']}:{part}" for part in split['parts'])
+
+    # Preserve git show's diagnostics for missing objects and unusual path names.
+    def show(spec):
+        return subprocess.check_output(['git', 'show', spec], cwd=REPO, text=True)
+
+    if any('\n' in spec or '\r' in spec for spec in specs):
+        yield from map(show, specs)
+        return
+    requests = ''.join(spec + '\n' for spec in specs).encode()
+    data = io.BytesIO(subprocess.check_output(
+        ['git', 'cat-file', '--batch'], cwd=REPO, input=requests))
+    for spec in specs:
+        header = data.readline()
+        if header == spec.encode() + b' missing\n':
+            yield show(spec)
+            continue
+        _, kind, size = header.split()
+        content = data.read(int(size))
+        if data.read(1) != b'\n':
+            raise ValueError(f'incomplete git batch response for {spec}')
+        # Match check_output(text=True), including universal newlines.
+        yield io.TextIOWrapper(io.BytesIO(content)).read() if kind == b'blob' else show(spec)
 
 def main(root, refresh=False, allow_remove=()):
     path = REPO / 'scripts/tests/fixtures/split-comments.json'
     ledger = json.loads(path.read_text())
     failed = False
+    blobs = split_blobs(ledger['transitions'])
     for split in ledger['transitions']:
-        original = comments(blob(split['pre_split_sha'], split['original_path']))
+        original = comments(next(blobs))
         seen = []
         for part in split['parts']:
-            actual = comments(blob(split['split_sha'], part))
+            actual = comments(next(blobs))
             assignments = split['assignments'][part]
             if any(indices != sorted(set(indices)) for indices in
                    ([row[column] for row in assignments] for column in (0, 1))):

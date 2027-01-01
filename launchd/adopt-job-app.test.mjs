@@ -163,6 +163,9 @@ echo "lsregister $*" >> '${calls}'
 if [ "$FAKE_INTERRUPT" = 1 ]; then kill -INT "$PPID"; exit 130; fi
 [ -z "$FAKE_REWRITE_ON_REGISTER" ] || cp "$FAKE_REWRITE_ON_REGISTER" '${agents}/${LABEL}.plist'
 if [ "$1" = -u ] && [ -n "$FAKE_REWRITE_ON_UNREGISTER" ]; then cp "$FAKE_REWRITE_ON_UNREGISTER" '${agents}/${LABEL}.plist'; fi
+if [ "$1" = -u ] && [ -n "$FAKE_REPLACE_DIR" ]; then
+  mv "$FAKE_REPLACE_DIR" "$HOME/original" && ln -s "$HOME/other-folder" "$FAKE_REPLACE_DIR"
+fi
 if [ -n "$FAKE_LSREGISTER_FAIL_APP" ] && grep -qF "$FAKE_LSREGISTER_FAIL_APP" '${appInfo}'; then
   [ -z "$FAKE_LOCK_APPS" ] || chmod 555 '${path.dirname(path.dirname(path.dirname(appInfo)))}'
   [ -z "$FAKE_LIST_STICKY" ] || : > '${sticky}'
@@ -802,6 +805,29 @@ function retirementFixture() {
     FAKE_DUMPSTATE: snapshot, ...env,
   });
   return { ...t, retire, snapshot, snapshotWith, service, activeManifest };
+}
+
+for (const level of ['bundle', 'Contents', 'Contents/MacOS']) {
+  test(`retire refuses a replaced ${level} during unregister`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = retirementFixture();
+    const folder = path.join(t.home, 'other-folder');
+    const file = path.join(folder, 'keep');
+    mkdirSync(folder);
+    writeFileSync(file, 'untouched');
+    chmodSync(folder, 0o555);
+    try {
+      const changed = level === 'bundle' ? t.app : path.join(t.app, level);
+      const result = t.retire([], { FAKE_REPLACE_DIR: changed });
+      assert.equal(readFileSync(file, 'utf8'), 'untouched');
+      assert.equal(result.status, 1, result.stdout);
+      assert.ok(result.stderr.includes(`${changed} was replaced`), result.stderr);
+      if (level === 'Contents/MacOS') assert.ok(existsSync(path.join(t.app, 'Contents/Info.plist')));
+      assert.equal(readlinkSync(changed), folder);
+      const [archive] = readdirSync(retiredDir(t));
+      assert.match(archive, /\.zip$/);
+      assert.ok(result.stderr.includes(path.join(retiredDir(t), archive)), result.stderr);
+    } finally { chmodSync(folder, 0o755); }
+  });
 }
 
 test('retire: dry run and archive a signed app after its job leaves the manifest, with or without its unloaded plist', { skip: nativeReason, timeout: 90000 }, () => {

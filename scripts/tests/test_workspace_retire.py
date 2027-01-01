@@ -627,8 +627,8 @@ def lease_ledger(monkeypatch):
         yield
 
 
-@pytest.mark.parametrize("closing", [False, True])
-def test_real_retire_receipt_closes_lease(tree, lease_ledger, closing):
+@pytest.mark.parametrize("closing,repo_arg", [(False, ".git"), (True, ".git"), (True, ".")])
+def test_real_retire_receipt_closes_lease(tree, lease_ledger, closing, repo_arg):
     lease = SCRIPT.with_name("lease.py")
     assert lease.is_file(), "W2 lease.py must be merged before W1b READY"
     def invoke(*args):
@@ -636,7 +636,7 @@ def test_real_retire_receipt_closes_lease(tree, lease_ledger, closing):
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)
     invoke("reserve", "--lease-id", "retire-fixture", "--allocator", "direct-git",
-           "--owner", "fixture", "--repo", str(tree[0] / ".git"), "--kind", "worktree",
+           "--owner", "fixture", "--repo", str(tree[0] / repo_arg), "--kind", "worktree",
            "--ownership", "created")
     invoke("bind", "--lease-id", "retire-fixture", "--path", str(tree[1]))
     flags = []

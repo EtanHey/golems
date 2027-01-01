@@ -76,13 +76,44 @@ if not config_file.exists():
 sys.path.insert(0, sys.argv[6])
 from mcp_policy import apply_default_mcp_blocks
 
-config = yaml.safe_load(config_file.read_text()) or {}
+errors = []
+
+
+def mapping(value, key, *, nullable=False):
+    if value is None and nullable:
+        return {}
+    if not isinstance(value, dict):
+        errors.append(f"{key} must be a mapping")
+        return {}
+    return value
+
+
+# Check the original shapes before policy reads the maps and rewrites lists.
+config = mapping(yaml.safe_load(config_file.read_text()), "config root")
+profiles = mapping(config.get("contextProfiles", {}), "contextProfiles")
+mcp_servers = mapping(config.get("mcpServers", {}), "mcpServers")
+for name, server in mcp_servers.items():
+    mapping(server, f"mcpServers.{name}")
+mapping(config.get("mcpDefinitions"), "mcpDefinitions", nullable=True)
+global_config = mapping(config.get("global"), "global", nullable=True)
+mapping(global_config.get("mcps"), "global.mcps", nullable=True)
+for name, profile in profiles.items():
+    key = f"contextProfiles.{name}"
+    profile = mapping(profile, key)
+    mcps = mapping(profile.get("mcps"), f"{key}.mcps", nullable=True)
+    for field in ("allow", "block"):
+        value = mcps.get(field)
+        if value is not None and not isinstance(value, list):
+            errors.append(f"{key}.mcps.{field} must be a list")
+
+if errors:
+    for error in errors:
+        print(f"[sync-config] ERROR: {error}", file=sys.stderr)
+    sys.exit(1)
+
 apply_default_mcp_blocks(config)
-profiles = config.get("contextProfiles") or {}
-mcp_servers = config.get("mcpServers") or {}
 repos_base = Path(config.get("reposPath") or repos_base_arg).expanduser().resolve()
 
-errors = []
 warnings = []
 resolved_repo_paths = {}
 
@@ -122,12 +153,6 @@ for profile_name, profile in profiles.items():
     mcps = profile.get("mcps") or {}
     allow = mcps.get("allow") or []
     block = mcps.get("block") or []
-    if not isinstance(allow, list):
-        errors.append(f"profile '{profile_name}' mcps.allow must be a list")
-        continue
-    if not isinstance(block, list):
-        errors.append(f"profile '{profile_name}' mcps.block must be a list")
-        continue
     overlap = sorted(set(allow) & set(block))
     if overlap:
         errors.append(f"profile '{profile_name}' has MCPs in both allow and block: {', '.join(overlap)}")
@@ -254,8 +279,6 @@ def secret_arg_indexes(args, depth=0):
 
 
 for server_name, server in mcp_servers.items():
-    if not isinstance(server, dict):
-        continue
     args = server.get("args")
     if not isinstance(args, list):
         continue
