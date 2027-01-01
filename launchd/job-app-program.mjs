@@ -8,7 +8,7 @@
 // app's fixed target is the original program (never the sh wrapper, which would hide an interpreter from
 // build-job-app's name check). Hand-adopting these jobs with adopt-job-app.mjs is refused: the next
 // install would revert it.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { realpathSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -87,7 +87,13 @@ export function programForInstall(file, { env = process.env, host, owner, accoun
   return 'app';
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     const [file, flag, owner] = process.argv.slice(2);
     if (!file || !(process.argv.length === 3 || (process.argv.length === 5 && flag === '--owner' && owner))) throw Error('usage: node job-app-program.mjs RENDERED.plist [--owner REPO]');

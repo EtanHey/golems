@@ -7,7 +7,7 @@
 // AIDEV-NOTE: both rows are in scripts/ratchet/rows.json since Etan tightened ruleset 23948189 (2026-11-29).
 // `--file <json>` checks a saved GET response instead of calling gh (proof against the pre-change ruleset).
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { realpathSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const RULESET_ID = 23948189;
@@ -97,4 +97,10 @@ export function main(args = process.argv.slice(2)) {
   return 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) process.exitCode = main();

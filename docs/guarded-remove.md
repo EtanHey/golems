@@ -95,7 +95,7 @@ refused for another reason still refuses the rows it conflicts with.
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
 | `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. For build output inside a worktree, `scripts/trim-builds` remains the route. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew` or one of its `downloads`, `npm_cache`, `pip_cache/http-v2` and `cargo_cache` folders, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
@@ -104,7 +104,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
-| `store-work-copy` | One [listed database rehearsal directory](#store-work-copy) with an exact ruling, a live SQLite store and a newer, finished backup. |
+| `store-work-copy` | One [listed database rehearsal folder](#store-work-copy) in Library/Caches or a checkout's .build.noindex, with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
@@ -1274,9 +1274,14 @@ asks Git, lists the folder and reads the ruling, and last compares every entry w
 
 ## `store-work-copy`
 
-Use one row for each finished database rehearsal. Set `path` to the exact absolute path
-of a directory directly under `Library/Caches` in the home. Its home-relative name must
-appear in `scripts/lib/store-work-copies.txt`. The ordinary `reason` and `authority` fields
+Use one row for each finished database rehearsal folder. Set `path` to its absolute path.
+Its exact home-relative name must appear in `scripts/lib/store-work-copies.txt`.
+It must sit directly under `Library/Caches` in the home or directly under `.build.noindex`
+at the root of a checkout below `Gits/` or a registered T3 worktree below `.t3/worktrees/`.
+For the checkout layout, Git must ignore the folder and its contents. No enclosing
+checkout may track anything in it in the index or HEAD. A worktree lock stays in place.
+
+The ordinary `reason` and `authority` fields
 are required. Supply three distinct regular files by absolute path, without symlinks,
 outside all removal targets.
 
@@ -1300,9 +1305,10 @@ then reopens the same directory and rechecks the external files before removal.
 
 The remover never reads the contents of files in this directory. Only this kind permits
 database and secret names together without a content scan. A rehearsal may leave
-an empty regular file named exactly `.backup.lock`. Only `store-work-copy` allows
-this exception. The backup must still be newer than the lock. All other backup names
-remain blocked, and the model and session history checks still apply.
+an empty regular file named exactly `.backup.lock` or regular Python files such as
+`backup_daily.py`. Only this kind allows that lock and skips the `*backup*` pattern
+for regular files ending in `.py`. The backup must still be newer than all of them.
+Other backup patterns and all model and session history checks still apply.
 Preview reports the regular file count,
 their total size by name and allocated bytes. Shared blocks and snapshots can reduce
 the space actually recovered.

@@ -1,7 +1,7 @@
 // Copy expected upstream commits as inert PR data; review before merge/install.
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { cpSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { realpathSync, cpSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,7 +77,13 @@ export function refreshVendor({ vendor, clones, expected, apply = false, git = s
   return { apply, changed: true, changes, files: Object.keys(files).length };
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try {
     const [anthropic, emil, shaA, shaE, flag] = process.argv.slice(2);
     if (!anthropic || !emil || !shaA || !shaE || (flag && flag !== "--apply")) throw new Error("usage: refresh-vendor.mjs <anthropic-clone> <emil-clone> <expected-sha-A> <expected-sha-E> [--apply]");

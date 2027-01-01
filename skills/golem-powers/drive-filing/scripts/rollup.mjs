@@ -23,6 +23,7 @@ import { closeSync, lstatSync, openSync, readdirSync, existsSync } from "node:fs
 import { spawnSync } from "node:child_process";
 import { credentialNameRule, credentialPathRule, wordName, packageTree, templateName } from "./credential-policy.mjs";
 import { SCAN_TIMEOUT_MS } from "./scan-content.mjs";
+import { startedDirectly } from "./started-directly.mjs";
 import { withRollupLock } from "./rollup-native.mjs";
 import { apply, PLAN_DIR, describeEntry } from "./rollup-journal.mjs";
 import { basename, join, relative, resolve, sep } from "node:path";
@@ -513,7 +514,7 @@ function main(argv) {
   return 0;
 }
 
-if (import.meta.main ?? process.argv[1] === new URL(import.meta.url).pathname) {
+if (import.meta.main ?? startedDirectly(import.meta.url)) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {
