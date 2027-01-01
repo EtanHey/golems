@@ -14,7 +14,7 @@
 # PR-head run, upserts the head-SHA-bound table that the CI `ratchet` job requires on guarded paths.
 #
 # The fixture human+lead keys are generated here; their allowed_signers fingerprint replaces the
-# owner's pin in a scratch-only commit on top of <sha> (never pushed). A tree with NO pin stays
+# owner's pin in a scratch-only commit on top of <sha> (published only to a local bare repo). A tree with NO pin stays
 # unpinned, so an unpinned bug commit still replays as the bug it was.
 #
 # --install <bug sha>, --private-manifest and --private-file replay a row's bug state. --with <sha>
@@ -136,8 +136,8 @@ if [ "$POST" = 1 ]; then
   fi
 fi
 
-# --shared borrows the real repo's objects read-only; origin is GitHub so the installer's
-# `fetch origin master` sees the real master.
+# --shared borrows the real repo's objects read-only. Fetch the PR from GitHub,
+# then use a scratch origin only while the installer verifies the selected commit.
 git clone -q --shared "$MAIN" "$CLONE"
 git -C "$CLONE" remote set-url origin "https://github.com/$REPO_SLUG.git"
 git -C "$CLONE" fetch -q origin "+refs/heads/*:refs/remotes/origin/*" "+refs/pull/$PR/head:refs/ratchet/pr"
@@ -200,11 +200,14 @@ export GOLEMS_HEAVY_HOME="${GOLEMS_HEAVY_HOME:-$REAL_HOME}"
 # A replayed commit from before the line has a private gate that refuses any held slot: it queues by its own old rules.
 held="${GOLEMS_HEAVY_SUITE_HELD:-}"
 grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
-set +e
+git init -q --bare -b master "$SCRATCH/install.git"
+git -C "$CLONE" push -q "$SCRATCH/install.git" "$INSTALLED:refs/heads/master"
+git -C "$CLONE" remote set-url origin "$SCRATCH/install.git"
+install_rc=0
 (cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" GOLEMS_HEAVY_SUITE_HELD="$held" "$NODE" scripts/hooks/install-hooks.mjs \
-  --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1
-echo "$?" > "$RUN/install.rc"
-set -e
+  --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1 || install_rc=$?
+git -C "$CLONE" remote set-url origin "https://github.com/$REPO_SLUG.git"
+echo "$install_rc" > "$RUN/install.rc"
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
 # The second form is what a gate from before the line says; its installer then exits 1.
 if expired="$(grep -E '^private regression gate: (WAIT EXPIRED|REFUSED: .*((load gate|slot wait|FIFO registration) timed out|max wait reached))' "$RUN/install.log")" \
