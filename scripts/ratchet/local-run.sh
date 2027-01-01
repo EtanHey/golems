@@ -136,8 +136,8 @@ if [ "$POST" = 1 ]; then
   fi
 fi
 
-# --shared borrows the real repo's objects read-only. Fetch the PR from GitHub,
-# then use a scratch origin only while the installer verifies the selected commit.
+# --shared borrows the real repo's objects read-only. Keep the GitHub origin for
+# boundary enrollment and redirect only the installer's transport to scratch.
 git clone -q --shared "$MAIN" "$CLONE"
 git -C "$CLONE" remote set-url origin "https://github.com/$REPO_SLUG.git"
 git -C "$CLONE" fetch -q origin "+refs/heads/*:refs/remotes/origin/*" "+refs/pull/$PR/head:refs/ratchet/pr"
@@ -202,11 +202,11 @@ held="${GOLEMS_HEAVY_SUITE_HELD:-}"
 grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
 git init -q --bare -b master "$SCRATCH/install.git"
 git -C "$CLONE" push -q "$SCRATCH/install.git" "$INSTALLED:refs/heads/master"
-git -C "$CLONE" remote set-url origin "$SCRATCH/install.git"
+git -C "$CLONE" config "url.$SCRATCH/install.git.insteadOf" "https://github.com/$REPO_SLUG.git"
 install_rc=0
 (cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" GOLEMS_HEAVY_SUITE_HELD="$held" "$NODE" scripts/hooks/install-hooks.mjs \
   --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1 || install_rc=$?
-git -C "$CLONE" remote set-url origin "https://github.com/$REPO_SLUG.git"
+git -C "$CLONE" config --unset "url.$SCRATCH/install.git.insteadOf"
 echo "$install_rc" > "$RUN/install.rc"
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
 # The second form is what a gate from before the line says; its installer then exits 1.
