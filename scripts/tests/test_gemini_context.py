@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import importlib.util
@@ -22,6 +23,95 @@ def fixture(tmp_path):
 def run(home, registry, *args):
     return subprocess.run(["bash", str(SCRIPT), "--host", "mbp", "--home", str(home),
                            "--registry", str(registry), *args], capture_output=True, text=True)
+
+
+def git(repo, *args, check=True):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    result = subprocess.run(["git", "-C", str(repo), *args], env=env,
+                            capture_output=True, check=check)
+    return result.returncode, result.stdout, result.stderr
+
+
+def snapshot(repo):
+    dest = repo / "GEMINI.md"
+    return (dest.read_bytes() if dest.exists() else None,
+            git(repo, "status", "--porcelain", "-uall", check=False))
+
+
+@pytest.mark.parametrize("case", ["tracked", "deleted", "visible", "stale", "nested", "broken", "redirect"])
+def test_git_refusal_preserves_context_and_status(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    if case == "nested":
+        repo = repo / "subfolder"
+        repo.mkdir()
+        registry.write_text(json.dumps({"projects": {"example": {"path": str(repo)}}}))
+    if case in ("tracked", "deleted", "stale"):
+        for name in ("CLAUDE.md", "GEMINI.md"):
+            (repo / name).write_bytes(b"stale copy\r\n")
+        if case != "stale":
+            git(repo, "add", "GEMINI.md")
+        if case == "deleted":
+            (repo / "GEMINI.md").unlink()
+    if case == "broken":
+        (repo / ".git/HEAD").write_text("broken\n")
+    if case == "redirect":
+        git(home, "init", "-q")
+        (home / ".gitignore").write_text("GEMINI.md\n")
+        monkeypatch.setenv("GIT_DIR", str(home / ".git"))
+        monkeypatch.setenv("GIT_WORK_TREE", str(home))
+        monkeypatch.setenv("GIT_INDEX_FILE", str(home / ".git/index"))
+    before = snapshot(repo)
+    assert (before[1][0] != 0) == (case == "broken")
+    result = run(home, registry, "--apply")
+    assert snapshot(repo) == before
+    action = "SKIP-TRACKED" if case in ("tracked", "deleted") else "REVIEW-VISIBLE"
+    assert result.returncode == 0 and f"example\t{action}\t" in result.stdout
+    if case == "broken":
+        assert "example" in result.stderr and "git" in result.stderr.lower()
+
+
+@pytest.mark.parametrize("case", ["ignored", "force-visible", "force-tracked"])
+def test_git_allowed_writes(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    args = []
+    if case == "ignored":
+        (repo / ".gitignore").write_text("GEMINI.md\n")
+    else:
+        args = ["--force-repo", "example"]
+        if case == "force-tracked":
+            (repo / "GEMINI.md").write_bytes(b"project guidance")
+            git(repo, "add", "GEMINI.md")
+    before = snapshot(repo)
+    result = run(home, registry, "--apply", *args)
+    assert result.returncode == 0 and (repo / "GEMINI.md").read_bytes() == TEMPLATE.read_bytes()
+    if case == "ignored":
+        assert snapshot(repo)[1] == before[1]
+
+
+@pytest.mark.parametrize("case", ["repeat", "unknown", "conflict"])
+def test_exclude_repo(tmp_path, monkeypatch, case):
+    home, repo, registry = fixture(tmp_path)
+    monkeypatch.setenv("HOME", str(home))
+    git(repo, "init", "-q")
+    (repo / ".gitignore").write_text("GEMINI.md\n")
+    registry.write_text(json.dumps({"projects": {n: {"path": str(repo)}
+                                                 for n in ("alias", "example", "second")}}))
+    args = {"repeat": ["--exclude-repo", "second"], "unknown": ["--exclude-repo", "unknown"],
+            "conflict": ["--force-repo", "example"]}[case]
+    before = snapshot(repo)
+    result = run(home, registry, "--apply", "--exclude-repo", "example", *args)
+    assert snapshot(repo) == before
+    if case == "repeat":
+        assert result.returncode == 0
+        for name in ("alias", "example", "second"):
+            assert f"{name}\tSKIP-EXCLUDED\t" in result.stdout
+    else:
+        assert result.returncode == 2 and not (home / ".gemini").exists()
+        assert ("must exist" if case == "unknown" else "both") in result.stderr
 
 
 def test_dry_run_and_apply_are_separate_and_idempotent(tmp_path):
