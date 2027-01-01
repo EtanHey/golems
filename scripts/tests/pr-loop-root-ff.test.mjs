@@ -17,9 +17,17 @@ const doc = path.join(here, "..", "..", "skills", "golem-powers", "pr-loop", "re
 
 test("cleanup receipt keeps compatible worktree and disposition fields", () => {
   const receipt = readFileSync(doc, "utf8").split("### Cleanup Receipt")[1];
+  assert.doesNotMatch(receipt, /```bash/);
   assert.ok(receipt.includes("- worktree: removed: <path>; proof:"));
   assert.ok(receipt.includes("OR worktree: <path> kept because <reason>; escalated to <lead>"));
   for (const field of ["- branch:", "- files this PR added outside src/tests:", "- docs.local this lane created:"]) assert.ok(receipt.includes(field));
+});
+
+test("lifecycle gateways exclude unsafe worktree cleanup recipes", () => {
+  for (const relative of ["pr-loop/SKILL.md", "pr-loop/references/merge-and-verification.md", "fleet-wrap-gate/SKILL.md"]) {
+    const text = readFileSync(path.resolve(here, "../../skills/golem-powers", relative), "utf8");
+    assert.doesNotMatch(text, /git worktree prune|worktree remove[^\n]*--force|regenerable cache|removes the tree too|inside your own worktree, unchanged/, relative);
+  }
 });
 
 test("cleanup root field grammar accepts proof or STOP and rejects incomplete receipts", () => {

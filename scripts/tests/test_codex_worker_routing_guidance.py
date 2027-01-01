@@ -22,9 +22,14 @@ def guidance():
     skill = (ROUTING / "SKILL.md").read_text()
     dispatch = skill.split("## T3-native dispatch\n", 1)[1].split("\n## ", 1)[0]
     reference = (ROUTING / "references/t3-native.md").read_text()
-    # Accept either heading while testing the pre-fix artifact; N6 checks placement.
     instances = reference.split("Codex instances\n", 1)[1].split("\n## ", 1)[0]
     return dispatch.split("2. **Dispatch:**", 1)[0], instances, reference
+
+
+def test_codex_instances_link_resolves():
+    reference = (ROUTING / "references/t3-native.md").read_text()
+    assert re.search(r"^#{1,6} Codex instances$", reference, re.M)
+    assert "references/t3-native.md#codex-instances" in (ROUTING / "SKILL.md").read_text()
 
 
 def test_l1_n5_settings_entry_and_upgrade_following_binary():

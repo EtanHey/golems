@@ -94,7 +94,9 @@ def test_adverse_receipt_still_fails(tmp_path, case):
 
 def test_crop_rule_has_exact_parameters():
     text = (SKILL/'workflows/gems.md').read_text()
-    assert 'crop.sh "$FRAME" "$X" "$Y" "$W" "$H" "$CROP"' in text
+    usage = (SKILL/'scripts/crop.sh').read_text().split('usage: crop.sh ', 1)[1].split("'", 1)[0]
+    args = [arg.strip('<>').upper() for arg in usage.replace('<out>', '<crop>').split()]
+    assert 'crop.sh ' + ' '.join(f'"${arg}"' for arg in args) + '`' in text
 
 
 def test_batch_cli_replays_helper_receipt(tmp_path):

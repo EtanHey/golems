@@ -21,7 +21,6 @@
     "node --test skills/golem-powers/t3-visuals/evals/action-contract.test.mjs",
     "node --test skills/golem-powers/t3-visuals/evals/explainer.test.mjs",
     "node --test scripts/tests/grokbot-contract.test.mjs",
-    "node --test scripts/tests/gemini-grounding-contract.test.mjs",
     "node --test scripts/tests/precommit-identity.test.mjs",
     "node --test scripts/tests/actions-minutes-install-routes.test.mjs",
     "node --test scripts/tests/actions-minutes-review.test.mjs",

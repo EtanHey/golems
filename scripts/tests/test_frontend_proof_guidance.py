@@ -1,6 +1,15 @@
+from ast import literal_eval
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ROOT / 'skills/golem-powers'
+
+def test_visual_proof_template_matches_parser_fields():
+    parser = (SKILLS / 'pr-loop/scripts/visual-proof-check.mjs').read_text()
+    fields = literal_eval(parser.split('const fields = ', 1)[1].split(';', 1)[0])
+    template = (SKILLS / 'pr-loop/references/pr-creation.md').read_text()
+    for name in fields:
+        assert f'\n{name}:' in template
+
 
 def test_no_live_cursor_routes_across_fleet_tree():
     """Scan live instruction/runtime surfaces; CURSOR_GUARD_REF replays a Git tree."""
