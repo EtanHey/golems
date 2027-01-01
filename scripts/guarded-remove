@@ -6739,6 +6739,12 @@ def checked_copy_entries(bound, label):
         yield rel, info, fd, name
 
 
+def copy_name_label(name, ancestors, rel, info, *, check_names):
+    """A commit or kept file lifts the name lists. Session history always refuses."""
+    return deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, stat.S_ISREG(info.st_mode),
+                      None if check_names else {'session history'})
+
+
 def source_copy_proof(bound, home, entry, entries, tracked):
     """Every file is in one of the commits, or is bytecode of such a file, or has an identical copy under saved_to.
     Returns the allocated size, the unlink key of every entry, the saved copies and a note."""
@@ -6752,9 +6758,7 @@ def source_copy_proof(bound, home, entry, entries, tracked):
         rows = tracked.get(rel, ())
         oid = None if kind == _DIR else blob_id(fd, name, info)
         proven = any(row[0] == kind and oid in (None, row[1]) for row in rows)
-        # A listed commit lifts the name lists, never the session history rule.
-        label = deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, kind == _FILE,
-                           {'session history'} if proven else None)
+        label = copy_name_label(name, ancestors, rel, info, check_names=not proven)
         if kind == _DIR and not proven and bytecode_source(rel):
             label = 'a folder named like bytecode'
         if label:
@@ -6838,9 +6842,6 @@ def identical_copy_proof(bound, home, entry, entries, top, result):
         size += info.st_blocks * 512
         if stat.S_ISDIR(info.st_mode):
             continue
-        if deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, stat.S_ISREG(info.st_mode),
-                      {'session history'}):
-            raise Refused(f'identical-copy: contains session history ({rel})')
         if stat.S_ISLNK(info.st_mode):
             content = os.readlink(name, dir_fd=fd)
             text, key = links.get(rel, (None, None))
@@ -6849,10 +6850,15 @@ def identical_copy_proof(bound, home, entry, entries, top, result):
             candidates = files.get(info.st_size, {})
             content = copy_sha256(fd, name, info) if candidates or saved else None
             match = candidates.get(content)
+        saved_key = saved_identity(saved / rel, content, info) if saved and not match else None
+        label = copy_name_label(name, ancestors, rel, info, check_names=saved_key is not None)
+        if label:
+            raise Refused(f'identical-copy: contains {label} ({rel}). Move it out if it is yours to keep, '
+                          'then preview again.')
         if match:
             proofs[rel] = ('kept', *match)
-        elif saved and (key := saved_identity(saved / rel, content, info)):
-            proofs[rel] = ('saved_to', rel, key)
+        elif saved_key is not None:
+            proofs[rel] = ('saved_to', rel, saved_key)
         else:
             unknown.append(rel)
             continue

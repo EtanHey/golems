@@ -568,16 +568,36 @@ class IdenticalCopyTests(CopyFixture):
     def test_saved_path_and_bytes(self):
         saved = self.saved()
         row = self.row(saved_to=str(saved))
-        self.put(self.copy, {'dir/data.db': 'edit'})
+        self.put(self.copy, {'dir/data.txt': 'edit'})
         self.put(saved, {'elsewhere': 'edit'})
-        self.refused('1 unproven file: dir/data.db', row)
-        self.put(saved, {'dir/data.db': 'edIt'})
-        self.refused('1 unproven file: dir/data.db', row)
-        self.put(saved, {'dir/data.db': 'edit'})
+        self.refused('1 unproven file: dir/data.txt', row)
+        self.put(saved, {'dir/data.txt': 'edIt'})
+        self.refused('1 unproven file: dir/data.txt', row)
+        self.put(saved, {'dir/data.txt': 'edit'})
         self.removed(row)
         done = self.receipts()[-1]
         self.assertEqual((done['saved_to'], done['kept_files'], done['saved_files']), (str(saved), 1, 1))
-        self.assertEqual((saved / 'dir/data.db').read_text(), 'edit')
+        self.assertEqual((saved / 'dir/data.txt').read_text(), 'edit')
+
+    def test_saved_listed_names(self):
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        for folder in (self.copy, saved):
+            self.put(folder, {'token_store.py': 'code', 'data/seed.db': 'data'})
+        self.refused('contains database (data/seed.db)', row)
+        self.put(self.kept, {'seed': 'data'})
+        self.refused('contains secret (token_store.py)', row)
+        self.put(self.kept, {'source': 'code'})
+        self.removed(row)
+        done = self.receipts()[-1]
+        self.assertEqual((done['kept_files'], done['saved_files']), (3, 0))
+
+    def test_saved_unique_size(self):
+        saved = self.saved()
+        for folder in (self.copy, saved):
+            self.put(folder, {'notes': 'longer than the kept file'})
+        self.removed(self.row(saved_to=str(saved)))
+        self.assertEqual(self.receipts()[-1]['saved_files'], 1)
 
     def test_links(self):
         (self.copy / 'link').symlink_to('../missing')
@@ -622,7 +642,9 @@ class IdenticalCopyTests(CopyFixture):
             self.refused('proof of item is the same inode')
 
     def test_saved_overlap(self):
-        self.refused('saved_to is in a temporary folder', self.row(saved_to=str(self.copy)))
+        # As in test_saved_to_place, isolate the path check from the temporary home check.
+        with mock.patch.object(self.module, 'overlaps_by_identity', return_value=False):
+            self.refused('saved_to overlaps a manifest target', self.row(saved_to=str(self.copy)))
         alternate = self.repo / 'docs.local/third'
         alternate.mkdir()
         rows = [self.row(saved_to=str(alternate)), self.row(path=alternate)]
@@ -652,6 +674,17 @@ class IdenticalCopyTests(CopyFixture):
                 self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
                 self.assertEqual(result.stdout.count('manifest conflict:'), 2)
                 self.assertIn('kept', result.stdout)
+
+    def test_kept_git_component(self):
+        kept = self.kept / '.git/files'
+        self.put(kept, {'other': 'same'})
+        self.refused('kept must be below', self.row(kept=kept))
+
+    def test_session_ancestor(self):
+        repo = self.repo.rename(self.repo.with_name('sessions'))
+        self.put(repo / 'docs.local/old', {'log.jsonl': 'same'})
+        self.refused('contains session history (log.jsonl)',
+                     self.row(path=repo / 'docs.local/old', kept=repo / 'docs.local/current'))
 
     def test_kept_place(self):
         alias = self.kept.parent / 'alias'
@@ -788,18 +821,25 @@ class IdenticalCopyTests(CopyFixture):
         os.mkfifo(self.copy / 'pipe')
         self.refused('pipe is a special file')
 
-    def test_single_device(self):
+    def changed_device(self, entry):
         walk = self.module.walk_fd
 
         def changed_device(fd):
             for rel, info, parent, name in walk(fd):
-                if name == 'item':
+                if rel == entry:
                     fields = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
                     info = types.SimpleNamespace(**dict(fields, st_dev=info.st_dev + 1))
                 yield rel, info, parent, name
 
-        with mock.patch.object(self.module, 'walk_fd', changed_device):
+        return mock.patch.object(self.module, 'walk_fd', changed_device)
+
+    def test_single_device(self):
+        with self.changed_device('item'):
             self.refused('mount point')
+
+    def test_kept_mount(self):
+        with self.changed_device('nested'):
+            self.refused('mount point in kept (nested)')
 
     def test_proof_race_and_resume(self):
         real = os.unlink

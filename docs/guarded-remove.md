@@ -1269,14 +1269,18 @@ yourself first, keeping its relative path.
 - **Check the files.** A regular file must match a different inode by size
   and SHA-256 anywhere in `kept`, or at the same relative path in `saved_to`.
   A symlink needs a symlink with exactly the same target text at the same
-  relative path in either folder. Links are never followed. A refusal gives
-  the count and first five paths without a match.
+  relative path in either folder. Links are never followed. File modes and
+  modification times are not compared between copies. An empty folder is
+  fine too. A refusal gives the count and first five paths without a match.
+- **Names.** The database, backup, model and secret name lists apply to the
+  names of `path` and `kept` and to files proven only by `saved_to`. A match
+  in `kept` lifts those lists for the file, even if it also has a saved copy.
+  Session history always refuses.
 - **Limits.** The old folder and the kept folder each allow up to 50,000
   entries and 8 GiB of regular file contents. Rows can share `kept`. The
-  remover hashes it once per run. The name lists apply to the names of
-  `path` and `kept`. Proven files may have listed names. Session history
-  still refuses, as do open files, running programs and the extended
-  attributes refused by [source-copy](#source-copy).
+  remover hashes it once per run. Open files and running programs still
+  refuse the row. The [source-copy](#source-copy) rules for extended
+  attributes apply here too.
 - **After a stop.** Just before removing each file or link, the remover
   checks the proof and the original again by device, inode, type, size,
   modification time, change time and link count. A missing or changed file
