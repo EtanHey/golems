@@ -84,6 +84,12 @@
         "^    \\['telegram-bot', /\\(\\?:\\(\\?<!\\[A-Za-z0-9_\\]\\)\\|\\(\\?<=\\(\\?<!\\[A-Za-z0-9_\\]\\)\\[Bb\\]\\[Oo\\]\\[Tt\\]\\)\\)\\\\d\\{8,10\\}:AA\\[A-Za-z0-9_-\\]\\{33\\}\\(\\?!\\[A-Za-z0-9_-\\]\\)/\\],$"
       ]
     },
+    "skills/golem-powers/drive-filing/scripts/scan-readings.test.mjs": {
+      "reason": "protective credential detector test with an invented key",
+      "patterns": [
+        "^test\\('unfinished code before a bot key holds', \\(\\) => hold\\('\\{\"t\":\"\\\\\\\\u001b\\[\\\\\\\\n' \\+ bot \\+ '\"\\}', 'telegram-bot'\\)\\);$"
+      ]
+    },
     "skills/golem-powers/drive-filing/scripts/credential-shapes.test.mjs": {
       "reason": "protective credential detector test with an invented key",
       "patterns": [

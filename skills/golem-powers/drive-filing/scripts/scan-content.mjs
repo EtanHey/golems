@@ -121,15 +121,16 @@ export function contentRules() {
 // A session file writes a line break as \n, a terminal log puts a colour code before a word and a link writes signs
 // as %3D. Each leaves a letter or a digit right before a key, where no rule looks for one. Undo them for a second read,
 // again while a code shows up inside a code (%250A, \u005cn); four rounds are the limit.
-const ESCAPES = /((?:\x1b|\\(?:u001b|x1b|033|e))(?:[()][0-~]|\[[0-?]{0,20}[ -/]{0,4}[@-~]))|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
-function decode(text, join = false) {
+const NARROW = /((?:\x1b|\\(?:u001b|x1b|033|e))\[[0-9;?]{0,20}[A-Za-z])|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+const ESCAPES = /((?:\x1b|\\(?:u001b|x1b|033|e))(?:[()](?!\\)[0-~]|\[[0-?]{0,20}[ -/]{0,4}(?!\\)[@-~]))|\\(?:u([0-9a-f]{4})|x([0-9a-f]{2})|[nrtbf](?:\\[nrtbf])*)|%([2-7][0-9a-f]|0[9ad])/gi;
+function decode(text, escapes = ESCAPES, join = false) {
   let terminal = false;
   for (let round = 0; round < 4 && /[\\%\x1b]/.test(text); round++) {
     // A replace callback retains every match. Flush output in batches instead,
     // keeping one cursor over the input so even nested escapes stay intact.
     const pieces = [], parts = [];
     let end = 0, match;
-    while ((match = ESCAPES.exec(text))) {
+    while ((match = escapes.exec(text))) {
       if (match.index > end) parts.push(text.slice(end, match.index));
       const hex = match[2] ?? match[3] ?? match[4];
       if (hex) {
@@ -139,7 +140,7 @@ function decode(text, join = false) {
         terminal = true;
         if (!join) parts.push(' ');
       } else parts.push(' ');
-      end = ESCAPES.lastIndex;
+      end = escapes.lastIndex;
       if (parts.length >= 16384) {
         pieces.push(parts.join(''));
         parts.length = 0;
@@ -156,9 +157,17 @@ export function unescaped(text) {
 }
 function textShapes(text, rules) {
   const { text: plain, terminal } = decode(text);
-  const joined = terminal ? decode(text, true).text : text;
-  return rules.filter(([, re]) => re.test(text) || (plain !== text && re.test(plain)) ||
-    (joined !== text && re.test(joined))).map(([name]) => name);
+  const readings = [text];
+  if (plain !== text) readings.push(plain);
+  // Every narrow terminal code also matches the wider pattern. Only a terminal
+  // match can make the readings diverge, including in a later round.
+  if (terminal) {
+    const narrow = decode(text, NARROW).text;
+    if (!readings.includes(narrow)) readings.push(narrow);
+    const joined = decode(text, ESCAPES, true).text;
+    if (!readings.includes(joined)) readings.push(joined);
+  }
+  return rules.filter(([, re]) => readings.some(reading => re.test(reading))).map(([name]) => name);
 }
 export function scanner() {
   const rules = contentRules();
