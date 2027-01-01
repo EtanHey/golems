@@ -887,6 +887,11 @@ def test_python_lane_balance():
     assert first["guard-refusal-ledgers"]["quiet"] and "disk-keeper" in second
     assert first["codex-policy-hook"]["seconds"] > first["heavy-suite-timeout"]["seconds"]
     assert second["heavy-survivors"]["seconds"] > second["merge-gate-history"]["seconds"]
+    # The scratch suite must start in the first quiet wave. Starting it
+    # after history left over two minutes on the last worker.
+    quiet = [u for u in second.values() if u.get("quiet") and not u.get("pairOnly")]
+    first_wave = sorted(quiet, key=lambda u: -u["seconds"])[:3]
+    assert "guarded-remove" in [u["name"] for u in first_wave]
     assert first["heavy-suite-timeout"]["quiet"]
     assert not (first["codex-policy-parity"].get("quiet") or first["codex-policy-parity"].get("alone"))
 
