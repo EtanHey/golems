@@ -9,9 +9,13 @@ type RemotionTestState = typeof globalThis & {
 
 export const remotionTestState = globalThis as RemotionTestState;
 
-mock.module("remotion", () => ({
+const mockRemotion = () => ({
   delayRender: () => 1,
   continueRender: () => {},
+  getRemotionEnvironment: () => ({ isRendering: false }),
+  cancelRender: (error: unknown) => {
+    throw error;
+  },
   AbsoluteFill: ({ children, style }: { children?: ReactNode; style?: CSSProperties }) => (
     <div style={style}>{children}</div>
   ),
@@ -57,4 +61,14 @@ mock.module("remotion", () => ({
     return outputStart + progress * (outputEnd - outputStart);
   },
   spring: () => 1,
-}));
+});
+
+// Standalone compositions can resolve a different installation than shared components.
+const compositionDir = new URL("../../../remotion/src/", import.meta.url);
+const installations = new Set([
+  import.meta.resolve("remotion"),
+  import.meta.resolve("remotion", compositionDir.href),
+]);
+for (const path of installations) {
+  mock.module(path, mockRemotion);
+}
