@@ -2388,6 +2388,69 @@ class GuardedRemoveTests(unittest.TestCase):
         return self.entry(self.copy, 'store-work-copy', ruling_file=str(self.ruling),
                           live_store=str(self.live), backup=str(self.saved))
 
+    def checkout_store_copy(self):
+        self.repo = self.noindex_repo('brainlayer')
+        return self.store_copy(self.repo / '.build.noindex/scrub-copy')
+
+    def assert_store_copy_removed(self, entry):
+        neighbour = self.copy.with_name('keep')
+        neighbour.mkdir()
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(neighbour.is_dir())
+        self.assertTrue((self.repo / '.git').exists())
+
+    def test_store_copy_checkout(self):
+        self.assert_store_copy_removed(self.checkout_store_copy())
+
+    def test_store_copy_checkout_locked_t3(self):
+        self.nested_t3_worktree(home=self.home)
+        self.repo_git('-C', str(self.main_checkout), 'worktree', 'lock', str(self.repo))
+        (self.repo / '.gitignore').write_text('.build.noindex/\n')
+        entry = self.store_copy(self.repo / '.build.noindex/copy')
+        with mock.patch.object(self.module, 'listed_lines', return_value=[str(self.copy.relative_to(self.home))]):
+            self.assert_store_copy_removed(entry)
+        self.assertIn(b'locked', self.repo_git('worktree', 'list', '--porcelain'))
+
+    def test_store_copy_checkout_shapes(self):
+        repo = self.noindex_repo('sample')
+        elsewhere = self.home / 'elsewhere'
+        self.fixture_git('init', elsewhere)
+        (elsewhere / '.gitignore').write_text('.build.noindex/\n')
+        for path, reason in ((repo / '.build.noindex', 'expected'), (repo / 'copy', 'expected'),
+                             (repo / '.build.noindex/deeper/copy', 'expected'),
+                             (elsewhere / '.build.noindex/copy', 'expected'),
+                             (repo / 'sub/.build.noindex/copy', 'top of its Git checkout'),
+                             (self.home / '.t3/worktrees/project/fake/.build.noindex/copy', 'linked worktree')):
+            with self.subTest(path=path), mock.patch.object(
+                    self.module, 'listed_lines', return_value=[str(path.relative_to(self.home))]):
+                entry = self.store_copy(path)
+                self.assert_refused(entry, reason)
+
+    def test_store_copy_checkout_unlisted(self):
+        self.assert_refused(self.store_copy(self.noindex_repo() / '.build.noindex/copy'), 'not on scripts/lib')
+
+    def test_store_copy_checkout_tracked(self):
+        entry = self.checkout_store_copy()
+        self.repo_git('add', '-f', str(self.db))
+        self.assert_refused(entry, 'Git tracks content')
+
+    def test_store_copy_checkout_ignore_rechecked(self):
+        entry = self.checkout_store_copy()
+        ignore = self.repo / '.gitignore'
+        result = self.apply_with([entry], [self.unused_hook(3, lambda: ignore.write_text(''))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('does not ignore', result.stderr)
+        self.assertTrue(self.db.exists())
+        self.assert_refused(entry, 'does not ignore')
+
+    def test_store_copy_checkout_retry(self):
+        entry = self.checkout_store_copy()
+        self.interrupt_store_copy(entry)
+        self.assert_store_copy_removed(entry)
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
+
     def test_store_copy_preview_and_remove_without_reading_members(self):
         entry = self.store_copy('brainlayer-mask4')
         marker = self.copy / 'fixture.key'
@@ -2548,6 +2611,31 @@ class GuardedRemoveTests(unittest.TestCase):
         entry = self.store_copy()
         (self.copy / 'alias').symlink_to(self.live)
         self.assert_refused(entry, 'symlink leaves the work copy (alias)')
+
+    def test_store_copy_python_backup_name(self):
+        entry = self.store_copy('brainlayer-replay1')
+        source = self.copy / 'src/backup_daily.py'
+        source.parent.mkdir()
+        source.touch()
+        os.utime(source, (100, 100))
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_python_backup_limits(self):
+        entry = self.store_copy()
+        for name in ('backup.db.zst', 'store-backup.db', 'backup.sqlite', 'backup.dump', 'backup.gz',
+                     'backup.tar', 'backup.zip', 'backup.bak', 'backup', 'backup.py.gz', 'backup.js'):
+            with self.subTest(name=name):
+                path = self.copy / name
+                path.touch()
+                self.assert_refused(entry, f'contains backup: {name}')
+                path.unlink()
+        link = self.copy / 'backup.py'
+        link.symlink_to('nested/copy.db')
+        self.assert_refused(entry, 'contains backup: backup.py')
+        link.unlink()
+        link.mkdir()
+        self.assert_refused(entry, 'contains backup: backup.py')
 
     def test_store_copy_preserves_other_name_denials(self):
         entry = self.store_copy()
