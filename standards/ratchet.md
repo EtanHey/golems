@@ -451,7 +451,7 @@ installed X without a marker fails with `needs attention`; investigate the origi
 never infer success from release.json alone. A successful apply atomically writes success.json
 in its head-prefixed stage only after every guard and repoint passes. Otherwise:
 back up skill roots (log path/size), record release/config/skill inventories, copy verified
-assets via BatchMode SSH/SCP, `install.sh --from-file --sums --preserve-releases`, then vendor
+assets via BatchMode SSH/SCP, `install.sh --from-file --sums`, then vendor
 repoint dry-run/apply. Preserve M1-only entries and Codex `Keeping existing path` messages;
 release/vendor links may be replaced. Managed checkout links may repoint to the installed
 same-name skill, but must remain present. Compare config.toml hashes even after install failure.

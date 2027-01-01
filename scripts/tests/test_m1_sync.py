@@ -70,6 +70,7 @@ for p in sys.argv[7:-1]: shutil.copy(p, dest / Path(p).name)
     def payload(self, installed_head=HEAD):
         installer = '''#!/bin/sh
 printf 'install\\n' >> "$EVENTS"
+printf '%s\\n' "$@" > "$HOME/install-args"
 [ -z "${BAD_CONFIG:-}" ] || echo changed >> "$HOME/.codex/config.toml"
 [ -z "${CONFIG_AFTER_FILE:-}" ] || cp "$CONFIG_AFTER_FILE" "$HOME/.codex/config.toml"
 [ -z "${DELETE_SKILL:-}" ] || rm "$HOME/.codex/skills/only-m1/SKILL.md"
@@ -130,6 +131,13 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
             self.assertNotIn('ssh', self.events())
             self.assertNotIn('copy', self.events())
             self.assertIn('parity', self.events())
+
+    def test_install_uses_the_installers_own_release_limit(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = (self.remote / 'install-args').read_text().splitlines()
+        self.assertEqual(args[::2], ['--from-file', '--sums'])
+        self.assertEqual(len(args), 4)
 
     def test_firecrawl_outage_finishes_repoint_without_success(self):
         result = self.invoke(INSTALL_FAIL='78')
