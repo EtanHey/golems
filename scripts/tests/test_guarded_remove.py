@@ -2894,10 +2894,12 @@ class GuardedRemoveTests(unittest.TestCase):
         target = self.home / 'sample'
         target.mkdir()
         program = target / 'task.py'
-        program.write_text('import time\ntime.sleep(60)\n')
-        child = subprocess.Popen([sys.executable, str(program)], env=self.child_env(stubs=False))
+        program.write_text('import time\nprint("up", flush=True)\ntime.sleep(60)\n')
+        child = subprocess.Popen([sys.executable, str(program)], env=self.child_env(stubs=False), stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
         self.addCleanup(child.wait)
         self.addCleanup(child.kill)
+        child.stdout.readline()  # on a busy Mac ps shows no arguments until the program runs
         self.processes.append((child.pid, sys.executable))
 
         def only_child(argv, **options):
@@ -2908,9 +2910,10 @@ class GuardedRemoveTests(unittest.TestCase):
             self.module.check_no_process(target)
 
     def check_child_args(self, target, *args, refusal='process {pid} names the target'):
-        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args],
-                              env=self.child_env(stubs=False)) as child:
+        with subprocess.Popen([sys.executable, '-c', 'import time; print("up", flush=True); time.sleep(60)', *args],
+                              env=self.child_env(stubs=False), stdout=subprocess.PIPE) as child:
             try:
+                child.stdout.readline()
                 self.module.Popen = subprocess.Popen
                 with self.assertRaisesRegex(self.module.Refused, refusal.format(pid=child.pid)):
                     self.module.check_no_process(target)
