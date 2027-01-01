@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -282,8 +283,16 @@ def alive(pid):
     return True
 
 
-@pytest.mark.parametrize("mode", ["load", "write"])
-def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, home):
+def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(home):
+    # Overlap the two 12 s alarms. Each mode has its own hooks, pids and ledger.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        checks = [pool.submit(check_hung_helper, mode, home / mode) for mode in ("load", "write")]
+        for check in checks:
+            check.result()
+
+
+def check_hung_helper(mode, home):
+    (home / "private").mkdir(parents=True)
     tree = hung_tree(home, mode)
     ledger = home / "ledger.jsonl"
     for guard, g in sorted(GUARDS.items()):
