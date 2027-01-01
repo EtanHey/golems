@@ -1,7 +1,7 @@
 import { programForInstall } from "./job-app-program.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { realpathSync, accessSync, constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,7 +57,13 @@ export function install({ home = homedir(), nodeBin = existsSync("/opt/homebrew/
   run("/bin/launchctl", ["bootstrap", `gui/${process.getuid()}`, plist]);
   return { plist, runner, state, service };
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); }
+  catch { return false; }
+}
+
+if (isMain()) {
   try { console.log(JSON.stringify(install(), null, 2)); }
   catch (error) { console.error(`ERROR install design skill updater: ${error.message}`); process.exitCode = 1; }
 }

@@ -208,6 +208,17 @@ test.each(Object.entries(wrapped))('a key right after %s holds', async (_, wrap)
   const { scanData } = await import('./scan-content.mjs');
   for (const [rule, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest)), 'session.jsonl')).shapes).toContain(rule);
 });
+test('keys behind different codes in one text all hold', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  const [github, google, , supabase] = before.map(([, start, rest]) => start + rest);
+  const text = `first\\n${github} \x1b[32mok${'\x1b[0m'}${google} https://example.org/?q=a%0A${supabase}`;
+  expect((await scanData(Buffer.from(text), 'notes.md')).shapes).toEqual(expect.arrayContaining(['github', 'google', 'supabase']));
+});
+test('a key behind a code holds inside a packed log', async () => {
+  const { scanData } = await import('./scan-content.mjs');
+  const [, start, rest] = before[0];
+  expect((await scanData(gzipSync(JSON.stringify({ text: `first\n${start}${rest}` })), 'run.log.gz')).shapes).toContain('github');
+});
 test.each(Object.entries(wrapped))('a key cut short after %s stays clear', async (_, wrap) => {
   const { scanData } = await import('./scan-content.mjs');
   for (const [, start, rest] of [...before, ...forms]) expect((await scanData(Buffer.from(wrap(start + rest.slice(0, 8))), 'session.jsonl')).shapes).toEqual([]);
