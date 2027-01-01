@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { isUtf8 } from 'node:buffer';
 import * as zlib from 'node:zlib';
+import { startedDirectly } from './started-directly.mjs';
 
 export const MAX_SCAN_BYTES = 64 * 1024 * 1024;
 export const SCAN_TIMEOUT_MS = 15_000;
@@ -36,7 +37,21 @@ export function mediaMagic(b) {
       b.toString('ascii', 4, 8) === 'ftyp' && /^(isom|iso[0-9]|mp4[12]|M4[AV] |qt  |avif|avis|heic|heix|hevc|mif1|msf1|3g[p2])/.test(b.toString('ascii', 8, 12))) ||
     (b.toString('ascii', 0, 4) === 'RIFF' && /WAVE|WEBP|AVI /.test(b.toString('ascii', 8, 12))) ||
     /^(494433|664c6143|4f676753|1a45dfa3)/.test(hex) ||
-    (b.length >= 4 && b[0] === 0xff && (b[1] & 0xe0) === 0xe0 && (b[1] & 6) !== 0);
+    // FF FE opens UTF-16 text; its zero bytes hide every credential shape from a raw scan.
+    (b.length >= 4 && b[0] === 0xff && b[1] !== 0xfe && (b[1] & 0xe0) === 0xe0 && (b[1] & 6) !== 0);
+}
+// Media can hold UTF-16 or UTF-32 text (sound tags, or text whose first bytes look
+// like media). Decode it in both byte orders from both offsets, then apply every rule.
+function wideShapes(data) {
+  if (!/(?:[\t\n\r\x20-\x7e]\0{1,3}){4}/.test(data.toString('latin1'))) return [];
+  const rules = contentRules();
+  return [0, 1].flatMap(start => {
+    const little = data.subarray(start, start + ((data.length - start) & ~1));
+    return [little, Buffer.from(little).swap16()].flatMap(bytes => {
+      const text = bytes.toString('utf16le').replaceAll('\0', '');
+      return rules.filter(([, re]) => re.test(text)).map(([name]) => name);
+    });
+  });
 }
 function compression(b) {
   const hex = b.subarray(0, 8).toString('hex');
@@ -114,7 +129,7 @@ export async function scanData(data, abs = '', { history = false } = {}) {
     if (mediaMagic(data)) {
       if (history) return {shapes:['scan-unsupported-encoding']};
       const scan = scanner(); scan.push(data);
-      return {shapes:scan.result()};
+      return {shapes:[...new Set([...scan.result(), ...wideShapes(data)])]};
     }
     const format = compression(data);
     if (format === 'unsupported' || /\.(zip|xz|bz2|7z|tar|tgz|taz|br|lz4|rar)$/i.test(abs)) throw new Error('scan-unsupported-decoder');
@@ -168,4 +183,4 @@ export async function scanFile(abs) {
   }
   return { shapes: result, sha256, bytes, magic };
 }
-if (process.argv[1] === new URL(import.meta.url).pathname) process.stdout.write(JSON.stringify(await scanFile(process.argv[2])));
+if (startedDirectly(import.meta.url)) process.stdout.write(JSON.stringify(await scanFile(process.argv[2])));
