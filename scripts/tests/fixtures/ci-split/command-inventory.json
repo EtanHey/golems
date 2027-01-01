@@ -64,7 +64,8 @@
     "node --test scripts/tests/ratchet-guarded-set.test.mjs",
     "node --test scripts/tests/prune-runs.test.mjs",
     "node --test scripts/tests/pr-wait-hygiene.test.mjs",
-    "node --test scripts/tests/install-receipt.test.mjs scripts/tests/t3-mcp-holders.test.mjs scripts/tests/golems-receipt-core.test.mjs scripts/tests/receipt-validator-build.test.mjs scripts/tests/container-teardown.test.mjs scripts/tests/pr-chain-span.test.mjs scripts/tests/bats-coverage.test.mjs scripts/tests/codex-internal-role.test.mjs scripts/tests/google-drive-oauth-guard.test.mjs scripts/tests/stalker-morning-launchd.test.mjs scripts/tests/stalker-model-roles.test.mjs scripts/tests/stalker-human-digest.test.mjs scripts/tests/stalker-digest-curation.test.mjs skills/golem-powers/agent-routing/scripts/launch-guard.test.mjs scripts/tests/check-telegram-retirement.test.mjs"
+    "node --test scripts/tests/install-receipt.test.mjs scripts/tests/t3-mcp-holders.test.mjs scripts/tests/golems-receipt-core.test.mjs scripts/tests/receipt-validator-build.test.mjs scripts/tests/container-teardown.test.mjs scripts/tests/pr-chain-span.test.mjs scripts/tests/bats-coverage.test.mjs scripts/tests/codex-internal-role.test.mjs scripts/tests/google-drive-oauth-guard.test.mjs scripts/tests/stalker-morning-launchd.test.mjs scripts/tests/stalker-model-roles.test.mjs scripts/tests/stalker-human-digest.test.mjs scripts/tests/stalker-digest-curation.test.mjs skills/golem-powers/agent-routing/scripts/launch-guard.test.mjs",
+    "node --test scripts/tests/check-telegram-retirement.test.mjs"
   ],
   "scripts_outside_inventory": [
     "scripts/tests/boundary-clones-node.test.mjs",

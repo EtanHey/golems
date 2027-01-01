@@ -165,10 +165,15 @@
         "^\\ \\ allow\\.files\\[\"docs/history\\.md\"\\]\\.patterns\\ =\\ \\[\"Telegram\"\\];$"
       ]
     },
-    ".github/workflows/golem-powers-skill-tests.yml": {
-      "reason": "CI invokes the residue guard and its negative-regression suite.",
+    "scripts/ci/node-suites.json": {
+      "reason": "The Node row runs the retirement guard regression suite as a standalone unit.",
       "patterns": [
-        "^\\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ \\ scripts/tests/check\\-telegram\\-retirement\\.test\\.mjs$",
+        "^    \\{\"name\":\"retirement-check\",\"command\":\\[\"node\",\"--test\",\"scripts/tests/check-telegram-retirement\\.test\\.mjs\"\\],\"seconds\":1\\.16\\},$"
+      ]
+    },
+    ".github/workflows/golem-powers-skill-tests.yml": {
+      "reason": "CI invokes the residue guard.",
+      "patterns": [
         "^\\ \\ \\ \\ \\ \\ \\-\\ name:\\ Enforce\\ Telegram\\ retirement$",
         "^\\ \\ \\ \\ \\ \\ \\ \\ run:\\ node\\ scripts/ci/check\\-telegram\\-retirement\\.mjs$"
       ]
@@ -176,7 +181,7 @@
     "scripts/tests/fixtures/ci-split/command-inventory.json": {
       "reason": "CI command inventory names the residue guard and its negative-regression suite.",
       "patterns": [
-        "^      \"node --test (?!.*telegram.*telegram)[\\w/ .-]+ scripts/tests/check-telegram-retirement\\.test\\.mjs\",$",
+        "^    \"node --test scripts/tests/check-telegram-retirement\\.test\\.mjs\"$",
         "^      \"node scripts/ci/check-telegram-retirement\\.mjs\",$"
       ]
     }
