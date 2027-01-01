@@ -129,6 +129,18 @@ test('an empty folder is held when the check is started by its real path', async
   expect(JSON.parse(result.stdout)[0]).toMatchObject({status:'HOLD',files:0,held:[{rule:'scan-no-files'}]});
   expect(result).toMatchObject({status:1,stderr:'scan-no-files\n'});
 });
+test('a saved report of an empty folder never verifies', async () => {
+  const { mkdirSync, realpathSync, writeFileSync } = await import('node:fs');
+  const { spawnSync } = await import('node:child_process');
+  const root = join(fixture({'run/a.txt':'clean notes'}),'docs.local');
+  const empty = join(root,'empty'), receipt = join(root,'receipt.json');
+  mkdirSync(empty);
+  for (const reports of [[], [{root:realpathSync(empty),status:'CLEAR',files:0,members:[]}]]) {
+    writeFileSync(receipt,JSON.stringify(reports));
+    expect(spawnSync('node',[join(import.meta.dir,'classify.mjs'),'--verify',receipt],{encoding:'utf8'}))
+      .toMatchObject({status:1,stdout:'',stderr:'scan-receipt-mismatch\n'});
+  }
+});
 test('the engine runs through a linked skill folder', async () => {
   const { root, run } = await linked({'run/a.txt':'clean notes'});
   expect(JSON.parse(run('classify-engine.mjs',JSON.stringify({root,options:{}})).stdout)).toMatchObject({status:'CLEAR',files:1});
