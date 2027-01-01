@@ -94,8 +94,8 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. For build output inside a worktree, `scripts/trim-builds` remains the route. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
-| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew` or one of its `downloads`, `npm_cache`, `pip_cache/http-v2` and `cargo_cache` folders, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. In a `.venv`, installation records can also prove packaged models, backup scripts, files with secret-like names and credential examples. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew` or one of its `downloads`, `npm_cache`, `pip_cache/http-v2` and `cargo_cache` folders, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache allows its two regular indexes `manifests/manifest.db` and `package-collection.db` and their `-wal` and `-shm` files at those exact paths only. The collection sidecars require the main index. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
@@ -112,7 +112,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
-| `source-copy` | One [unpacked copy of known commits](#source-copy) below a checkout's ignored `.build.noindex/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
+| `source-copy` | One ignored [unpacked copy of known commits](#source-copy) below a checkout's `.build.noindex/` or `.build/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -341,8 +341,8 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
     they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts
     inside the folder do not count: a clone there has a `.git`, which refuses the row by itself.
 
-  A plain `.build` outside `.build.noindex` has none of these three exceptions, only the
-  [index records](#names-judged-by-place-build-output-and-cache) its own rules clear.
+  Outside `.build.noindex`, the [package build rules](#names-judged-by-place-build-output-and-cache)
+  determine which of these exceptions apply to a `.build`.
 
   The model and session-history lists are never lifted, and every structural refusal still applies, so a
   build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
@@ -350,6 +350,8 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   `build.db`.
 - **Deeper folders** such as `.build.noindex/run/x/build` need the same proof. Select the build folder itself,
   leaving its parents and siblings in place. Deeper names already on the trim list keep their own rules.
+  The SwiftPM rule refuses a deeper target if its own name ends in `.app` or the path to it passes through
+  `docs.local/worktrees-closed/` or `docs.local/worktree-archive/`.
   The closed-worktree exception still applies only to direct children of `.build.noindex`.
 
 The rule lives in the remover, not in `scripts/lib/trim-build-output-names.txt`. That file also feeds
@@ -372,6 +374,13 @@ A `node_modules` or `.next` must also be one that an install or build makes agai
 - Git lists no unignored file in the folder, and it ignores the folder;
 - a manifest or lockfile sits beside it as a regular file: `package.json`, `package-lock.json`,
   `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`.
+
+Under `~/.t3`, only a `.next` directory can use this rule. At preview and again before removal,
+the remover checks both directions of the [worktree registration](#worktree-scratch) in either
+supported T3 layout. The checkout containing the build must be that same linked worktree.
+A main checkout, an intervening checkout or a symlink in the path fails the check.
+The remover also scans every regular file in this output for credentials and binds the contents
+to the preview. A `.next` directly under `.build.noindex` cannot qualify through the SwiftPM rule.
 
 ## Names judged by place (`build-output` and `cache`)
 
@@ -400,17 +409,35 @@ and no other kind changes.
     `.next` being removed (the row's own path ends in `.next`), where the bundler names chunks after the modules in
     them.
 
+  For `build-output`, the remover can check a regular package file under `.venv/lib/python3.N/site-packages/`
+  against that site's `*.dist-info/RECORD`. The exact path, whole-file SHA-256 and any stated size
+  must match. A packaged model or `*backup*` file also needs a clean credential scan. A packaged model,
+  a secret-like name, data in a folder named like a secret, or a credential hit such as `test.key` requires
+  exactly one matching row, one owner and no `direct_url.json` beside its RECORD. A `*backup*` file
+  relying on RECORD needs that proof too, unless it ends in `.sh`, `.bash`, `.zsh` or `.plist`.
+  Every file in a namespace such as `tiktoken_ext/` needs that proof. Apply rechecks the file and
+  its owning RECORD against the preview. This trusts local installation records. Links,
+  never-exempt names, certificates, bytecode hits, model stores and unrelated refusals keep
+  their checks. The model and secret exceptions exclude `node_modules`.
+
   A regular file matching only `*.db-*` gets the same scan and binding with one of those endings
   inside a proven dependency folder. A chunk alone does not qualify. Database sidecars still refuse.
 
   When the `build-output` row removes a proven `.next`, regular files below `server/app/` or
   `server/pages/` ending in `.html`, `.rsc`, `.body` or `.meta` get the same full credential scan,
   preview digest and removal check if they match only `*token*`, `*secret*`, `*credential*` or `*password*`.
+  The same checks apply below `server/route-cache/<kind>/<hash>/$/` for those four lowercase endings.
+  The kind must be `APP_PAGE` or `PAGES`, the hash must be exactly 64 lowercase hexadecimal digits,
+  and `$` is a literal directory name.
+  Neither page rule applies inside a package subfolder cleared by name, such as `pkg/tokens/` in `node_modules`.
 
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
   An ignored `.build` that passes the [SwiftPM layout checks](#build-output-inside-buildnoindex) gets the same build database, index and compiler product rules, including a full scan of native token-named products matched to tracked Swift sources.
+  When an editor has only built the index, `.build` can contain just the directory `index-build/`.
+  In that case the remover checks the SwiftPM layout inside that directory, including workspace state
+  and a plan or products. A sibling entry or a symlink in place of the directory prevents this shortcut.
 - **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
   `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a
@@ -425,8 +452,9 @@ and no other kind changes.
   bound by its target text, never followed.
 - **A deeper folder inside a package** with such a name (`css-tree/lib/tokenizer`, a crate's
   `src/…/Security/Credentials`) is cleared too, and every file below it, whatever its own name, must then be a file
-  the first rule clears: it needs a listed ending, and its bytes get the scan below. A data file there refuses
-  (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`). A folder in a package slot
+  the first rule clears. It needs a listed ending or the Python proof above, and its bytes get the scan below.
+  Other data refuses (`contains secret (css-tree/lib/tokenizer): a folder named like a secret is cleared …`).
+  A folder in a package slot
   that is not a package (no `package.json`) is not cleared, and neither is a folder named exactly `Backup` or
   `backups` (any case), wherever it sits.
 - **A link** with such a name in a package slot (pnpm's and bun's `node_modules/js-tokens -> …`) is cleared: a link
@@ -475,8 +503,10 @@ and no other kind changes.
   In a cache, Git must track none of the files and links these rules newly clear: the remover asks every checkout
   around the cache the same way, and a tracked one refuses (`Git tracks <path>, which only the name rules would clear`).
   Outside any Git checkout nothing in a cache is tracked.
-- **The exact-path exception ends the same way.** The SwiftPM cache's own index (`manifests/manifest.db`, `-wal`,
-  `-shm`, in the kinds table) is lifted from the database list at that path only, and is then read in full, scanned, put in the
+- **The exact-path exception ends the same way.** The collection index needs a SQLite header. It and its
+  sidecars must each have one link. As with the manifest index, the path identifies the purpose of the
+  database. The remover cannot distinguish a different SQLite database put there before preview.
+  Each SwiftPM index and its sidecars are read in full, scanned, put in the
   digest, bound at unlink and checked in Git like every cleared file. A size limit (the certificates' 4 MiB) refuses;
   nothing is ever skipped for its size.
 
@@ -484,7 +514,7 @@ What is lost: a package-shaped folder goes whole, as a build folder always has f
 and files of your own placed inside a package folder go with it, `file:` and `workspace:` packages and patched
 packages included. This is a stated limit, not a refusal (owner ruling, 23 Dec 2026).
 
-Never cleared, wherever they sit: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
+Still refused without the Python proof above: a file with such a name but no listed ending (`token.json`, `credentials.yml`,
 `secrets.txt`, `backup.sql`, `x.backup`, `backup.tar.gz`, `id_rsa`, a name with no ending), any such name outside a
 dependency folder, the never-exempt names even with a code ending (`.env*`, `.netrc`, `.npmrc`, `.pypirc`,
 `auth.json`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`, `*.keychain*`, `*.kdbx`, `*.p12`, `*.pfx`, and a
@@ -1166,8 +1196,9 @@ commits its files come from.
 }]
 ```
 
-- **The place.** The copy is below `.build.noindex` at the top of its nearest Git
-  checkout. That checkout ignores it, and no checkout around it tracks anything in
+- **The place.** The copy is below `.build.noindex` or `.build` at the top of its nearest Git
+  checkout. Select the copy itself. Neither parent qualifies as a copy. That checkout ignores the copy,
+  and no checkout around it tracks anything in
   it. The current user owns every entry. A `.git` file or folder anywhere inside
   refuses, so a clone or a worktree is never a source copy.
 - **`commits`.** One to five full 40-character commit ids of that checkout. A tag or
@@ -1572,7 +1603,8 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
-  Exceptions under `~/.t3` are eligible [worktree scratch](#worktree-scratch) and
+  Exceptions under `~/.t3` include eligible [worktree scratch](#worktree-scratch),
+  [`.next` builds](#node_modules-and-next-must-be-regenerable) and
   [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);
