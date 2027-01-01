@@ -120,6 +120,25 @@ class ReviewHead(unittest.TestCase):
     def test_approval(self):
         self.check(self.verdict(), association='COLLABORATOR')
 
+    def test_extra_reader_cannot_approve(self):
+        for name in ('cursor', 'grok', 'grok-build', 'xai', 'gemini', 'google', 'antigravity'):
+            with self.subTest(name=name):
+                self.check(self.verdict().replace('claude', name), body=RECORD.replace('claude', name),
+                           error='Claude or Codex')
+
+    def test_extra_reader_cannot_clear_changes(self):
+        for name in ('grok', 'antigravity'):
+            with self.subTest(name=name):
+                self.check(self.verdict('CHANGES', 2), self.verdict('LEAD-CHECK', 2).replace('claude', name),
+                           body=RECORD.replace('1/0', '2/0'), error='Claude or Codex')
+
+    def test_extra_reader_comments(self):
+        self.check(self.verdict(), 'Grok read the diff.')
+        self.check(self.verdict(), self.verdict().replace('claude', 'grok'), error='reviewer named')
+        self.check(self.verdict().replace('claude', 'grok'), self.verdict())
+        self.check(self.verdict(), body=RECORD.replace('codex', 'cursor'))
+        self.allowed(REFUSAL.replace('codex', 'xai'), self.verdict(), allowance=ALLOWANCE.replace('codex', 'xai'))
+
     def test_automation_only_implements(self):
         body = RECORD.replace('codex/model/medium', 'automation/upstream-sync/default')
         for reviewer in ('codex', 'claude'):
