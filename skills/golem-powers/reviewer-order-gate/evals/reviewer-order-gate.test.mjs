@@ -37,7 +37,7 @@ function writeStub(bin, body) {
 }
 
 // Returns { stdout, log, elapsedMs } for one hook run.
-function runHook({ payload, files = {}, gh, env = {} }, stdinOverride) {
+function runHook({ payload, files = {}, gh, env = {}, lookup_slack_ms, slow = false }, stdinOverride) {
   const dir = mkdtempSync(path.join(tmpdir(), "reviewer-order-gate-"));
   try {
     for (const [rel, content] of Object.entries(files)) {
@@ -79,12 +79,24 @@ function runHook({ payload, files = {}, gh, env = {} }, stdinOverride) {
         `f='${dir}/resp-'"$n"'.json'`,
         `[ -f "$f" ] || f='${dir}/resp-default.json'`,
         `if [ -f '${dir}/resp-'"$n"'.hang' ]; then trap '' TERM; exec sleep 10; fi`,
+        slow ? "sleep 0.4" : "",
         `cat "$f"`,
       ].join("\n"));
     } else {
       writeStub(bin, `printf '%s\\n' "$*" >> '${log}'\necho 'stub: unexpected gh call' >&2\nexit 1`);
     }
     if (!existsSync(HOOK)) return { stdout: {}, log: "", elapsedMs: 0 }; // ungated baseline
+    if (lookup_slack_ms != null) {
+      // A frozen evaluate() clock cannot stop spawnSync's real timeout. Time
+      // the ordinary first answer and reserve that cost for each lookup.
+      const refs = gate.extractPrRefs(payload.tool_input.task);
+      const start = performance.now();
+      const probe = spawnSync("gh", ["pr", "view", ...refs[0].args], { env: { PATH, HOME: dir }, timeout: 1500 });
+      const cost = Math.ceil(performance.now() - start);
+      expect(probe.status).toBe(0);
+      writeFileSync(log, "");
+      env = { ...env, REVIEWER_ORDER_GATE_GH_BUDGET_MS: String(cost * refs.length + lookup_slack_ms) };
+    }
     const started = performance.now();
     const proc = spawnSync(NODE, [HOOK], {
       input: stdinOverride ?? JSON.stringify(sub(payload, dir)),
@@ -150,11 +162,21 @@ for (const fx of fixtures) {
       expect(hso?.permissionDecision).toBeUndefined();
       expect(hso?.additionalContext).toContain("REVIEWER-ORDER-GATE advisory");
       expect(hso?.additionalContext).toContain(fx.reason_contains);
+      if (fx.lookup_slack_ms != null) expect(hso.additionalContext).toContain("gh pr view 2 ");
     } else {
       throw new Error(`unknown expect ${fx.expect}`);
     }
     if (fx.expect === "UNTOUCHED") expect(log).toBe("");
     if (fx.expect_gh_args) expect(log.split("\n")[0].startsWith(fx.expect_gh_args.join(" "))).toBe(true);
+  });
+}
+
+for (const [file, reason] of [["23-", "returned non-JSON output"], ["24-", "timed out"]]) {
+  test(`slow gh: PR 2 ${reason} after pending PR 1`, () => {
+    const fx = fixtures.find((fixture) => fixture.file.startsWith(file));
+    const { stdout, log } = runHook({ ...fx, slow: true });
+    expect(stdout.hookSpecificOutput?.additionalContext).toContain(`gh pr view 2 ${reason}`);
+    expect(log.trim().split("\n").map((line) => line.split(" ")[2])).toEqual(["1", "2"]);
   });
 }
 
