@@ -7714,7 +7714,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
     def test_places_exact(self):
         for root in ('.cursor', '.cmux', '.cache/cmux', '.config/cmux', '.local/share/cursor-agent',
                      'Library/Application Support/Cursor', 'Library/Application Support/cmux',
-                     '.local/state/terminal-mac-tmac-m4', '.vlv', 'vl-ship', 'vl-int', 'brainlayer-1579-deploy',
+                     '.local/state/terminal-mac-tmac-m4', '.vlv', 'vl-ship', 'brainlayer-1579-deploy',
                      '.build.noindex', 'scratch', 'conductor', '.cache/voicelayer-bakeoff', '.cache/t3speak',
                      '.golems/backups', '.golems/archive', '.golems/m1-sync', '.codex/operations',
                      '.config/cmux-m-01a', '.config/cmux-c-bA', '.config/cmux-instance-0'):
@@ -8322,6 +8322,16 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.tracked.write_text('not bundled')
         self.repo_git('commit', '-am', 'second')
         return self.repo_git('rev-parse', 'HEAD').strip().decode()
+
+    def test_retired_locations(self):
+        for root in ('Gits/vl-int', 'Gits/vl-ib', 'vl-ship/repo'):
+            with self.subTest(root=root):
+                target = self.home / root
+                row = self.entry(target, 'retired-checkout', bundles=[str(self.home / 'saved.bundle')], patches=[])
+                self.assertEqual(self.module.validate_entry(row, self.home), target)
+                self.assert_refused(dict(row, path=str(target) + '2'), 'retired-checkouts.txt')
+        loose = self.put_tree(self.home / 'vl-int', {'report': 'example'})
+        self.assert_refused(self.listed_release(loose / 'report'), 'below')
 
     def test_retired_archived(self):
         entry = self.retired(stash=True, edits=True)

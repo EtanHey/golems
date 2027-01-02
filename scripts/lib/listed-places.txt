@@ -8,7 +8,6 @@ Library/Application Support/cmux
 .local/state/terminal-mac-tmac-m4
 .vlv
 vl-ship
-vl-int
 brainlayer-1579-deploy
 .build.noindex
 scratch
