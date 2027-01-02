@@ -154,7 +154,9 @@ class StateT3:
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
                 db.execute('PRAGMA query_only=ON')
                 db.execute('BEGIN')
-                if db.execute('SELECT type FROM sqlite_master WHERE name = ?', (DROPPED_TABLE,)).fetchall():
+                # SQLite finds a table whatever the case of its name, so this check does too.
+                if db.execute('SELECT type FROM sqlite_master WHERE name = ? COLLATE NOCASE',
+                              (DROPPED_TABLE,)).fetchall():
                     raise ValueError(f'T3_SCHEMA_CHANGED: {DROPPED_TABLE} is present, expected absent '
                                      '(an older T3 wrote this database)')
                 for table, columns in STATE_SCHEMA.items():

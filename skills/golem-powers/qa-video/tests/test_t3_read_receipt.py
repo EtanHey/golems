@@ -648,15 +648,23 @@ def test_item_order_comes_from_the_items_own_rows(tmp_path):
     assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
 
 
-@pytest.mark.parametrize('order', ['ordinal', '-ordinal'], ids=['same_order', 'other_order'])
-def test_a_leftover_positions_table_is_refused_before_any_row_query(tmp_path, monkeypatch, order):
+LEFTOVER_POSITIONS = {
+    'same_order': ('orchestration_v2_turn_item_positions', 'TABLE', 'ordinal'),
+    'other_order': ('orchestration_v2_turn_item_positions', 'TABLE', '-ordinal'),
+    'other_case': ('Orchestration_V2_Turn_Item_Positions', 'TABLE', '-ordinal'),
+    'view': ('orchestration_v2_turn_item_positions', 'VIEW', '-ordinal'),
+    'view_other_case': ('ORCHESTRATION_V2_TURN_ITEM_POSITIONS', 'VIEW', '-ordinal'),
+}
+
+
+@pytest.mark.parametrize('left', sorted(LEFTOVER_POSITIONS))
+def test_a_leftover_positions_table_is_refused_before_any_row_query(tmp_path, monkeypatch, left):
     """An older T3 ordered items by this table, so a database that still has it is not read at all."""
     window = fixture(tmp_path)
+    name, kind, order = LEFTOVER_POSITIONS[left]
     with closing(sqlite3.connect(state_db(tmp_path))) as db:
-        db.execute('CREATE TABLE orchestration_v2_turn_item_positions'
-                   ' (thread_id TEXT, turn_item_id TEXT, ordinal INTEGER, PRIMARY KEY (thread_id, turn_item_id))')
-        db.execute('INSERT INTO orchestration_v2_turn_item_positions'
-                   f' SELECT thread_id, turn_item_id, {order} FROM orchestration_v2_projection_turn_items')
+        db.execute(f'CREATE {kind} {name} AS SELECT thread_id, turn_item_id, {order} AS ordinal'
+                   ' FROM orchestration_v2_projection_turn_items')
         db.commit()
     statements = traced(monkeypatch)
     with pytest.raises(ValueError, match='T3_SCHEMA_CHANGED: orchestration_v2_turn_item_positions is present'):
