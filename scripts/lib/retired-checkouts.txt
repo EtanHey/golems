@@ -1,2 +1,5 @@
 # Exact checkout roots relative to the passwd home, one per line.
 Gits/cmux
+Gits/vl-int
+Gits/vl-ib
+vl-ship/repo

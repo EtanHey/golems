@@ -840,6 +840,281 @@ class GuardedRemoveTests(unittest.TestCase):
         self.addCleanup(reader.stop)
         return target, ruling, entry
 
+    def recording(self, *, ts=False, checkout=True):
+        target, ruling, entry = self.raw_fixture()
+        if checkout:
+            self.repo = self.home / 'Gits/golems'
+            self.fixture_git('init', '-q', self.repo)
+            (self.repo / '.gitignore').write_text('/docs.local/\n')
+            parent = self.repo / 'docs.local/stalker-golem/day'
+            parent.mkdir(parents=True)
+        else:
+            parent = target.parent
+        main = target.rename(parent / ('clip.ts' if ts else 'clip.mp4'))
+        twin = main.with_suffix('.mp4' if ts else '.ts')
+        twin.write_bytes(b'other')
+        entry.update(path=str(main), twin=dict(path=str(twin), size=5, sha256=hashlib.sha256(b'other').hexdigest()))
+        self.remote['name'] = main.name
+        ruling.write_text(f'{main}\n{twin}\n')
+        return main, twin, ruling, entry
+
+    def cargo_fixture(self, layout='debug'):
+        folder = self.js_checkout('crate', name='target', manifest='Cargo.toml')
+        return self.put_tree(folder, {'CACHEDIR.TAG': 'Signature: 8a477f597d28d172789f06886806bc55\n# Cargo\n',
+                                      layout + '/program': 'fixture'})
+
+    def test_cargo_layout(self):
+        for i, layout in enumerate(('debug', 'release', 'aarch64-apple-darwin/debug', 'x86_64-unknown-linux-gnu/release')):
+            self.new_home(f'cargo{i}')
+            folder = self.cargo_fixture(layout)
+            result = self.apply_with([self.entry(folder)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(folder.exists())
+
+    def test_cargo_requires_evidence(self):
+        folder = self.cargo_fixture()
+        row = self.entry(folder)
+        self.eligible(row)
+        for p in (folder.parent / 'Cargo.toml', folder / 'CACHEDIR.TAG', folder / 'debug'):
+            original = p.rename(p.with_name('other'))
+            self.assert_refused(row, p.name)
+            p.symlink_to(original)
+            self.assert_refused(row, p.name)
+            p.unlink()
+            original.rename(p)
+        tag = folder / 'CACHEDIR.TAG'
+        tag.write_bytes(b'other\n' + tag.read_bytes())
+        self.assert_refused(row, 'CACHEDIR.TAG')
+        self.assert_refused(self.entry(folder.rename(folder.with_name('target2'))), 'build-output name')
+
+    def test_cargo_git(self):
+        folder = self.cargo_fixture()
+        self.repo = folder.parent
+        row = self.entry(folder)
+        self.eligible(row)
+        ignore = self.repo / '.gitignore'
+        ignore.write_text('')
+        self.assert_refused(row, 'ignore')
+        ignore.write_text('target/\n')
+        self.repo_git('add', '-f', 'target/debug/program')
+        self.assert_refused(row, 'tracks')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'fixture')
+        self.repo_git('update-index', '--force-remove', 'target/debug/program')
+        self.assert_refused(row, 'tracks')
+
+    def test_cargo_guards(self):
+        folder = self.cargo_fixture()
+        row = self.entry(folder)
+        self.eligible(row)
+        for name, reason in (('db.sqlite', 'database'), ('model.onnx', 'model'), ('.env', 'secret')):
+            path = folder / name
+            path.touch()
+            self.assert_refused(row, reason)
+            path.unlink()
+        self.assert_kept(row, self.during_removal(self.module, 'unused', 1,
+                                                 (folder.parent / 'Cargo.toml').unlink), 'Cargo.toml')
+        self.stub('lsof', 'exit 0')
+        (folder.parent / 'Cargo.toml').touch()
+        self.assert_refused(row, 'busy')
+
+    def test_cargo_rejects_lookalike(self):
+        folder = self.cargo_fixture('ordinary/debug')
+        self.assert_refused(self.entry(folder), 'debug')
+
+    def test_recording_checkout(self):
+        main, _, _, entry = self.recording(ts=True)
+        del entry['twin']
+        self.eligible(entry)
+        (self.repo / '.gitignore').write_text('')
+        self.assert_refused(entry, 'ignore')
+        (self.repo / '.gitignore').write_text('/docs.local/\n')
+        sibling = main.parent.parent / 'another'
+        sibling.touch()
+        self.repo_git('add', '-f', sibling)
+        self.assert_refused(entry, 'tracks')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'fixture')
+        self.repo_git('update-index', '--force-remove', str(sibling.relative_to(self.repo)))
+        self.assert_refused(entry, 'tracks')
+        self.assertTrue(main.exists())
+
+    def test_recording_pair(self):
+        for ts, checkout in ((True, True), (False, False)):
+            self.new_home(f'pair-{ts}')
+            main, twin, _, entry = self.recording(ts=ts, checkout=checkout)
+            with mock.patch.object(self.module, 'compare_recordings', create=True) as compare:
+                result = self.apply_with([entry])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(compare.call_count, 3)
+            self.assertFalse(main.exists())
+            self.assertFalse(twin.exists())
+            self.assertTrue(self.receipts()[-1]['twin_removed'])
+            self.assertEqual(self.receipts()[-1]['twin'], str(twin))
+
+    def test_recording_fields(self):
+        main, twin, ruling, entry = self.recording(checkout=False)
+        self.assert_refused(dict(entry, path=str(twin)), 'extension')
+        for fields in (None, {}, dict(entry['twin'], size=True), dict(entry['twin'], extra=0),
+                       dict(entry['twin'], sha256='abc'), dict(entry['twin'], path=str(twin.parent / 'other.ts')),
+                       dict(entry['twin'], path=str(twin.parent.parent / twin.name))):
+            self.assert_refused(dict(entry, twin=fields), 'twin')
+        for fields in (dict(size=1), dict(sha256='0' * 64)):
+            self.assert_refused(dict(entry, twin=dict(entry['twin'], **fields)), next(iter(fields)))
+        ruling.write_text(f'{main}\n{twin}.new\n')
+        self.assert_refused(entry, 'exact target')
+        ruling.write_text(f'{main}\n{twin}\n')
+        other = twin.rename(twin.with_suffix('.other'))
+        twin.symlink_to(other)
+        self.assert_refused(entry, 'symlink')
+        twin.unlink()
+        os.link(other, twin)
+        self.assert_refused(entry, 'link count')
+        self.assertTrue(main.exists())
+
+    def test_recording_refusals(self):
+        main, twin, _, entry = self.recording()
+        with mock.patch.object(self.module, 'FFPROBES', (), create=True):
+            self.assert_refused(entry, 'ffprobe')
+        streams = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                   for k, c in (('video', 'h264'), ('audio', 'aac'))]
+        first = dict(streams=streams, format=dict(duration='30'))
+        for second, why in ((dict(first, streams=streams[1:]), 'video'), (dict(first, streams=streams[:1]), 'audio'),
+                            (dict(first, streams=[streams[0], dict(streams[1], codec_name='mp3')]), 'codec'),
+                            (dict(first, streams=[dict(streams[0], nb_read_packets='998'), streams[1]]), 'packet'),
+                            (dict(first, format=dict(duration='33.01')), 'duration'),
+                            (dict(first, format=dict(duration='NaN')), 'duration')):
+            with mock.patch.object(self.module, 'probe_recording', side_effect=[first, second], create=True):
+                self.assert_refused(entry, why)
+        self.assertTrue(main.exists() and twin.exists())
+
+    def recording_ffmpeg(self):
+        if not any(os.access(path, os.X_OK) for path in self.module.FFPROBES):
+            self.skipTest('No executable ffprobe at either path supported by guarded-remove')
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('ffmpeg missing, cannot generate recording fixtures')
+        return ffmpeg
+
+    def test_recording_extra_audio(self):
+        ffmpeg = self.recording_ffmpeg()
+        main, twin, _, entry = self.recording()
+        subprocess.run([ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=160x120:d=1',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+                        '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1',
+                        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-c:a', 'aac',
+                        str(twin)], check=True)
+        entry['twin'].update(size=twin.stat().st_size, sha256=hashlib.sha256(twin.read_bytes()).hexdigest())
+
+        def remux(*maps):
+            subprocess.run([ffmpeg, '-v', 'error', '-y', '-i', str(twin), *maps, '-c', 'copy', str(main)],
+                           check=True)
+            data = main.read_bytes()
+            entry.update(size=len(data), md5=hashlib.md5(data).hexdigest(), sha256=hashlib.sha256(data).hexdigest())
+            self.remote.update(size=str(entry['size']), md5Checksum=entry['md5'])
+
+        remux('-map', '0')
+        self.eligible(entry)
+        remux()  # The default keeps only one of the two audio streams.
+        self.assert_refused(entry, 'stream count')
+        self.assertTrue(main.exists() and twin.exists())
+
+    def compare_reports(self, first, second, *, duration='30'):
+        reports = [dict(streams=first, format=dict(duration='30')),
+                   dict(streams=second, format=dict(duration=duration))]
+        with mock.patch.object(self.module, 'probe_recording', side_effect=reports), \
+                mock.patch.object(self.module, 'video_sample', return_value=[b'frame']):
+            self.module.compare_recordings('main', 'twin')
+
+    def test_recording_stream_order(self):
+        video, audio, sub = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                             for k, c in (('video', 'h264'), ('audio', 'aac'), ('subtitle', 'mov_text'))]
+        streams = [video, audio, sub]
+        self.compare_reports(streams, [video, dict(codec_type='data', codec_name='timed_id3'), audio, sub])
+        for other in ([video, audio], [video, audio, sub, video], [audio, video, sub],
+                      [video, audio, dict(sub, codec_name='ass')], [video, audio, dict(sub, nb_read_packets='999')],
+                      [video, dict(audio, nb_read_packets='1001'), sub], [video, audio, sub, dict(codec_type='attachment')]):
+            with self.subTest(other=other), self.assertRaises(self.module.Refused):
+                self.compare_reports(streams, other)
+        for stream in streams:
+            for change in (dict(codec_name='other'), dict(nb_read_packets='999')):
+                with self.subTest(stream=stream, change=change), self.assertRaises(self.module.Refused):
+                    self.compare_reports(streams + [stream], streams + [dict(stream, **change)])
+        for extra in (dict(codec_type='attachment'), {}, dict(codec_type='unknown')):
+            with self.subTest(extra=extra), self.assertRaises(self.module.Refused):
+                self.compare_reports(streams + [extra], streams + [extra])
+
+    def test_recording_duration_limits(self):
+        streams = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                   for k, c in (('video', 'h264'), ('audio', 'aac'))]
+        for length in ('30.500000', '27'):
+            self.compare_reports(streams, streams, duration=length)
+        for length in ('30.500001', '32', '26.999999'):
+            with self.subTest(length=length), self.assertRaisesRegex(self.module.Refused, 'duration'):
+                self.compare_reports(streams, streams, duration=length)
+
+    def test_recording_renew_drive(self):
+        main, twin, _, entry = self.recording()
+        def read(_):
+            self.assertTrue(main.exists())
+            self.assertEqual(twin.exists(), self.reader.call_count < 4)
+            return self.remote if twin.exists() else dict(self.remote, trashed=True)
+        self.reader.side_effect = read
+        with mock.patch.object(self.module, 'compare_recordings', create=True):
+            self.assert_kept(entry, [], 'trashed')
+        self.assertFalse(twin.exists())
+        self.assertTrue(self.receipts()[-1]['twin_removed'])
+        self.reader.side_effect = None
+        self.assert_refused(entry, 'does not exist')
+        del entry['twin']
+        self.eligible(entry)
+
+    def test_recording_late_change(self):
+        main, twin, _, entry = self.recording()
+        with mock.patch.object(self.module, 'compare_recordings', create=True):
+            self.assert_kept(entry, self.during_removal(self.module, 'drive_metadata', 1,
+                                                        lambda: twin.write_bytes(b'other')), 'changed')
+            self.assertTrue(twin.exists())
+            preview = self.eligible(entry)
+            twin.write_bytes(b'other')
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 2)
+            self.assertTrue(main.exists() and twin.exists())
+
+    def test_recording_busy_and_conflicts(self):
+        main, twin, _, entry = self.recording()
+        def busy(args):
+            if str(twin) in args:
+                raise self.module.Refused('busy twin')
+        with mock.patch.object(self.module, 'compare_recordings', create=True), \
+                mock.patch.object(self.module, 'check_lsof', busy):
+            self.assert_refused(entry, 'busy twin')
+        other = dict(entry, path=str(twin))
+        del other['twin']
+        result = self.run_tool([entry, other])
+        self.assertEqual(result.stdout.count('duplicate entry'), 2)
+        other = dict(entry, path=str(self.home / 'qa-inbox/second.mov'), ruling_file=str(twin))
+        del other['twin']
+        result = self.run_tool([entry, other])
+        self.assertEqual(result.stdout.count('manifest conflict'), 2)
+        self.assertTrue(main.exists() and twin.exists())
+
+    def test_recording_real(self):
+        ffmpeg = self.recording_ffmpeg()
+        main, twin, _, entry = self.recording()
+        def make(color):
+            subprocess.run([ffmpeg, '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                            f'color=c={color}:s=160x120:r=25:d=1', '-f', 'lavfi', '-i', 'sine=duration=1',
+                            '-c:v', 'libx264', '-c:a', 'aac', str(twin)], check=True)
+            entry['twin'].update(size=twin.stat().st_size, sha256=hashlib.sha256(twin.read_bytes()).hexdigest())
+        make('blue')
+        subprocess.run([ffmpeg, '-loglevel', 'error', '-y', '-i', str(twin), '-c', 'copy', str(main)], check=True)
+        entry.update(size=main.stat().st_size, md5=hashlib.md5(main.read_bytes()).hexdigest(),
+                     sha256=hashlib.sha256(main.read_bytes()).hexdigest())
+        self.remote.update(size=str(entry['size']), md5Checksum=entry['md5'])
+        self.eligible(entry)
+        make('red')
+        self.assert_refused(entry, 'video')
+        self.assertTrue(main.exists() and twin.exists())
+
     def test_drive_raw_preview_and_removal(self):
         target, ruling, entry = self.raw_fixture()
         result = self.apply_with([entry])
@@ -4930,7 +5205,9 @@ class GuardedRemoveTests(unittest.TestCase):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
                 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
                 # After a commit Git tidies up in the background; its lock file vanishes while a check reads .git.
-                'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'maintenance.auto', 'GIT_CONFIG_VALUE_0': 'false',
+                'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'maintenance.auto', 'GIT_CONFIG_VALUE_0': 'false',
+                # Require a fixture identity even on hosts where Git can guess one.
+                'GIT_CONFIG_KEY_1': 'user.useConfigOnly', 'GIT_CONFIG_VALUE_1': 'true',
                 'LC_ALL': 'C'}
 
     def repo_git(self, *args):
@@ -6504,15 +6781,50 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('published-package-files.txt', result.stderr)
 
+    def test_places_short_deflate(self):
+        path = self.listed_tree() / 'tiny'
+        for data in (b'x\x9c', zlib.compress(b'blob 10')[:-4]):
+            path.write_bytes(data)
+            self.eligible(self.listed_release(path))
+        for data in (zlib.compress(b'blob 1\0x'), self.padded_object(zlib.compress(b'tree 0\0'))):
+            path.write_bytes(data)
+            self.assertIn('Git store', self.list_fixture(path, code=2))
+
+    def test_places_bun_page(self):
+        self.published_release()
+        page = 'docs/runtime/secrets.mdx'
+        versions = [('1.3.11', self.example), ('1.4.5', self.example + b'.')]
+        self.list_file.write_text(''.join(
+            f'# bun-types {version}\n{hashlib.sha256(data).hexdigest()}  bun-types/{page}\n'
+            for version, data in versions))
+        self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+        modules = self.js_checkout('bun')
+        cache = self.home / '.bun/install/cache'
+        for version, data in versions:
+            for base, root, kind in ((modules, 'bun-types', 'build-output'),
+                                     (cache, f'bun-types@{version}@@@1', 'cache')):
+                with self.subTest(kind=kind, version=version):
+                    row = self.entry(base, kind)
+                    package = self.put_tree(base / root, {'package.json': '{}', page: data})
+                    self.eligible(row)
+                    (package / page).write_bytes(data + b'!')
+                    self.assert_refused(row, 'PEM private key')
+                    (package / page).write_bytes(data)
+                    other = self.put_tree(base / ('bun-types2' if base == modules else 'bun-types2@1@@@1'),
+                                          {'package.json': '{}', page: data})
+                    self.assert_refused(row, 'PEM private key')
+                    (other / page).unlink()
+
     def test_clone_published_list(self):
         path = SCRIPT.parent / 'lib/published-package-files.txt'
         self.assertTrue(path.is_file())
         rows = path.read_text().splitlines()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0], '# bun-types 1.3.11')
-        self.assertRegex(rows[1], r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
+        self.assertEqual(rows[::2], ['# bun-types 1.3.11', '# bun-types 1.4.5'])
+        for line in rows[1::2]:
+            self.assertRegex(line, r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
         self.assertIn('lib/published-package-files.txt', self.module.INPUT_FILES)
-        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx': rows[1][:64]})
+        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx':
+                         {rows[1][:64], rows[3][:64]}})
 
     def publish_media(self, files):
         self.put_tree(self.repo, files)
@@ -6710,7 +7022,11 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                     pair = group.setdefault(key, dict(count=0, bytes=0))
                     pair['count'] += 1
                     pair['bytes'] += len(data)
-        summary = dict(folders=folders, endings=endings, oldest=min(times), newest=max(times),
+        stats = [path.lstat() for path in (folder, *folder.rglob('*'))]
+        logical = sum(info.st_size for info in stats if not stat.S_ISDIR(info.st_mode))
+        allocated = sum({(info.st_dev, info.st_ino): info.st_blocks * 512 for info in stats}.values())
+        summary = dict(logical_bytes=logical, allocated_bytes=allocated,
+                       folders=folders, endings=endings, oldest=min(times), newest=max(times),
                        largest=sorted(largest, key=lambda item: -item['bytes'])[:10])
         doc = dict(path=str(folder), entries=entries, summary=summary)
         if accept:
@@ -7464,6 +7780,105 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 1)
         self.assertEqual((self.saved / 'file').read_text(), 'edited')
 
+    def test_places_exact(self):
+        for root in ('.cursor', '.cmux', '.cache/cmux', '.config/cmux', '.local/share/cursor-agent',
+                     'Library/Application Support/Cursor', 'Library/Application Support/cmux',
+                     '.local/state/terminal-mac-tmac-m4', '.vlv', 'vl-ship', 'brainlayer-1579-deploy',
+                     '.build.noindex', 'scratch', 'conductor', '.cache/voicelayer-bakeoff', '.cache/t3speak',
+                     '.golems/backups', '.golems/archive', '.golems/m1-sync', '.codex/operations',
+                     '.config/cmux-m-01a', '.config/cmux-c-bA', '.config/cmux-instance-0'):
+            with self.subTest(root=root):
+                folder = self.put_tree(self.home / root, {'run/out': 'hello'})
+                self.eligible(self.listed_release(folder / 'run/out'))
+                result = self.apply_with([self.listed_release(folder)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(folder.exists())
+
+    def test_places_boundaries(self):
+        for root in ('scratCh', 'scratch2', '.config/cmux-m-', '.config/cmux-c-x',
+                     '.config/cmux-instance-01-2', '.config/other/cmux-m-a', '.codex/operations2'):
+            with self.subTest(root=root):
+                folder = self.put_tree(self.home / root, {'run/out': 'hello'})
+                result = self.run_tool([self.entry(folder / 'run', 'listed-output',
+                                                   list=str(self.home / 'list'), authority='"ok"')])
+                self.assertEqual(self.verdicts(result), ['REFUSED'])
+                self.assertNotIn('list file', result.stdout)
+        (self.home / '.cursor').symlink_to(self.home / 'scratch2')
+        self.assertIn('symlink', self.list_fixture(self.home / '.cursor/run', code=2))
+        root = self.home / '.cmux'
+        root.write_text('not a folder')
+        self.assertIn('folder', self.list_fixture(root, code=2))
+
+    def test_places_checkout(self):
+        folder = self.put_tree(self.home / 'scratch', {'run/out': 'hello'})
+        row = self.listed_release(folder / 'run')
+        self.eligible(row)
+        self.fixture_git('init', '-q', folder)
+        (folder / '.gitignore').write_text('/run/\n')
+        self.assert_refused(row, 'Git')
+        self.assertIn('Git', self.list_fixture(folder, code=2))
+
+    def test_places_docs(self):
+        folder = self.listed_tree('docs.local') / 'backup'
+        row = self.listed_release(folder)
+        self.assert_refused(row, 'notes')
+        self.assert_refused(dict(row, authority=row['authority'] + ' "notes"'), 'notes')
+        row['authority'] = row['authority'].replace('release', 'release notes')
+        self.eligible(row)
+        self.assert_refused(self.listed_release(folder.parent), 'below')
+        for area in ('huddle', 'SeCrEtS', 'dashboards', 'collab', 'handoffs', 'answers', 'other/SECRETS'):
+            other = self.put_tree(self.repo / 'docs.local' / area / 'run', {'data': 'hi'})
+            blocked = self.listed_release(other)
+            blocked['authority'] = blocked['authority'].replace('release', 'release notes')
+            self.assert_refused(blocked, 'protected')
+        (self.repo / '.gitignore').write_text('/docs.local/run/backup/\n')
+        self.assert_refused(row, 'ignore')
+        (self.repo / '.gitignore').write_text('/docs.local/\n')
+        self.fixture_git('-C', self.repo, 'add', '-f', folder)
+        self.assert_refused(row, 'tracks')
+
+    def test_places_nested_protected_notes(self):
+        outer = self.home / 'Gits/sample'
+        self.fixture_git('init', '-q', outer)
+        (outer / '.gitignore').write_text('/docs.local/\n')
+        for name in ('CoLLab', 'ANSWERS', 'huddle', 'secrets', 'dashboards', 'handoffs', 'ordinary'):
+            with self.subTest(name=name):
+                nested = outer / 'docs.local' / name / 'clone'
+                self.fixture_git('init', '-q', nested)
+                (nested / '.gitignore').write_text('/docs.local/\n/.build/\n')
+                for rel in ('docs.local/area/run', '.build/run'):
+                    folder = self.put_tree(nested / rel, {'data': 'example'})
+                    row = self.listed_release(folder)
+                    row['authority'] = row['authority'].replace('release', 'release notes')
+                    if name == 'ordinary':
+                        self.eligible(row)
+                    else:
+                        self.assert_refused(row, 'protected notes')
+
+    def test_places_sparse(self):
+        folder = self.home / 'scratch'
+        folder.mkdir()
+        path = folder / 'disk.img'
+        with path.open('wb') as stream:
+            stream.truncate(30 << 30)
+        doc = self.list_fixture(path)
+        self.assertEqual(doc['summary']['logical_bytes'], 30 << 30)
+        self.assertEqual(doc['summary']['allocated_bytes'], path.stat().st_blocks * 512)
+        with path.open('wb') as stream:
+            stream.truncate((64 << 30) + 1)
+        self.assertIn('limit', self.list_fixture(path, code=2))
+        with mock.patch.object(self.module, 'MAX_LISTED_BYTES', 2):
+            self.assertIn('limit', self.list_fixture(self.listed_tree(), code=2))
+
+    def test_places_drift(self):
+        folder = self.put_tree(self.home / 'scratch', {'run/out': 'hello'})
+        row = self.listed_release(folder)
+        preview = self.eligible(row)
+        (folder / 'run/out').write_text('other')
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((folder / 'run/out').read_text(), 'other')
+
     def test_listed_summary_and_remove(self):
         folder = self.listed_tree()
         outside = self.home / 'outside'
@@ -7994,6 +8409,16 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.tracked.write_text('not bundled')
         self.repo_git('commit', '-am', 'second')
         return self.repo_git('rev-parse', 'HEAD').strip().decode()
+
+    def test_retired_locations(self):
+        for root in ('Gits/vl-int', 'Gits/vl-ib', 'vl-ship/repo'):
+            with self.subTest(root=root):
+                target = self.home / root
+                row = self.entry(target, 'retired-checkout', bundles=[str(self.home / 'saved.bundle')], patches=[])
+                self.assertEqual(self.module.validate_entry(row, self.home), target)
+                self.assert_refused(dict(row, path=str(target) + '2'), 'retired-checkouts.txt')
+        loose = self.put_tree(self.home / 'vl-int', {'report': 'example'})
+        self.assert_refused(self.listed_release(loose / 'report'), 'below')
 
     def test_retired_archived(self):
         entry = self.retired(stash=True, edits=True)

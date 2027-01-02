@@ -28,8 +28,8 @@ test('guarded-remove ships with every repository file it reads at run time', () 
   const reads = scriptReferences('scripts/guarded-remove', source).filter(file => existsSync(new URL(file, repo))).sort();
   expect(reads).toEqual([
     'scripts/drive/raw-metadata.mjs', 'scripts/lib/drive-raw-roots.txt', 'scripts/lib/kept-models.txt',
-    'scripts/lib/retired-checkouts.txt', 'scripts/lib/ruled-folders.txt', 'scripts/lib/store-work-copies.txt',
-    'scripts/lib/trim-build-output-names.txt',
+    'scripts/lib/listed-places.txt', 'scripts/lib/retired-checkouts.txt', 'scripts/lib/ruled-folders.txt',
+    'scripts/lib/store-work-copies.txt', 'scripts/lib/trim-build-output-names.txt',
   ]);
   expect(['scripts/guarded-remove', ...reads].filter(file => !shipped(file))).toEqual([]);
 });

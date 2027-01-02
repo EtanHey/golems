@@ -1,0 +1,20 @@
+.cursor
+.cmux
+.cache/cmux
+.config/cmux
+.local/share/cursor-agent
+Library/Application Support/Cursor
+Library/Application Support/cmux
+.local/state/terminal-mac-tmac-m4
+.vlv
+vl-ship
+brainlayer-1579-deploy
+.build.noindex
+scratch
+conductor
+.cache/voicelayer-bakeoff
+.cache/t3speak
+.golems/backups
+.golems/archive
+.golems/m1-sync
+.codex/operations
