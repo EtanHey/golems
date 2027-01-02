@@ -58,8 +58,12 @@ public final class OnePassword: @unchecked Sendable {
         } catch { throw Failure(detail: "1Password CLI (op) did not start.") }
         try? stdin.fileHandleForWriting.write(contentsOf: input)
         try? stdin.fileHandleForWriting.close()
+        // Both at once: op stops when either pipe is full and nobody reads it.
+        var errors = Data()
+        let reading = DispatchGroup()
+        DispatchQueue.global().async(group: reading) { errors = stderr.fileHandleForReading.readDataToEndOfFile() }
         let output = stdout.fileHandleForReading.readDataToEndOfFile()
-        let errors = stderr.fileHandleForReading.readDataToEndOfFile()
+        reading.wait()
         process.waitUntilExit()
         lock.withLock { running = nil }
         guard process.terminationStatus == 0 else {

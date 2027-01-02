@@ -50,18 +50,24 @@ final class Delegate: NSObject, NSWindowDelegate {
     window.contentViewController = NSHostingController(rootView: PickerView(model: model))
     let delegate = Delegate(model)
     window.delegate = delegate
+    #if DEBUG
+    window.appearance = test["PICKER_TEST_LOOK"].flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+    #endif
+    window.setContentSize(NSSize(width: 560, height: 640))
     window.center()
     window.makeKeyAndOrderFront(nil)
     app.activate(ignoringOtherApps: true)
     Task { @MainActor in
         await model.load()
-        #if DEBUG // Test run: pick "Fake <NAME>" for each key in the open window, then save.
-        guard test["PICKER_TEST_AUTOPICK"] != nil else { return }
+        #if DEBUG // Test run: pick "Fake <NAME>" for each key in the open window, then stop there or go on.
+        guard let until = test["PICKER_TEST_UNTIL"], !model.items.isEmpty else { return }
         for name in names {
             model.active = name
             if let item = model.items.first(where: { $0.title == "Fake \(name)" }) { model.pick(item) }
         }
+        if until == "pick" { return }
         await model.fetch()
+        if until == "check" { return }
         model.save()
         model.cancel()
         #endif

@@ -17,12 +17,14 @@ struct PickerView: View {
             case .loading: waiting("Waiting for 1Password. Approve with your fingerprint.")
             case .fetching: waiting("Getting the chosen items. 1Password may ask for your fingerprint again.")
             case .choose: choose
-            case .confirm: confirm
+            case .confirm:
+                if !model.canSave { Text("To save, choose a field for each key and turn on Replace where it is shown.") }
+                confirm
             }
             buttons
         }
         .padding(20)
-        .frame(minWidth: 390, idealWidth: 560, minHeight: 480, idealHeight: 600)
+        .frame(minWidth: 390, minHeight: 480)
     }
 
     private func waiting(_ text: String) -> some View {
@@ -38,7 +40,7 @@ struct PickerView: View {
         List(model.matches) { item in
             Button { model.pick(item) } label: {
                 HStack {
-                    Text(item.title).lineLimit(1)
+                    Text(item.title).lineLimit(1).layoutPriority(1)
                     Spacer()
                     Text(item.vault.name).foregroundStyle(.secondary).lineLimit(1)
                 }.padding(.vertical, 4).contentShape(Rectangle())

@@ -26,13 +26,11 @@ public struct EnvFile {
 
     public func existing() throws -> Set<String> {
         try checkFolder()
-        guard access(path, F_OK) == 0 || errno != ENOENT else { return [] }
-        let fd = try openFile(AT_FDCWD, path, O_RDONLY)
-        defer { close(fd) }
-        return Set(try Self.assignments(try read(fd)).map(\.name))
+        return Set(try Self.assignments(try contents()).map(\.name))
     }
 
-    /// Edits in place, under a lock: a sibling temp file would be a second copy of every key.
+    /// Replaces the file in one step, so a crash leaves the old file or the new one. The lock is on the
+    /// folder, because the file itself is a different one after each rename.
     public func save(_ values: [String: String], replacing: Set<String>) throws {
         guard values.values.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }) else {
             throw PickerError.failed("a chosen field is empty or not text")
@@ -44,10 +42,8 @@ public struct EnvFile {
         let directory = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard directory >= 0 else { throw PickerError.failed("could not open the destination folder") }
         defer { close(directory) }
-        let fd = try openFile(directory, name, O_RDWR | O_CREAT)
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PickerError.failed("another program is writing the destination file") }
-        let before = try read(fd)
+        guard flock(directory, LOCK_EX | LOCK_NB) == 0 else { throw PickerError.failed("another picker is saving to this folder") }
+        let before = try contents()
         let found = try Self.assignments(before)
         let unapproved = Set(found.map(\.name)).intersection(values.keys).subtracting(replacing)
         guard unapproved.isEmpty else { throw PickerError.exists(unapproved) }
@@ -59,13 +55,17 @@ public struct EnvFile {
         for (key, value) in values.sorted(by: { $0.key < $1.key }) where !found.contains(where: { $0.name == key }) {
             after += Array("\(key)=\(Self.quote(value))\n".utf8)
         }
-        guard fchmod(directory, 0o700) == 0, fchmod(fd, 0o600) == 0 else {
-            throw PickerError.failed("could not make the destination private")
-        }
-        guard write(fd, after) else {
-            _ = write(fd, before)
+        guard fchmod(directory, 0o700) == 0 else { throw PickerError.failed("could not make the destination private") }
+        let temporary = ".\(name).picker-tmp"
+        unlinkat(directory, temporary, 0) // Left by a crash. Holding the lock, no picker is using it.
+        let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw PickerError.failed("could not write the destination file") }
+        defer { close(fd) }
+        guard fchmod(fd, 0o600) == 0, write(fd, after), fsync(fd) == 0, renameat(directory, temporary, directory, name) == 0 else {
+            unlinkat(directory, temporary, 0)
             throw PickerError.failed("could not write the destination file")
         }
+        _ = fsync(directory)
     }
 
     private func checkFolder() throws {
@@ -86,34 +86,30 @@ public struct EnvFile {
         }
     }
 
-    private func openFile(_ directory: Int32, _ path: String, _ flags: Int32) throws -> Int32 {
+    private func contents() throws -> [UInt8] {
         // Look before opening: a 1Password-mounted .env is a pipe, and opening one prompts.
         var info = stat()
-        if fstatat(directory, path, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT != S_IFREG {
-            throw PickerError.failed("destination is not an ordinary file")
+        guard lstat(path, &info) == 0 else {
+            if errno == ENOENT { return [] }
+            throw PickerError.failed("could not check the destination file")
         }
-        let fd = openat(directory, path, flags | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw PickerError.failed("could not open the destination file") }
-        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid() else {
-            close(fd)
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid() else {
             throw PickerError.failed("destination is not an ordinary file of yours")
         }
-        return fd
-    }
-
-    private func read(_ fd: Int32) throws -> [UInt8] {
-        do { return [UInt8](try FileHandle(fileDescriptor: fd, closeOnDealloc: false).readToEnd() ?? Data()) }
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw PickerError.failed("could not open the destination file") }
+        do { return [UInt8](try FileHandle(fileDescriptor: fd, closeOnDealloc: true).readToEnd() ?? Data()) }
         catch { throw PickerError.failed("could not read the destination file") }
     }
 
     private func write(_ fd: Int32, _ bytes: [UInt8]) -> Bool {
         var done = 0
         while done < bytes.count {
-            let count = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress?.advanced(by: done), bytes.count - done, off_t(done)) }
+            let count = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress?.advanced(by: done), bytes.count - done) }
             if count <= 0 { return false }
             done += count
         }
-        return ftruncate(fd, off_t(bytes.count)) == 0 && fsync(fd) == 0
+        return true
     }
 
     static func quote(_ value: String) -> String {
