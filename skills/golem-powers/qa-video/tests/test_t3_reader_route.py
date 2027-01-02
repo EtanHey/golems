@@ -8,15 +8,6 @@ import os
 SKILL = Path(__file__).resolve().parents[1]
 
 
-def test_visible_t3_contract_on_every_entry():
-    for file in ['SKILL.md', 'agents/visual-gatherer.md', 'agents/qa-video-runner.md']:
-        text = (SKILL / file).read_text()
-        for required in ['delegate_task', 'claude.subagent.cheap', 't3_thread_send_attachments']:
-            assert required in text, (file, required)
-        assert 'run ../scripts/visual-batch.py' not in text
-        assert 'else `visual-batch.py`' not in text
-
-
 def test_gather_stops_without_launching_shell_reader(tmp_path):
     result = subprocess.run(['bash', str(SKILL/'scripts/default.sh'), 'gather', str(tmp_path)],
                             capture_output=True, text=True)

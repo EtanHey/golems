@@ -284,6 +284,36 @@ test('script changes select importing node and bats suites', t => {
   assert.match(r.log, /run-bats-suites.mjs.*--run.*test-example.bats/);
   assert.doesNotMatch(r.log, /other.test.mjs/);
 });
+test('push selection and whole-checkout listing match tracked pytest and launchd tests', t => {
+  const git = spawnSync('git', ['ls-files', '-z', '--', 'scripts/tests', 'launchd'], { encoding: 'utf8' });
+  assert.equal(git.status, 0, git.stderr);
+  const tracked = git.stdout.split('\0').filter(Boolean);
+  const python = tracked.filter(p => p.startsWith('scripts/tests/') && p.endsWith('.py'));
+  const launchd = tracked.filter(p => p.startsWith('launchd/'));
+  const expected = [
+    ...python.filter(p => p.split('/').at(-1).startsWith('test_') || p.endsWith('_test.py')),
+    ...launchd.filter(p => /[._-](test|spec)\.[cm]?[jt]sx?$/.test(p)),
+  ].sort();
+
+  // An unmapped script selects the full script inventory. Empty stand-ins keep
+  // explicit workflow entries and source references from masking discovery.
+  const files = Object.fromEntries([...python, ...launchd].map(p => [p, '']));
+  const push = fixture(t, ['scripts/unmapped.sh', 'launchd/install.sh'], { files });
+  assert.equal(push.status, 0, push.stderr);
+  const commands = push.log.trim().split('\n').map(line => JSON.parse(line));
+  const selected = commands.filter(cmd => cmd.includes('pytest') || cmd.includes('--test') || cmd.includes('test'))
+    .flat().map(arg => arg.replace(/^\.\//, ''))
+    .filter(p => p.startsWith('launchd/') || (p.startsWith('scripts/tests/') && p.endsWith('.py')));
+  assert.deepEqual(selected.sort(), expected);
+
+  const checkout = spawnSync(process.execPath, ['scripts/ci/prepush-touched.mjs', '--list', '--all'],
+    { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  assert.equal(checkout.status, 0, checkout.stderr);
+  const listed = JSON.parse(checkout.stdout).suites
+    .filter(s => s.patternSelected || s.path?.startsWith('launchd/')).map(s => s.path);
+  assert.deepEqual(listed.sort(), expected);
+});
+
 const installer = 'scripts/tests/launchd-install.test.mjs';
 const transaction = 'scripts/tests/launchd-job-transaction.test.mjs';
 const digest = 'scripts/tests/test-digest-unload.bats';

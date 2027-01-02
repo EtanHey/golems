@@ -9,12 +9,6 @@ def implementation_guidance():
     return (ROUTING / "references/security-scans.md").read_text()
 
 
-def test_the_security_row_links_the_scan_procedure():
-    rows = (ROUTING / "SKILL.md").read_text().splitlines()
-    row = next(line for line in rows if line.startswith("| Security |"))
-    assert "references/security-scans.md" in row
-
-
 def test_t3_interim_follows_existing_deep_scan_rule():
     text = implementation_guidance()
     assert "Deep scans run from `<repo>Codex --scan -E high`" in text

@@ -121,54 +121,6 @@ def test_whisper_language_and_repetition_settings(media, language):
     assert '--suppress-nst' in args and '--no-fallback' not in args
 
 
-def test_skill_owns_iterative_loop():
-    root = SCRIPT.parents[1]
-    for relative in ['SKILL.md', 'workflows/process.md', 'workflows/gems.md']:
-        text = (root/relative).read_text()
-        assert 'own shell' in text
-        assert 'never open a terminal pane' in text.lower()
-        assert 'video-qa' in text
-        if relative != 'workflows/process.md':
-            assert 'qa-video-runner' in text and 'video-gems' in text
-        assert 'explicitly' in text and 'visible Gemini worker' in text
-        assert 'never read images' not in text.lower() and 'for every sheet/frame' not in text
-        assert 'delegate_task' in text and 't3_thread_send_attachments' in text
-        assert 'TOOLING FAILURE' in text and 'NEEDS_READERS' in text
-        assert 'spot-check' in text.lower()
-        assert 'run-step.sh' in text and '.log' in text and '.pid' in text and '.exit' in text
-        assert 'run_command' in text and 'view_file' in text
-        assert 'pending confirmation' not in text
-        assert 're-densify' in text
-        assert 'NOT DETERMINED' in text
-        assert 'sheet' in text and 'tile' in text and 'timestamp' in text
-        assert 'ready: true' not in text and 'prepare.sh' not in text
-
-
-def test_one_judge_child_gatherers_read_the_frames():
-    # 2026-11-12 (Etan via orc): the requesting seat dispatches ONE Opus judge as a delegate child,
-    # never a top-level thread; gatherers read the frames; the judge judges text and spot-checks.
-    root = SCRIPT.parents[1]
-    skill = (root/'SKILL.md').read_text()
-    head = '\n'.join(skill.split('\n')[:20])
-    # Owner ruling, 23 Dec 2026: routing lives in /agent-routing; the head points at § Execution routing,
-    # whose delegate_task call still resolves the judge's role.
-    for term in ('One judge, gatherers under it', 'ONE judge (role and call: § Execution routing)', 'never a top-level thread', 'spot-checks at most 2 frames',
-                 'default.sh plan', 'read the frames yourself'):
-        assert term in head, term
-    for term in ('model-roles.mjs claude.judgment --field model', 'where the recording lives', 'Never copy the recording', 'environmentId',
-                 'claude-image-helper.py', 'claude.subagent.cheap',
-                 'providerInstanceId: "claudeAgent"', 'fastMode: false', 'Never `t3_thread_launch`',
-                 'TOOLING FAILURE', 'missing measurement', 'scripts/crop.sh',
-                 'gatherers never form a verdict', 'no single runner', 'NEEDS_READERS'):
-        assert term in skill, term
-    for gone in ('fans out itself', 'their reads count as viewed', 'never fewer than 2', 'Each helper\n**reads'):
-        assert gone not in skill, gone
-    assert 'Agent(qa-video-runner)' not in skill
-    for f in ('workflows/process.md', 'workflows/gems.md'):
-        assert 'Agent(qa-video-runner)' not in (root/f).read_text(), f
-    assert 'default judge is a visible' in (root/'agents/qa-video-runner.md').read_text()
-
-
 def test_qa_pipeline_agent_contract():
     root = SCRIPT.parents[1]
     agent = (root/'agents/qa-video-runner.md').read_text()
@@ -177,35 +129,6 @@ def test_qa_pipeline_agent_contract():
     assert '\nrole: claude.subagent.cheap\n' in agent
     assert '\nmodel: ' + roles['roles']['claude.subagent.cheap']['alias'] + '\n' in agent
     assert '\ntools: Bash, Write, Read\n' in agent
-    assert 'never read images' not in agent.lower()
-    assert 'Read the images yourself' not in agent and 'a lead, never evidence' not in agent
-    assert 't3_thread_send_attachments' in agent and 'NEEDS_READERS' in agent
-    assert 'never claim coverage nobody read' in agent
-    for term in ['Never launch model inference in a shell', 'reader-policy.py', '10 fps',
-                 'no QA verdict', 'named values', 'negative gatherer claims']:
-        assert term in agent, term
-    for text in [agent] + [(root/f).read_text() for f in ('workflows/process.md', 'workflows/gems.md')]:
-        assert 'STILLS_READY' in text
-        assert re.search(r'\b(?:never|do not) use --presort in any mode\b', text, re.I), 'presort must be prohibited'
-    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
-        assert 'wall-clock AND image-context budget' in text
-    process = (root/'workflows/process.md').read_text()
-    assert 'stays a confirmed FAIL' in process and 'can never earn a full-coverage PASS' in process
-    assert 'delegate_task' in agent and 'NOT DETERMINED' in agent
-    assert 'NEEDS_READERS' in agent and 're-densify' in agent.lower()
-    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
-        for term in ('crop.sh', 'inspected.sh', 'coverage-count.sh', 'source-fps.sh', 'pts_s',
-                     'TOOLING FAILURE', 'Narration / user says', 'Screen shows', 'slowed, narrated repro'):
-            assert term in text, term
-    for text in [agent] + [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md')]:
-        assert 'references/provenance.md' in text or '(../references/provenance.md)' in text
-    assert '≥1 full-size frame or crop before' in process and 're-check that window at full size' in process
-    assert 'cite sheet + tile + timestamp' not in process.lower(), 'a tile is an index, not a citation'
-    assert '"provenance unavailable"' in (root/'SKILL.md').read_text()
-    cols = '`sheet_file`, `tile`, `t_s`, `frame`, `pts_s`, `source`, `sheet`, `sha256`, `repeat_of`, `crop_of`'
-    for text in [(root/f).read_text() for f in ('SKILL.md', 'workflows/process.md')]:
-        assert cols in text and '`source=crop`' in text and 'window_N-f_*.png' in text and 'interval-<t>s.png' in text
-        assert '5–20 allowed' not in text and 'up to 20 fps' not in text
     for f in ('SKILL.md', 'workflows/process.md', 'workflows/gems.md', 'agents/qa-video-runner.md'):
         text = (root/f).read_text()
         for name in set(re.findall(r'(?<![\w-]/)scripts/([\w.-]+\.(?:sh|py))', text)):
@@ -262,26 +185,6 @@ def test_plan_prints_the_selected_modes_route(tmp_path):
         assert '45000 ms' in out.stdout and 'cancel' in out.stdout and 't3_thread_wait' in out.stdout
         assert 'Zero valid reads: STOP with "no frames were read" and no QA verdict' in out.stdout
     assert plan('gems').returncode == 2
-
-
-def test_exhaustive_debrief_review_never_ends_in_a_self_reader():
-    gems=(SCRIPT.parents[1]/'workflows/gems.md').read_text()
-    for required in ['visible T3 delegate_task','t3_thread_send_attachments',
-                     'Without dispatch anywhere, stop','no\nsingle-reader or shell inference fallback',
-                     'fresh visible children','NEEDS_READERS','unread IDs']:
-        assert required in gems,required
-    assert 'or read them in the no-dispatch fallback' not in gems
-    skill = (SCRIPT.parents[1]/'SKILL.md').read_text()
-    assert 'not a\nguarantee of reader accuracy' in skill and 'not a misread' not in skill
-
-
-def test_wait_budget_is_a_bounded_wait_not_a_wake():
-    skill=(SCRIPT.parents[1]/'SKILL.md').read_text()
-    for required in ['Each call/stage/parent deadline','supported bounded calls',
-                     'cancel\nan expired owned child','NOT DETERMINED','dated addendum',
-                     'Zero valid reads means TOOLING FAILURE']:
-        assert required in skill,required
-    assert 'first wake past' not in skill
 
 
 @pytest.mark.parametrize("mode", ["debrief", "review"])

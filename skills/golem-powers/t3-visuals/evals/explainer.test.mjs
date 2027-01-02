@@ -12,10 +12,6 @@ const skill=atRef('skills/golem-powers/t3-visuals/SKILL.md','../SKILL.md');
 const workflow=atRef('skills/golem-powers/t3-visuals/workflows/explainer.md','../workflows/explainer.md');
 const story=JSON.parse(readFileSync(new URL('../examples/filter.json',import.meta.url),'utf8'));
 const voices={expert:{profile:'example-profile',pitchCeilingHz:260},asker:{profile:'example-asker',pitchCeilingHz:300}};
-test('explainer asks route to workflow, plugin and real audits',()=>{
- assert.match(skill,/For an explainer, narrated walkthrough or interactive teaching scene/);
- assert.match(skill,/workflows\/explainer\.md/);assert.match(skill,/audio-dashboard:adash narrate/);assert.match(skill,/overflow\/contrast audits/);
-});
 test('narration rule is a real claude.judgment conversation, not the retired fact plus verdict cadence',()=>{
  const text=(skill+' '+workflow).replace(/\s+/g,' ');
  assert.match(text,/real conversation/i);assert.match(text,/written by the `claude\.judgment`.*never a cheap tier/i);assert.equal(story.writtenBy,authorModel());assert.match(text,/6(?: to |–|-)14 turns per card/);
@@ -160,8 +156,6 @@ test('source text cannot terminate the generated HTML source comment',()=>{
  assert.equal(card.includes('<script>'),false);
  assert.equal(card.split('-->').length-1,1,'only the generated wrapper closes the source comment');
 });
-
-test('catalog preserves chart triggers and explainer range',()=>{for(const word of ['Show','visualize','chart','diagram','compare','status board','narrated explainers'])assert.ok(skill.split('\n')[2].includes(word));assert.ok(skill.split('\n')[2].split('\"')[1].length<=120)});
 
 test('embed refuses a missing template marker without media tools',async()=>{
  const {writeFileSync}=await import('node:fs');

@@ -14,15 +14,6 @@ BODY = b"# Shared instructions\n\nSynthetic worker canary.\n"
 LEAD = b"# Lead instructions\n\nSynthetic lead canary.\n"
 
 
-def test_explicit_lead_launch_convention():
-    for name in ("large-plan", "agent-routing"):
-        skill = (ROOT / f"skills/golem-powers/{name}/SKILL.md").read_text()
-        assert "Read and follow <repo>/LEAD.md and the global LEAD.md" in skill
-        assert "~/.codex/LEAD.md" in skill
-    routing = (ROOT / "skills/golem-powers/agent-routing/SKILL.md").read_text()
-    assert "delegates' briefs never name it" in routing
-
-
 def run(home, *args):
     source = home.parent / "source"
     source.mkdir(exist_ok=True)

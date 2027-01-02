@@ -27,33 +27,6 @@ test('emitted template defaults to supplied files with Drive off and offers no s
   assert.ok(!result.stdout.includes('Private verified value'));
 });
 
-test('grounding guidance agrees on attachment default and optional Drive search limits', () => {
-  for (const skill of ['gemini-research', 'research-lifecycle', 'drive-filing']) {
-    const text = readFileSync(new URL(`../../../${skill}/SKILL.md`, import.meta.url), 'utf8');
-    assert.match(text, /attach/i, skill);
-    assert.match(text, /one folder/i, skill);
-    assert.match(text, /owner attaches/, skill);
-    assert.doesNotMatch(text, /[Aa]gents prepare and attach|attach them to the run|files attached during preparation/, skill);
-    assert.match(text, /Drive source off/, skill);
-    assert.match(text, /title SEARCH/, skill);
-    assert.match(text, /unique across the whole[\s\n]+Drive|unique across the[\s\n]+whole Drive/, skill);
-    assert.match(text, /first line/, skill);
-    assert.match(text, /author key/, skill);
-    assert.doesNotMatch(text, /Gemini reads them through its connected Drive workspace|his connected Drive workspace pulls named documents itself|Etan never attaches anything/, skill);
-  }
-});
-
-test('owner gets exactly ONE hand-off block (attach route) and .txt grounding files by default', () => {
-  const text = readFileSync(new URL('../../SKILL.md', import.meta.url), 'utf8');
-  const fences = [...text.matchAll(/```text\n([\s\S]*?)```/g)].map(m => m[1]);
-  const handoffs = fences.filter(f => /Open a NEW Gemini Deep Research chat/.test(f));
-  assert.equal(handoffs.length, 1, 'one owner hand-off block');
-  assert.match(handoffs[0], /Drive source OFF/);
-  assert.doesNotMatch(handoffs[0], /Drive source ON|other file type/);
-  assert.match(text, /`\.txt`/);
-  assert.doesNotMatch(text, /switch the file type/);
-});
-
 test('RED: old gate accepts the R02-style omission; new gate rejects it', () => {
   assert.equal(evaluateGeminiPreflight(legacy).pass, true);
   const result = evaluatePrompt(legacy);

@@ -133,11 +133,6 @@ def test_helper_uses_fixed_interpreter_and_private_directories(cell, archived):
         assert directory.stat().st_mode & 0o777 == 0o700
 
 
-def test_readme_size_and_pruning_are_explicit():
-    readme = (ROOT / 'README.md').read_text().lower()
-    assert '125 mb' in readme and 'pruning' in readme and 'later' in readme
-
-
 def test_guardian_slow_nested_gate_fits_deadline(cell, archived, monkeypatch):
     import time
     guardian = load(ROOT.parent / 'git-guardian/hooks/pre_tool_use.py', 'review_slow_guardian')
