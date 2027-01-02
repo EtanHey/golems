@@ -5148,35 +5148,50 @@ def video_sample(bound, codec):
     raise Refused('drive-verified-raw: missing ffprobe video sample')
 
 
+def recording_streams(report):
+    rows = report.get('streams')
+    if not isinstance(rows, list) or not all(isinstance(s, dict) for s in rows):
+        raise Refused('drive-verified-raw: malformed ffprobe streams')
+    streams = []
+    for row in rows:
+        kind = row.get('codec_type')
+        if kind == 'data':  # Twitch timed metadata can disappear during remux.
+            continue
+        if kind not in ('video', 'audio', 'subtitle'):
+            raise Refused('drive-verified-raw: unsupported or missing stream type')
+        codec = row.get('codec_name')
+        if not isinstance(codec, str) or not codec.strip() or codec == 'unknown':
+            raise Refused(f'drive-verified-raw: missing {kind} codec')
+        count = row.get('nb_read_packets')
+        if not isinstance(count, str) or not re.fullmatch('[1-9][0-9]{0,18}', count):
+            raise Refused(f'drive-verified-raw: invalid {kind} packet count')
+        streams.append((kind, codec, count))
+    for required in ('video', 'audio'):
+        if not any(kind == required for kind, _, _ in streams):
+            raise Refused(f'drive-verified-raw: missing {required} stream')
+    return streams
+
+
 def compare_recordings(main, twin):
     reports = [probe_recording(b) for b in (main, twin)]
-    for kind in ('video', 'audio'):
-        streams = []
-        for report in reports:
-            rows = report.get('streams')
-            if not isinstance(rows, list) or not all(isinstance(s, dict) for s in rows):
-                raise Refused('drive-verified-raw: malformed ffprobe streams')
-            stream = next((s for s in rows if s.get('codec_type') == kind), None)
-            if not stream:
-                raise Refused(f'drive-verified-raw: missing {kind} stream')
-            streams.append(stream)
-        codec = streams[0].get('codec_name')
-        if not isinstance(codec, str) or codec in ('', 'unknown') or codec != streams[1].get('codec_name'):
-            raise Refused(f'drive-verified-raw: different or missing {kind} codec')
-        if kind == 'video':
-            video_codec = codec
-        counts = [s.get('nb_read_packets') for s in streams]
-        if not all(isinstance(n, str) and re.fullmatch('[1-9][0-9]{0,18}', n) for n in counts):
-            raise Refused(f'drive-verified-raw: invalid {kind} packet count')
-        a, b = map(int, counts)
-        if abs(a - b) * 1000 > max(a, b):
+    stored, local = map(recording_streams, reports)
+    if len(stored) != len(local):
+        raise Refused('drive-verified-raw: different stream counts')
+    for (kind, codec, count), (other_kind, other_codec, other_count) in zip(stored, local):
+        if kind != other_kind:
+            raise Refused('drive-verified-raw: different stream order')
+        if codec != other_codec:
+            raise Refused(f'drive-verified-raw: different {kind} codec')
+        if count != other_count:
             raise Refused(f'drive-verified-raw: different {kind} packet counts')
+    video_codec = next(codec for kind, codec, _ in stored if kind == 'video')
     try:
         durations = [r['format']['duration'] for r in reports]
         if not all(isinstance(d, str) and re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,6})?', d) for d in durations):
             raise ValueError
-        a, b = (int(d.partition('.')[0]) * 1_000_000 + int(d.partition('.')[2].ljust(6, '0')) for d in durations)
-        if not (a and b and abs(a - b) <= 3_000_000):
+        main_us, twin_us = (int(d.partition('.')[0]) * 1_000_000 + int(d.partition('.')[2].ljust(6, '0'))
+                            for d in durations)
+        if not (main_us and twin_us and -3_000_000 <= twin_us - main_us <= 500_000):
             raise ValueError
     except (KeyError, TypeError, ValueError, OverflowError):
         raise Refused('drive-verified-raw: invalid or different durations') from None

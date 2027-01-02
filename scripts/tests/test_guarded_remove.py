@@ -986,6 +986,65 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_refused(entry, why)
         self.assertTrue(main.exists() and twin.exists())
 
+    def test_recording_extra_audio(self):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('ffmpeg missing, cannot generate a two-track recording')
+        main, twin, _, entry = self.recording()
+        subprocess.run([ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=160x120:d=1',
+                        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
+                        '-f', 'lavfi', '-i', 'sine=frequency=880:duration=1',
+                        '-map', '0:v', '-map', '1:a', '-map', '2:a', '-c:v', 'libx264', '-c:a', 'aac',
+                        str(twin)], check=True)
+        entry['twin'].update(size=twin.stat().st_size, sha256=hashlib.sha256(twin.read_bytes()).hexdigest())
+
+        def remux(*maps):
+            subprocess.run([ffmpeg, '-v', 'error', '-y', '-i', str(twin), *maps, '-c', 'copy', str(main)],
+                           check=True)
+            data = main.read_bytes()
+            entry.update(size=len(data), md5=hashlib.md5(data).hexdigest(), sha256=hashlib.sha256(data).hexdigest())
+            self.remote.update(size=str(entry['size']), md5Checksum=entry['md5'])
+
+        remux('-map', '0')
+        self.eligible(entry)
+        remux()  # The default keeps only one of the two audio streams.
+        self.assert_refused(entry, 'stream count')
+        self.assertTrue(main.exists() and twin.exists())
+
+    def compare_reports(self, first, second, *, duration='30'):
+        reports = [dict(streams=first, format=dict(duration='30')),
+                   dict(streams=second, format=dict(duration=duration))]
+        with mock.patch.object(self.module, 'probe_recording', side_effect=reports), \
+                mock.patch.object(self.module, 'video_sample', return_value=[b'frame']):
+            self.module.compare_recordings('main', 'twin')
+
+    def test_recording_stream_order(self):
+        video, audio, sub = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                             for k, c in (('video', 'h264'), ('audio', 'aac'), ('subtitle', 'mov_text'))]
+        streams = [video, audio, sub]
+        self.compare_reports(streams, [video, dict(codec_type='data', codec_name='timed_id3'), audio, sub])
+        for other in ([video, audio], [video, audio, sub, video], [audio, video, sub],
+                      [video, audio, dict(sub, codec_name='ass')], [video, audio, dict(sub, nb_read_packets='999')],
+                      [video, dict(audio, nb_read_packets='1001'), sub], [video, audio, sub, dict(codec_type='attachment')]):
+            with self.subTest(other=other), self.assertRaises(self.module.Refused):
+                self.compare_reports(streams, other)
+        for stream in streams:
+            for change in (dict(codec_name='other'), dict(nb_read_packets='999')):
+                with self.subTest(stream=stream, change=change), self.assertRaises(self.module.Refused):
+                    self.compare_reports(streams + [stream], streams + [dict(stream, **change)])
+        for extra in (dict(codec_type='attachment'), {}, dict(codec_type='unknown')):
+            with self.subTest(extra=extra), self.assertRaises(self.module.Refused):
+                self.compare_reports(streams + [extra], streams + [extra])
+
+    def test_recording_duration_limits(self):
+        streams = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                   for k, c in (('video', 'h264'), ('audio', 'aac'))]
+        for length in ('30.500000', '27'):
+            self.compare_reports(streams, streams, duration=length)
+        for length in ('30.500001', '32', '26.999999'):
+            with self.subTest(length=length), self.assertRaisesRegex(self.module.Refused, 'duration'):
+                self.compare_reports(streams, streams, duration=length)
+
     def test_recording_renew_drive(self):
         main, twin, _, entry = self.recording()
         def read(_):
@@ -997,6 +1056,10 @@ class GuardedRemoveTests(unittest.TestCase):
             self.assert_kept(entry, [], 'trashed')
         self.assertFalse(twin.exists())
         self.assertTrue(self.receipts()[-1]['twin_removed'])
+        self.reader.side_effect = None
+        self.assert_refused(entry, 'does not exist')
+        del entry['twin']
+        self.eligible(entry)
 
     def test_recording_late_change(self):
         main, twin, _, entry = self.recording()

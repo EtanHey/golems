@@ -664,10 +664,12 @@ separate lines. Both get the same checks for ownership, links, open files and ch
 
 Preview and apply read both files and run `ffprobe -count_packets` to the end with a one-hour
 limit per invocation. Only `/opt/homebrew/bin/ffprobe` and `/usr/local/bin/ffprobe` qualify.
-A missing tool, probe error or missing audio or video refuses both files. The first video
-and audio streams must match by codec and their respective packet counts must be within
-0.1 percent. Durations must be within three seconds. The remover also compares the picture
-data in the first three video packets, allowing for H.264 and HEVC container framing.
+A missing tool, probe error or missing audio or video refuses both files. Both files must
+have the same video, audio and subtitle streams in the same order, with matching codecs and
+exact packet counts for every stream. Only `data` streams (Twitch timed metadata) are ignored.
+The twin may be up to half a second longer or three seconds shorter than the copy on Drive.
+The remover also compares the picture data in the first three packets of the first video
+stream, allowing for H.264 and HEVC container framing.
 **A matching sample cannot establish that the rest of the film is identical.** Only list
 a pair known to come from the same recording.
 
@@ -675,6 +677,7 @@ Apply removes the twin first. It checks the main file for open handles, asks Dri
 and checks the ruling, Git location and original file identity again before removing it.
 If that check fails, the main file stays. The receipt records the twin path and whether
 its removal completed.
+If the second Drive lookup fails, preview and apply the row again without `twin`.
 
 ### Reading Drive from another Mac
 
