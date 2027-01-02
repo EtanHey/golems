@@ -866,6 +866,8 @@ who wrote it and that it releases this clone.
   Preview and receipt count missing destinations as `dangling_alternates`. The walk skips
   folders that disappear. Other read errors refuse and name the file or folder.
   One search took about 2½ minutes on a Mac with two million folders.
+  For deep trees the tool tries at startup to raise the open-file limit to 10,240
+  or the hard limit, whichever is lower, and leaves any higher limit alone.
   Preview shares one search across rows with the same main checkout. Apply searches again
   for each clone after the final GitHub lookup and before the final open-file check.
   It searches `.build` and `.build.noindex` at any depth under the main checkout and
@@ -984,7 +986,8 @@ removal. The receipt counts commits kept only there in `kept_in_keeper`.
 
 A shallow keeper gives no credit for its own refs or tags. GitHub can still prove the
 clone. The tool follows actual parents past shallow boundaries in either checkout and
-refuses an incomplete walk. The clone can supply history missing from the keeper.
+refuses an incomplete walk. Only while following GitHub tips in the keeper does Git
+also read the clone's objects to fill gaps, without changing either repository.
 
 For any remaining local commits, supply [verified bundles](#retired-checkout) outside every target.
 Omit `bundles` when none are needed. An ignored symlink with a build-output name such as `.venv`
@@ -999,8 +1002,8 @@ Choose one regular file or folder **below** the nearest checkout's top-level `.b
 index or HEAD. The build or test folder itself stays.
 
 The [borrower search](#released-clone) includes the surrounding checkout, even outside
-the usual search roots. Rows in that checkout share a search at preview. Each removal
-checks again for repositories borrowing objects at or below the target.
+the usual search roots. Listed rows in one checkout share one search at preview and
+one fresh search at the start of apply, with a separate Git store check before each removal.
 
 Write the inventory outside every removal target. This command reads the target and prints
 JSON. It makes no preview or receipt.
@@ -1077,9 +1080,11 @@ Only the [ruled-folder](#ruled-folder) web endings and Mach-O binaries qualify. 
 credential name, an unnecessary acceptance or a mismatched hash refuses the row.
 
 `application_default_credentials.json` always refuses. In text and JSON files up to
-1 MiB, a string of at least eight characters assigned to `client_secret`, `refresh_token`,
-`private_key` or `aws_secret_access_key` refuses the row. This includes `key = value`
-lines. Empty values and placeholders such as `<example>` pass this check.
+1 MiB, a quoted string of at least eight characters assigned to `client_secret`, `refresh_token`,
+`private_key` or `aws_secret_access_key` refuses the row unless it is blank, a placeholder
+such as `<example>` or the key's own name. In unquoted `key = value` or `key: value` lines,
+code such as `creds.refresh_token` passes, but a bare value of at least 20 characters
+containing a digit, slash or dash refuses the row.
 
 The tool checks for open files, running programs, links outside the hard-link group,
 other owners, mount points, unsupported file types and Git metadata. It never follows listed
