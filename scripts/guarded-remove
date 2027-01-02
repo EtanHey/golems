@@ -51,6 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 
 try:  # CPython's keyed source hash for hash-based pycs; without it those pycs stay unproven
     from _imp import source_hash as pyc_source_hash
@@ -7181,6 +7182,18 @@ def listed_hit(data, pos=0, *, json_checked=False):
     return None
 
 
+def listed_git_header(head):
+    if head.startswith((b'PACK\0\0\0\2', b'PACK\0\0\0\3', b'\xfftOc', b'MIDX')):
+        return True
+    if len(head) < 2 or head[0] & 0x0f != 8 or (head[0] << 8 | head[1]) % 31:
+        return False
+    try:
+        header = zlib.decompressobj().decompress(head, 64)
+    except zlib.error:
+        return False
+    return re.match(rb'(blob|tree|commit|tag) [0-9]+\0', header) is not None
+
+
 def listed_file(fd, name, info, rel, scan):
     digest = hashlib.sha256()
     links = hashlib.sha512() if info.st_nlink > 1 else None
@@ -7193,9 +7206,11 @@ def listed_file(fd, name, info, rel, scan):
             digest.update(chunk)
             if links:
                 links.update(chunk)
+            if not first:
+                first = chunk[:65536]
+                if listed_git_header(first):
+                    raise Refused(f'listed: Git store file ({rel})')
             if scan:
-                if not first:
-                    first = chunk[:65536]
                 data = tail + chunk
                 # Even an accepted example must be searched to the end for private keys.
                 checked = info.st_size <= LOGIN_LIMIT and listed_login(chunk, rel)

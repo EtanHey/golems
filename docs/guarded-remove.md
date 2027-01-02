@@ -1070,6 +1070,7 @@ Both listing and verification refuse Git stores, including a `HEAD` file beside 
 `objects` folder, any `info/alternates` file, loose Git object names (38 or 62 hex
 digits directly inside a folder named with two hex digits) and
 `.pack`, `.idx` or `.midx` files under `objects` or `pack`. Case does not matter.
+They also check the first bytes of every file for Git objects, packs and pack indexes, even under other names.
 
 Database, backup, model and session names can pass. Names containing token, secret,
 credential or password, such as `tokenizer.json`, require a clean scan. The tool reads
