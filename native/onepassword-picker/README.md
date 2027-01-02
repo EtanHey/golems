@@ -1,7 +1,7 @@
 # 1Password picker
 
-An agent names the keys it needs. A window opens, the owner picks a 1Password item for each one from a
-searchable list, and the values are saved to one file under `~/.config`. The agent sees only the names.
+An agent names the keys it needs. A window shows them all, the owner searches 1Password and picks an item
+for each one, and the values are saved to one file under `~/.config`. The agent sees only the names.
 
 ```sh
 swift build -c release --package-path native/onepassword-picker
@@ -10,6 +10,12 @@ native/onepassword-picker/.build/release/onepassword-picker --file ~/.config/<to
 
 It prints `saved:`, `cancelled:` and `failed:` lines with key names and exits 0 (all saved), 1 (some or
 all cancelled) or 2 (failed). Add `--account <name>` if `op` is signed in to more than one account.
+
+The keyboard is enough: type to search, Up and Down to move, Return to pick the highlighted item,
+Command-Return to skip the remaining keys, Escape to clear the search, then step back, then cancel. If a
+key already has a value, Left keeps the old one and Right replaces it. Return saves once nothing is open.
+
+A skipped key, and a key that keeps its old value, is not saved and is reported as `cancelled:`.
 
 **Every run asks for a fingerprint.** Run it only with the owner there, never from a loop, hook or schedule.
 
@@ -24,7 +30,9 @@ all cancelled) or 2 (failed). Add `--account <name>` if `op` is signed in to mor
 
 - The file is 0600 in a 0700 folder. It is written beside the target and renamed into place.
   A crash in that moment can leave a private `.<name>.env.<random>` copy, which is safe to delete.
-- A key that already has a value is replaced only after a yes in the window.
+- A key that already has a value is replaced only after the owner chooses Replace. Neither answer is preset.
+- The window names the program that asks and the folder it runs in. Programs choose their own name, so this
+  is a hint and not proof.
 - It refuses links, pipes, git repositories, Windows line endings, and files with a line that is not `NAME=value`.
   A bare dotfiles repository that uses the home folder as its work tree is not detected.
 - `op` runs in the picker's own terminal session, so an approval does not cover other `op` calls by the agent.

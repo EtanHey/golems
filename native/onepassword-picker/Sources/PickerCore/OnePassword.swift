@@ -3,11 +3,14 @@ import Foundation
 public struct Item: Codable, Identifiable, Equatable {
     public struct Vault: Codable, Equatable { public let id: String, name: String }
     public let id: String, title: String, vault: Vault
+    public var category: String?, detail: String?
+    enum CodingKeys: String, CodingKey { case id, title, vault, category, detail = "additional_information" }
 }
 
-public struct Field: Decodable {
+public struct Field: Decodable, Identifiable {
+    public struct Section: Decodable { public let id: String, label: String? }
     public let id: String, type: String
-    public let label: String?, value: String?
+    public let label: String?, value: String?, section: Section?
 }
 
 /// Two `op` calls: the list, then the chosen items. Values stay in this process's memory.
@@ -34,6 +37,8 @@ public final class OnePassword: @unchecked Sendable {
         }
     }
 
+    /// Ends the call that is running. After `stop`, no other can start.
+    func interrupt() { lock.withLock { running?.terminate() } }
     public func stop() { lock.withLock { stopped = true; running?.terminate() } }
 
     private func run(_ arguments: [String], input: Data = Data()) async throws -> Data {
