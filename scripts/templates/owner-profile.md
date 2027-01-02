@@ -51,7 +51,7 @@ TypeScript, React, Next.js, Bun, Tailwind CSS, Supabase
 Claude API, Ollama, sentence-transformers, sqlite-vec
 
 ### Infrastructure
-Railway, Vercel, Axiom, launchd
+Railway, Vercel, launchd
 
 ## Communities
 

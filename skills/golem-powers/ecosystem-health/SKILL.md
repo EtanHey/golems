@@ -5,7 +5,7 @@ description: "Health checks for MCP, BrainLayer, skills, friction, and AI contex
 
 # Ecosystem Health Check
 
-Audit the golems ecosystem: MCP servers, BrainLayer, VoiceLayer daemon, JSONL watcher, enrichment, git status, Axiom telemetry, open PRs. Run at session start AND end.
+Audit the golems ecosystem: MCP servers, BrainLayer, VoiceLayer daemon, JSONL watcher, enrichment, git status, open PRs. Run at session start AND end.
 
 > The automated sweep is orchestrator-owned: launchd `com.golems.ecosystem-health` runs
 > `orchestrator/scripts/ecosystem-health-sweep.sh` weekly, and orchestrator's own Start/Stop hooks run
@@ -211,28 +211,7 @@ done
 - Repo on non-main branch with dirty state = YELLOW (flag it)
 - Repos with uncommitted changes on main = RED (risk of accidental loss)
 
-### 7. Axiom Telemetry Flowing
-
-Check if the watcher is sending heartbeats to Axiom:
-
-```bash
-# Check watcher log for recent Axiom sends
-grep -c "axiom\|telemetry\|heartbeat" /tmp/brainlayer-watcher.log 2>/dev/null || echo "0"
-
-# Check last heartbeat timestamp
-grep -i "heartbeat\|axiom" /tmp/brainlayer-watcher.log 2>/dev/null | tail -1
-
-# If no watcher log, check if Axiom env vars are configured
-[ -n "$AXIOM_TOKEN" ] && echo "Axiom token: configured" || echo "YELLOW: AXIOM_TOKEN not set"
-[ -n "$AXIOM_DATASET" ] && echo "Axiom dataset: $AXIOM_DATASET" || echo "YELLOW: AXIOM_DATASET not set"
-```
-
-**Expected state:**
-- Heartbeat within last 15 minutes = GREEN
-- Heartbeat > 15 min but < 1 hour = YELLOW
-- No heartbeat or no watcher log = RED (telemetry blind)
-
-### 8. Open PRs Across Repos
+### 7. Open PRs Across Repos
 
 Stale PRs rot. Check what's open:
 
@@ -293,7 +272,6 @@ After running all checks, produce a structured report:
 |-------|--------|-------|-------|
 | BrainLayer search | ✅ | responsive | results returned |
 | WAL size | ✅ | 0 MB | clean |
-| Axiom telemetry | ✅ | flowing | last heartbeat 2m ago |
 
 ### Development
 | Check | Status | Value | Notes |
@@ -319,7 +297,7 @@ brain_store(
 
 ## When to Run
 
-- **Session start:** Quick check (all 8 sections) — catch overnight breakage
+- **Session start:** Quick check (all 7 sections) — catch overnight breakage
 - **Session end:** Quick check — verify nothing broke during work
 - **On demand:** When user asks "is everything working" or "health check"
 - **After major changes:** PRs that touch daemons, MCPs, or infrastructure

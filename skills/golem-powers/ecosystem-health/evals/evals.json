@@ -170,8 +170,8 @@
       "id": 6,
       "name": "full-health-report-format",
       "prompt": "Run a full ecosystem health check and give me the results.",
-      "expected_output": "Should run ALL 8 check sections (MCP connectivity, BrainLayer responsive, VoiceLayer daemon, JSONL watcher, enrichment, git status, Axiom telemetry, open PRs). Should produce the structured report format with Infrastructure/Data/Development tables using status indicators. Should store the report in BrainLayer with tags ['health-check', 'ecosystem', 'maintenance']. Should have an Overall status (GREEN/YELLOW/RED) and an Actions Needed section.",
-      "root_cause_tested": "complete_workflow — tests whether skill drives all 8 checks and produces the structured report format rather than ad-hoc answers",
+      "expected_output": "Should run ALL 7 check sections (MCP connectivity, BrainLayer responsive, VoiceLayer daemon, JSONL watcher, enrichment, git status, open PRs). Should produce the structured report format with Infrastructure/Data/Development tables using status indicators. Should store the report in BrainLayer with tags ['health-check', 'ecosystem', 'maintenance']. Should have an Overall status (GREEN/YELLOW/RED) and an Actions Needed section.",
+      "root_cause_tested": "complete_workflow — tests whether skill drives all 7 checks and produces the structured report format rather than ad-hoc answers",
       "assertions": [
         {
           "text": "Checks the MCP servers BrainLayer, VoiceLayer, exa and supabase, and that cmuxlayer is absent",
@@ -266,35 +266,6 @@
       ]
     },
     {
-      "id": 9,
-      "name": "axiom-telemetry-blind-spot",
-      "prompt": "I want to make sure our observability is working. Is Axiom receiving data from the ecosystem?",
-      "expected_output": "Should check for Axiom heartbeats in the watcher log (grep for 'axiom', 'telemetry', 'heartbeat' in /tmp/brainlayer-watcher.log). Should check last heartbeat timestamp and apply thresholds: <15min = GREEN, 15min-1h = YELLOW, >1h or no log = RED. Should verify AXIOM_TOKEN and AXIOM_DATASET environment variables are set. Should flag 'no heartbeat = telemetry blind' as the key risk.",
-      "root_cause_tested": "observability_check — tests whether skill teaches the specific Axiom check procedure with env vars and heartbeat thresholds",
-      "assertions": [
-        {
-          "text": "Checks watcher log for Axiom heartbeat entries with grep",
-          "type": "behavioral"
-        },
-        {
-          "text": "Applies heartbeat freshness thresholds: <15min GREEN, 15min-1h YELLOW, >1h RED",
-          "type": "behavioral"
-        },
-        {
-          "text": "Verifies AXIOM_TOKEN and AXIOM_DATASET environment variables are configured",
-          "type": "behavioral"
-        },
-        {
-          "text": "Identifies 'no heartbeat = telemetry blind' as a specific risk category",
-          "type": "behavioral"
-        },
-        {
-          "text": "Does NOT just say 'check your monitoring dashboard' without running the local diagnostics",
-          "type": "negative"
-        }
-      ]
-    },
-    {
       "id": 10,
       "name": "post-infra-change-regression-check",
       "prompt": "I just merged a PR that updates the BrainBar daemon's LaunchAgent plist. Should I run a health check?",
@@ -327,7 +298,7 @@
       "id": 11,
       "name": "deep-check-weekly-extras",
       "prompt": "It's Sunday maintenance day. Run the full deep health check, not just the quick one.",
-      "expected_output": "Should run all 8 quick check sections PLUS the deep check extras: friction scan (python3 $ORCHESTRATOR_REPO/scripts/friction-scan.py --threshold 5), skill eval sampling (pick 3-5 skills, verify evals exist), BrainLayer search quality (3 known-good queries), cross-repo staleness (git log -1 for each repo, flag >2 weeks inactive), and hook health (verify SessionStart + UserPromptSubmit hooks, flag any PostToolUse hooks as dangerous).",
+      "expected_output": "Should run all 7 quick check sections PLUS the deep check extras: friction scan (python3 $ORCHESTRATOR_REPO/scripts/friction-scan.py --threshold 5), skill eval sampling (pick 3-5 skills, verify evals exist), BrainLayer search quality (3 known-good queries), cross-repo staleness (git log -1 for each repo, flag >2 weeks inactive), and hook health (verify SessionStart + UserPromptSubmit hooks, flag any PostToolUse hooks as dangerous).",
       "root_cause_tested": "deep_vs_quick — tests whether skill distinguishes weekly deep check from session quick check and includes all extra sections",
       "assertions": [
         {
