@@ -52,10 +52,15 @@ ID_TOKEN = r'(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{12,80}(?![A-Za-z0-9_-])'
 ENVIRONMENT = re.compile(r'(?:/threads/|t3-thread://v2/)([0-9a-f-]{36})/')
 
 
-# The complete schema of the six T3 statev2 objects the receipt reads (t3 nightly,
-# 2026-12-21). Each must be a table, not a view, with exactly these columns and
-# declared types. Any difference (missing, added, renamed or retyped column, a
-# view in place of a table) is T3_SCHEMA_CHANGED, before any row is queried.
+# The complete schema of the five T3 statev2 objects the receipt reads (t3 nightly,
+# 2027-01-02; its migration 194 dropped the separate item-positions table, and an
+# item's position is the ordinal in its own row). Each must be a table, not a view,
+# with exactly these columns and declared types. Any difference (missing, added,
+# renamed or retyped column, a view in place of a table) is T3_SCHEMA_CHANGED,
+# before any row is queried.
+# An older T3 kept item order in that separate table, which can disagree with the
+# ordinal in the rows, so a database that still has it is T3_SCHEMA_CHANGED too.
+DROPPED_TABLE = 'orchestration_v2_turn_item_positions'
 STATE_SCHEMA = {
     'orchestration_v2_projection_messages': {
         'message_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'node_id': 'TEXT', 'role': 'TEXT',
@@ -66,7 +71,6 @@ STATE_SCHEMA = {
         'provider_thread_id': 'TEXT', 'provider_turn_id': 'TEXT', 'parent_item_id': 'TEXT', 'ordinal': 'INTEGER',
         'type': 'TEXT', 'status': 'TEXT', 'updated_at': 'TEXT', 'payload_json': 'TEXT',
         'inline_work_output': 'INTEGER'},
-    'orchestration_v2_turn_item_positions': {'thread_id': 'TEXT', 'turn_item_id': 'TEXT', 'ordinal': 'INTEGER'},
     'orchestration_v2_projection_thread_item_counts': {'thread_id': 'TEXT', 'item_count': 'INTEGER'},
     'orchestration_v2_projection_runs': {
         'run_id': 'TEXT', 'thread_id': 'TEXT', 'ordinal': 'INTEGER', 'provider': 'TEXT',
@@ -82,8 +86,7 @@ STATE_SCHEMA = {
 # other column, so a query that names message text fails before it returns a row.
 # payload_json is read only through the JSON paths in STATE_QUERIES, never whole.
 STATE_READS = {
-    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status'},
-    'orchestration_v2_turn_item_positions': {'thread_id', 'turn_item_id', 'ordinal'},
+    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status', 'ordinal'},
     'orchestration_v2_projection_thread_item_counts': {'thread_id', 'item_count'},
     'orchestration_v2_projection_messages': {
         'message_id', 'thread_id', 'run_id', 'role', 'streaming', 'created_at', 'payload_json'},
@@ -96,11 +99,8 @@ STATE_READS = {
 # selects message text: payload_json is read only through the JSON paths named here.
 STATE_QUERIES = {
     'items': (
-        'SELECT i.turn_item_id, i.run_id, i.type, i.status, p.ordinal'
-        ' FROM orchestration_v2_projection_turn_items AS i'
-        ' LEFT JOIN orchestration_v2_turn_item_positions AS p'
-        ' ON p.thread_id = i.thread_id AND p.turn_item_id = i.turn_item_id'
-        ' WHERE i.thread_id = ? ORDER BY p.ordinal'),
+        'SELECT turn_item_id, run_id, type, status, ordinal'
+        ' FROM orchestration_v2_projection_turn_items WHERE thread_id = ? ORDER BY ordinal'),
     'item_count': 'SELECT item_count FROM orchestration_v2_projection_thread_item_counts WHERE thread_id = ?',
     'messages': (
         "SELECT message_id, run_id, role, streaming, json_array_length(payload_json, '$.attachments')"
@@ -154,6 +154,11 @@ class StateT3:
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
                 db.execute('PRAGMA query_only=ON')
                 db.execute('BEGIN')
+                # SQLite finds a table whatever the case of its name, so this check does too.
+                if db.execute('SELECT type FROM sqlite_master WHERE name = ? COLLATE NOCASE',
+                              (DROPPED_TABLE,)).fetchall():
+                    raise ValueError(f'T3_SCHEMA_CHANGED: {DROPPED_TABLE} is present, expected absent '
+                                     '(an older T3 wrote this database)')
                 for table, columns in STATE_SCHEMA.items():
                     kinds = [k for (k,) in db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,))]
                     if kinds != ['table']:
