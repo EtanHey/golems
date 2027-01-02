@@ -6131,7 +6131,7 @@ def check_checkout_metadata(bound, *, clone=False, review=False, listed=()):
         if rel.startswith('.git/branches/'):
             raise Refused('unproven .git/branches')
         if rel.startswith('.git/') and rel.count('/') == 1:
-            if not ((name in GIT_FILES and stat.S_ISREG(info.st_mode)) or
+            if not (((name in GIT_FILES or (clone and name == 'shallow')) and stat.S_ISREG(info.st_mode)) or
                     (name in GIT_DIRS and stat.S_ISDIR(info.st_mode))):
                 raise Refused(f'unproven {rel}')
         if fold(name) == '.gitattributes' or fold(rel) == '.git/info/attributes':
@@ -6554,6 +6554,15 @@ def origin_refs(slug):
     return refs
 
 
+def clone_walk(repo, *args, data=b''):
+    # An empty shallow-file tells Git to follow the actual parents. A missing
+    # parent must fail the proof, never turn the boundary commit into a root.
+    try:
+        return set(retirement_git(repo, '--shallow-file', '', 'rev-list', *args, data=data).splitlines())
+    except Refused as error:
+        raise Refused(f'complete Git history not proven ({repo}): {error}') from None
+
+
 def origin_objects(repo, remote):
     # Supply only locally held objects to rev-list. Git walks annotated tags through their targets.
     tips = b''.join(oid.encode() + b'\n' for oid in set(remote.values()))
@@ -6561,11 +6570,18 @@ def origin_objects(repo, remote):
     held = b''.join(row.split()[0] + b'\n' for row in types.splitlines() if row.endswith((b' commit', b' tag')))
     if not held:
         return set()
-    return set(retirement_git(repo, 'rev-list', '--objects', '--no-object-names', '--stdin', data=held).splitlines())
+    return clone_walk(repo, '--objects', '--no-object-names', '--stdin', data=held)
 
 
 def keeper_refs(keeper):
     """Raw tag IDs preserve annotated tags. No stash, reflog or arbitrary ref can be a root."""
+    try:
+        os.lstat(keeper / '.git/shallow')
+    except FileNotFoundError:
+        if retirement_git(keeper, 'rev-parse', '--is-shallow-repository') != b'false\n':
+            return {}
+    else:
+        return {}
     rows = retirement_git(keeper, 'for-each-ref', '--format=%(refname) %(objectname)',
                           'refs/heads/', 'refs/tags/', 'refs/remotes/')
     refs = dict(row.decode().split(' ', 1) for row in rows.splitlines())
@@ -6578,8 +6594,8 @@ def keeper_history(keeper, cache):
         refs = keeper_refs(keeper)
         # Unlike remote tips, every local root must actually be readable here.
         tips = b''.join(oid.encode() + b'\n' for oid in set(refs.values()))
-        objects = retirement_git(keeper, 'rev-list', '--objects', '--no-object-names', '--stdin', data=tips)
-        cache[keeper] = refs, set(objects.splitlines())
+        objects = clone_walk(keeper, '--objects', '--no-object-names', '--stdin', data=tips) if tips else set()
+        cache[keeper] = refs, objects
     return cache[keeper]
 
 
@@ -6598,8 +6614,9 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
     if keeper:
         kept_refs, kept_objects = keeper_history(keeper, keeper_cache)
         # The clone may lack today's GitHub tip while the keeper can walk it.
-        if any(oid.encode() not in covered for oid in remote.values()):
-            covered.update(origin_objects(keeper, remote))
+        missing = {name: oid for name, oid in remote.items() if oid.encode() not in covered}
+        if missing:
+            covered.update(origin_objects(keeper, missing))
     for rel, oid in (demos or {}).items():
         if oid not in covered:
             raise Refused(f'listed: {rel} absent from live origin history. Name it in media and quote recordings.')
@@ -6608,10 +6625,18 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
     covered.update(bundled)
     keeper_only = kept_objects - covered
     covered.update(kept_objects)
-    # A reset can leave an entire chain. Include the already covered HEAD so an empty reflog
-    # still gives rev-list a starting point.
-    roots = ('--all',) if keeper else ()
-    history = set(retirement_git(repo, 'rev-list', *roots, '--reflog', 'HEAD').splitlines())
+    # Prove the entire ancestry independently of the reflog. A ref can point
+    # at a proven tip even when another repository supplied only partial history.
+    where = ', in the keeper or in a verified bundle' if keeper else ''
+    for name, oid in refs.items():
+        if oid not in covered:
+            raise Refused(f'{name} is not proven on origin{where} ({oid.decode()})')
+    tips = b''.join(oid + b'\n' for oid in set(refs.values()))
+    reachable_refs = clone_walk(repo, '--stdin', data=tips)
+    if missing_commits := reachable_refs - covered:
+        raise Refused(f'ancestor {min(missing_commits).decode()} is not proven on origin{where}')
+    # HEAD supplies a starting point even when the reflog is empty.
+    history = reachable_refs | clone_walk(repo, '--reflog', 'HEAD')
     logged = history - covered
     # --batch-all-objects includes every object in the alternate, even unrelated keeper branches.
     # Exclude those only from the dangling-object inventory, never from ref, stash or reflog proof.
@@ -6648,10 +6673,6 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
                    tags_not_on_origin=lost, hooks=hooks, unpublished_noncommits=unpublished,
                    branches={ref.removeprefix('refs/heads/'): oid.decode()
                              for ref, oid in refs.items() if ref.startswith('refs/heads/')})
-    for name, oid in refs.items():
-        if oid not in covered:
-            where = ', in the keeper or in a verified bundle' if keeper else ''
-            raise Refused(f'{name} is not proven on origin{where}')
     if dangling:
         raise Refused('unpublished commit outside the reflogs')
     if entry.get('reflog_only', 0) != len(logged):
