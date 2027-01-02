@@ -96,7 +96,7 @@ KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'releas
              'retired-checkout': {'bundles', 'patches'},
              'released-clone': {'reflog_only', 'release_tags', 'saved_to', 'listed', 'large', 'media'},
              'review-clone': {'kept', 'bundles', 'reflog_only', 'release_tags', 'saved_to', 'listed', 'large', 'media'},
-             'listed-output': {'list', 'large', 'media'},
+             'listed-output': {'list', 'large', 'media', 'key_text'},
              'source-copy': {'commits', 'saved_to'},
              'identical-copy': {'kept', 'saved_to'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
@@ -1443,7 +1443,7 @@ def validate_entry(entry, home, *, inventory_only=False):
             if type(entry.get(key)) is not int or entry[key] < 1:
                 raise Refused('drive-verified-raw: size must be a positive integer')
             continue
-        if key in ('twin', 'release', 'identity', 'bundles', 'patches', 'listed', 'large', 'media'):
+        if key in ('twin', 'release', 'identity', 'bundles', 'patches', 'listed', 'large', 'media', 'key_text'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -7305,16 +7305,18 @@ def validate_lists(entry):
     paths = list_paths(entry)
     if not isinstance(paths, dict) or ('listed' in entry and not paths):
         raise Refused('listed must map each relative path to one list file')
-    for field in ('large', 'media'):
+    names = list(entry.get('listed', {}))
+    for field in ('large', 'media', 'key_text'):
         values = entry.get(field, [])
         if not isinstance(values, list) or not all(isinstance(p, str) for p in values) or len(set(values)) != len(values):
             raise Refused(f'{field} must be a list of distinct relative paths')
         if values and not paths:
             raise Refused(f'{field} needs an exact list')
-    for rel in [*entry.get('listed', {}), *entry.get('large', []), *entry.get('media', [])]:
+        names.extend(values)
+    for rel in names:
         if (not rel or rel == '.' or rel.startswith('/') or str(Path(rel)) != rel or '..' in Path(rel).parts
                 or any(fold(part) == '.git' for part in Path(rel).parts) or any(c in rel for c in '\0\t\r\n')):
-            raise Refused(f'invalid listed, large or media path ({rel!r})')
+            raise Refused(f'invalid listed, large, media or key_text path ({rel!r})')
     for rel, path in paths.items():
         if not clean_absolute(path) or path.startswith('//') or '\t' in path or path == '/':
             raise Refused(f'expected an absolute normalized list file for {rel}')
@@ -7352,6 +7354,8 @@ def read_owner_list(path, target, entry, entries, *, notes=False):
         releases = [q for q in quotes if re.search(r'(?<!\w)' + digest + r'(?!\w)', q)]
         if not releases:
             raise Refused('owner quotation must contain the full list SHA-256')
+        if entry.get('key_text') and not any(re.search(r'\bkey text\b', q, re.I) for q in releases):
+            raise Refused('owner quotation with the list SHA-256 must say key text')
         if notes:
             releases = [q for q in releases if re.search(r'\bnotes\b', q, re.I)]
             if not releases:
@@ -7425,14 +7429,22 @@ def listed_login(data, rel):
     return True
 
 
-def listed_hit(data, pos=0, *, json_checked=False):
-    if b'----' in data and LISTED_ARMOR.search(data, pos):
-        return 'armored private key'
+def listed_hit(data, pos=0, *, json_checked=False, key_hits=None):
+    """Only named files collect private-key classes. Always look for independent token hits too."""
+    if key_hits is not None and data.count(0) == len(data):
+        return None  # Sparse disk extent, including the overlap. All its bytes were read and hashed.
+    armored = b'----' in data and LISTED_ARMOR.search(data, pos)
+    if armored:
+        if key_hits is None:
+            return 'armored private key'
+        key_hits.add('armored private key')
     for label, pattern in SCRATCH_CREDENTIALS:
-        if json_checked and label == 'JSON private key':
+        if (json_checked and label == 'JSON private key') or (armored and label == 'PEM private key'):
             continue
         if label != 'provider token' and pattern.search(data, pos):
-            return label
+            if key_hits is None or label not in ('JSON private key', 'PEM private key', 'PuTTY private key'):
+                return label
+            key_hits.add(label)
     for marker in LISTED_MARKERS:
         start = data.find(marker, pos)
         while start >= 0:
@@ -7461,7 +7473,7 @@ def listed_git_header(head, size):
         or re.fullmatch(rb'(blob|tree|commit|tag) [0-9]+', header) is not None)
 
 
-def listed_file(fd, name, info, rel, scan):
+def listed_file(fd, name, info, rel, scan, key_hits=None):
     digest = hashlib.sha256()
     links = hashlib.sha512() if info.st_nlink > 1 else None
     tail, hit, first = b'', None, b''
@@ -7477,11 +7489,16 @@ def listed_file(fd, name, info, rel, scan):
                 first = chunk[:65536]
                 if listed_git_header(first, info.st_size):
                     raise Refused(f'listed: Git store file ({rel})')
+                if key_hits is not None:
+                    if name == 'disk.img':
+                        check_disk_header(first, rel)
+                    elif not listed_macho(first, info.st_size, program_fd=handle):
+                        raise Refused(f'listed: key_text requires a Mach-O program ({rel})')
             if scan:
                 data = tail + chunk
                 # Even an accepted example must be searched to the end for private keys.
                 checked = info.st_size <= LOGIN_LIMIT and listed_login(chunk, rel)
-                match = listed_hit(data, min(8, len(tail)), json_checked=checked)
+                match = listed_hit(data, min(8, len(tail)), json_checked=checked, key_hits=key_hits)
                 if match and match != 'provider token':
                     raise Refused(f'listed: contains {match} ({rel})')
                 hit = hit or match
@@ -7548,15 +7565,20 @@ def listed_walk(bound):
         yield from walk_fd(bound.root_fd)
 
 
-def listed_macho(head, size):
-    """Recognize a Mach header or a universal binary table. Java classes share the fat magic."""
-    if head[:4] in (MACH[0], MACH[1], MACH[0][::-1], MACH[1][::-1]):
-        order = 'little' if head[:4] in MACH[:2] else 'big'
-        header = 32 if b'\xcf' in head[:4] else 28
-        return (size >= header and 1 <= int.from_bytes(head[12:16], order) <= 12
-                and int.from_bytes(head[20:24], order) <= size - header)
-    if head[:4] not in (MACH[2], b'\xca\xfe\xba\xbf'):
+def thin_macho(head, size, *, program):
+    if head[:4] not in (MACH[0], MACH[1], MACH[0][::-1], MACH[1][::-1]):
         return False
+    order = 'little' if head[:4] in MACH[:2] else 'big'
+    header = 32 if b'\xcf' in head[:4] else 28
+    kind = int.from_bytes(head[12:16], order)
+    return (len(head) >= header and size >= header and (kind == 2 if program else 1 <= kind <= 12)
+            and int.from_bytes(head[20:24], order) <= size - header)
+
+
+def listed_macho(head, size, *, program_fd=None):
+    """The key_text rule also requires MH_EXECUTE in each slice of a universal binary."""
+    if head[:4] not in (MACH[2], b'\xca\xfe\xba\xbf'):
+        return thin_macho(head, size, program=program_fd is not None)
     width = 20 if head[:4] == MACH[2] else 32
     count = int.from_bytes(head[4:8], 'big')
     end = 8 + width * count
@@ -7568,7 +7590,37 @@ def listed_macho(head, size):
         length = int.from_bytes(head[i+n:i+2*n], 'big')
         if offset < end or length < 28 or offset + length > size:
             return False
+        if program_fd is not None:
+            # A universal table alone proves nothing about the slices beyond the first page.
+            header = os.pread(program_fd, min(length, 32), offset)
+            if not thin_macho(header, length, program=True):
+                return False
     return True
+
+
+def check_disk_header(head, where):
+    # A renamed store, archive or text file doesn't qualify just because it has the right path.
+    if (head.startswith((b'SQLite format 3\0', b'PK\x03\x04', b'PK\x05\x06', b'\x1f\x8b', b'BZh',
+                         b'\xfd7zXZ\0', b'7z\xbc\xaf\x27\x1c', b'Rar!\x1a\x07', b'\x28\xb5\x2f\xfd'))
+            or head[257:262] == b'ustar' or head.lstrip().startswith((b'{', b'[')) or b'\0' not in head):
+        raise Refused(f'listed: wrong file type for disk.img ({where})')
+
+
+def key_text_paths(entry, target, home, single, extended):
+    names = entry.get('key_text', [])
+    # Only exact listed-places.txt roots get the extended limit and the outside-every-repo check.
+    if names and not extended:
+        raise Refused('listed: key_text requires a place in listed-places.txt outside Git')
+    machines = home / '.local/state/terminal-mac-tmac-m4/machines'
+    for name in names:
+        if single and name != target.name:
+            raise Refused(f'listed: unnecessary key_text entry ({name}), use the file basename')
+        path = target if single else target / name
+        if any(fold(part) == 'docs.local' for part in path.relative_to(home).parts):
+            raise Refused(f'listed: key_text cannot release files in docs.local ({name})')
+        if path.name == 'disk.img' and path.parent.parent != machines:
+            raise Refused(f'listed: disk.img must be directly inside one machine folder under {machines}')
+    return {name: set() for name in names}
 
 
 def check_listed_store(fd, name, kind, where):
@@ -7592,7 +7644,7 @@ def check_listed_store(fd, name, kind, where):
 
 
 def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None,
-              extended=False, notes=False):
+              extended=False, notes=False, key_text=None):
     """One no-follow walk for both --list and verification. Never trust list paths for opens."""
     rows, keys, ids, inodes = {}, {}, {}, {}
     folders, endings, largest, times = {}, {}, [], []
@@ -7619,6 +7671,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
         logical += size
         if logical > (64 * 1024 ** 3 if extended else MAX_LISTED_BYTES):
             raise Refused(f'listed size limit exceeded ({where})')
+        key_hits = None
         if scan:
             key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
             loose = {'*token*', '*secret*', '*credential*', '*password*'}
@@ -7626,6 +7679,14 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
                     or deny_class(name, (), labels={'secret'}, skip=loose)
                     or '.env.' in name.casefold() or name.casefold().endswith(RULED_CERT_SUFFIXES)):
                 raise Refused(f'listed: key, credential or certificate name ({where})')
+            if key_text and key in key_text:
+                key_hits = key_text[key]
+                if (kind != _FILE or deny_class(name, (), labels={'secret', 'database'})
+                        or name.casefold().endswith(CLONE_ARCHIVES + CLONE_MEDIA + RULED_WEB_SUFFIXES +
+                                                   ('.txt', '.md', '.json', '.jsonl', '.json5', '.ndjson'))):
+                    raise Refused(f'listed: wrong file type for key_text ({where})')
+                if name == 'disk.img' and size < LISTED_LARGE:
+                    raise Refused(f'listed: disk.img must be at least 1 GiB ({where})')
             single_zip = not prefix and rel == '.' and name.casefold().endswith('.zip')
             if kind != _DIR and not single_zip and name.casefold().endswith(CLONE_ARCHIVES + CLONE_MEDIA):
                 if key in media:
@@ -7650,7 +7711,9 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
                 hit = listed_hit(text)
         else:
             label = 'file'
-            digest, extra, hit, first = listed_file(fd, name, info, where, scan)
+            digest, extra, hit, first = listed_file(fd, name, info, where, scan, key_hits)
+            if key_hits is not None and hit:
+                raise Refused(f'listed: contains {hit} ({where})')
             if scan and not database_sidecar(name):
                 # Keep the separate no-follow refusal for a linked live store even
                 # if the candidate turns out to have no recognizable first page.
@@ -7769,11 +7832,19 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
             require_bound_as_checked(bound, idents, index)
         single = stat.S_ISREG(bound.info.st_mode)
         top, notes, extended = listed_place(target, single, home)
+        key_text = key_text_paths(entry, target, home, single, extended)
         doc, digest = read_owner_list(entry['list'], target, entry, entries, notes=notes)
         hashes = result['list_sha256'] = {entry['list']: digest}
         media = set(entry.get('media', []))
         _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media,
-                                       extended=extended, notes=notes)
+                                       extended=extended, notes=notes, key_text=key_text)
+        for name, classes in key_text.items():
+            if not classes:
+                raise Refused(f'listed: unnecessary key_text entry ({name})')
+        if key_text:
+            result['key_text'] = {name: sorted(classes) for name, classes in key_text.items()}
+        if plan is not None and result.get('key_text') != plan.get('key_text'):
+            raise Refused(f'listed-output: key_text changed since preview ({target})')
         if media:
             raise Refused(f'listed: unnecessary media entry ({min(media)})')
         if large:
@@ -9901,6 +9972,8 @@ def row(mode, entry, result, preview_id):
         ruling['authority_checked'] = result.get('authority_checked', 'unverified')
     if 'list_sha256' in result:
         ruling.update(list_sha256=result['list_sha256'])
+    if 'key_text' in result:
+        ruling.update(key_text=result['key_text'])
     if result.get('kind') == 'source-copy':
         ruling.update(commits=entry.get('commits'), saved_to=entry.get('saved_to'))
     if result.get('kind') == 'identical-copy':
@@ -9947,6 +10020,8 @@ def print_results(results):
     print('verdict\tbytes\tkind\tpath\twhy')
     for r in results:
         why = r['why']
+        if r.get('key_text'):
+            why += ', key_text=' + json.dumps(r['key_text'], sort_keys=True)
         if r.get('clone'):
             why += ', ' + ', '.join(clone_field(key, r['clone'][key])
                                     for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits',
@@ -9973,6 +10048,7 @@ def preview_record(raw, results, drive_host, running):
                            'proof_sha256': r.get('proof_sha256'),
                            **r.get('clone', {}),
                            **({'list_sha256': r['list_sha256']} if 'list_sha256' in r else {}),
+                           **({'key_text': r['key_text']} if 'key_text' in r else {}),
                            **({'retry_of': r['retry_of']} if 'retry_of' in r else {}),
                            **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
@@ -10065,6 +10141,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                                         or r.get('retry_of') != p.get('retry_of')
                                                         or r.get('authority_sha256') != p.get('authority_sha256')
                                                         or r.get('proof_sha256') != p.get('proof_sha256')
+                                                        or r.get('key_text') != p.get('key_text')
                                                         or r.get('route') != p.get('route')
                                                         or r.get('ruling_sha256') != p.get('ruling_sha256'))]
         status = 0
@@ -10097,6 +10174,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                         elif result.get('route') != plan.get('route'):
                             ruled_reasons.append(f"{result['kind']}: route {plan.get('route')} at the preview, "
                                                  f"{result.get('route')} now")
+                        elif result.get('key_text') != plan.get('key_text'):
+                            ruled_reasons.append(f"{result['kind']}: key_text changed since the preview")
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
                             ruled_reasons.append(f"{result['kind']}: ruling_file changed since the preview")
                         else:

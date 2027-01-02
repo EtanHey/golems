@@ -1145,6 +1145,33 @@ For a provider-token example only, add a top-level field such as
 Only the [ruled-folder](#ruled-folder) web endings and Mach-O binaries qualify. A private key, a denied
 credential name, an unnecessary acceptance or a mismatched hash refuses the row.
 
+Some programs and virtual disks contain private key text. On a `listed-output` row
+outside Git, in or below a folder in `scripts/lib/listed-places.txt`, name each such
+file once in `key_text`. Use exact paths relative to the target folder, or the basename
+for a single file. The owner's quotation with the full list SHA-256 must say **key text**.
+
+Only a regular Mach-O program (thin or universal) or a disk at
+`~/.local/state/terminal-mac-tmac-m4/machines/<machine>/disk.img` qualifies. The disk
+must be at least 1 GiB and appear in `large` too. This example releases one test machine.
+
+```json
+{
+  "kind": "listed-output",
+  "path": "/Users/<you>/.local/state/terminal-mac-tmac-m4/machines/test",
+  "list": "/Users/<you>/test-list.json",
+  "large": ["disk.img"],
+  "key_text": ["disk.img"],
+  "reason": "Retired test machine",
+  "authority": "\"Release the disk with key text in list <full lowercase SHA-256>\""
+}
+```
+
+The tool reads each file to the end. An unused name, an unnamed key hit or a
+provider token in the named file refuses the row. Denied names, text, JSON,
+archives, databases, links, Git stores and anything in `docs.local` stay excluded
+from this exception. Clone rows cannot use it. Preview and receipts show the paths
+and kinds of key text found. Apply checks them again and stops if they differ.
+
 `application_default_credentials.json` always refuses. In text and JSON files up to
 1 MiB, a quoted string of at least eight characters assigned to `client_secret`, `refresh_token`,
 `private_key` or `aws_secret_access_key` refuses the row unless it is blank, a placeholder
