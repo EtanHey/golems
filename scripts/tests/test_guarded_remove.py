@@ -6689,6 +6689,220 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         proof = self.listed_release(self.repo / prefix)
         return dict(row, listed={prefix: proof['list']}, authority=proof['authority'])
 
+    def old_inventory(self, folder):
+        """A list from before store checks. Fixtures here have only files and directories."""
+        entries, folders, endings, largest, times = {}, {}, {}, [], []
+        for path in [folder, *sorted(folder.rglob('*'))]:
+            rel = path.relative_to(folder).as_posix()
+            times.append(path.stat().st_ctime_ns)
+            data = path.read_bytes() if path.is_file() else b''
+            entries[rel] = dict(type='file' if path.is_file() else 'directory',
+                                size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            if path.is_file():
+                largest.append(dict(path=rel, bytes=len(data)))
+                for group, key in ((folders, rel.split('/')[0] if '/' in rel else '.'), (endings, path.suffix)):
+                    pair = group.setdefault(key, dict(count=0, bytes=0))
+                    pair['count'] += 1
+                    pair['bytes'] += len(data)
+        summary = dict(folders=folders, endings=endings, oldest=min(times), newest=max(times),
+                       largest=sorted(largest, key=lambda item: -item['bytes'])[:10])
+        return self.listed_release(folder, dict(path=str(folder), entries=entries, summary=summary))
+
+    def listed_bare(self, borrow):
+        folder = self.listed_tree()
+        self.eligible(self.old_inventory(folder))
+        store = folder / 'remote.git'
+        self.repo_git('init', '--bare', '--template=', '-b', 'main', str(store))
+        self.repo_git('add', '.gitignore')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=f@example.org', 'commit', '-m', 'first')
+        # Only the bare repository receives the next commit.
+        tree = self.repo_git('rev-parse', 'HEAD^{tree}').strip().decode()
+        self.repo_git('push', str(store), 'HEAD:main')
+        oid = self.repo_git('-C', str(store), '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                            'commit-tree', tree, '-m', 'only copy').strip().decode()
+        self.repo_git('-C', str(store), 'update-ref', 'refs/heads/main', oid)
+        if borrow:
+            self.put_tree(self.repo, {'.git/objects/info/alternates': str(store / 'objects') + '\n'})
+            self.repo_git('update-ref', 'refs/heads/side', oid)
+        row = self.old_inventory(folder)
+        with self.subTest(phase='proof'):
+            self.assertIn(str(store), self.assert_refused(row, 'Git store').stdout)
+        with self.subTest(phase='list'):
+            self.assertIn(str(store), self.list_fixture(folder, code=2))
+        self.repo_git('-C', str(self.repo if borrow else store), 'cat-file', '-e', oid)
+
+    def test_repair2_borrowed_store(self):
+        self.listed_bare(True)
+
+    def test_repair2_bare_repo(self):
+        self.listed_bare(False)
+
+    def test_repair2_clone_store(self):
+        row = self.review_clone()
+        folder = self.put_tree(self.repo / 'dist', {'renamed/hEaD': 'ref', 'renamed/data/sample': 'output'})
+        self.eligible(self.listed_part(row, 'dist'))
+        (folder / 'renamed/data').rename(folder / 'renamed/ObJecTs')
+        proof = self.old_inventory(folder)
+        result = self.assert_refused(dict(row, listed={'dist': proof['list']}, authority=proof['authority']), 'Git store')
+        self.assertIn('renamed', result.stdout)
+        self.assertIn('renamed', self.list_fixture(folder, code=2))
+
+    def test_repair2_fragments(self):
+        root = self.listed_tree()
+        for i, rel in enumerate(('ObjEcts/Info/ALTERNATES', 'pack/sub/a.PACK', 'oBjects/a.Idx', 'PaCk/a.midx',
+                                 'objects/AF/' + 'E' * 38, 'objects/loose/12/' + 'b' * 62)):
+            with self.subTest(rel=rel):
+                folder = self.put_tree(root / str(i), {'data/' + Path(rel).name: 'sample'})
+                self.eligible(self.old_inventory(folder))
+                self.put_tree(folder, {rel: 'sample'})
+                self.assertIn(rel, self.assert_refused(self.old_inventory(folder), 'Git store').stdout)
+                self.assertIn(rel, self.list_fixture(folder, code=2))
+                self.assertIn(rel, self.list_fixture(folder / rel, code=2))
+
+    def test_repair2_borrower_after_preview(self):
+        folder = self.listed_tree()
+        store = folder / 'renamed'
+        store.mkdir()
+        row = self.listed_release(folder)
+        preview = self.eligible(row)
+        self.put_tree(self.repo, {'.git/objects/info/alternates': str(store) + '\n'})
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('borrows', result.stderr)
+        self.assertTrue(store.is_dir())
+        self.assert_refused(row, 'alternates')
+        (self.repo / '.git/objects/info/alternates').unlink()
+        self.assertEqual(self.apply_with([row]).returncode, 0)
+
+    def test_repair2_shared_borrower_search(self):
+        folder = self.listed_tree()
+        other = self.put_tree(folder.parent / 'other', {'out': 'data'})
+        rows = [self.listed_release(folder), self.listed_release(other, name='other.json')]
+        with mock.patch.object(self.module, 'scan_clone_borrowers', wraps=self.module.scan_clone_borrowers) as scan:
+            preview = self.run_tool(rows)
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
+            self.assertEqual(scan.call_args_list, [mock.call(self.home, self.repo)])
+            scan.reset_mock()
+            result = self.run_tool(rows, '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(scan.call_count, 2)
+
+    def shallow_trial(self):
+        row = self.review_clone(build=None)
+        parent = self.new_tip()
+        self.repo_git('commit', '--allow-empty', '-m', 'third')
+        self.repo_git('-C', str(self.peer), 'fetch', '--depth=1', str(self.repo), 'HEAD:refs/heads/trial')
+        self.assertEqual(self.repo_git('-C', str(self.peer), 'rev-parse', '--is-shallow-repository'), b'true\n')
+        return row, parent
+
+    def test_repair2_keeper_shallow(self):
+        row, parent = self.shallow_trial()
+        for count in (0, 1):
+            with self.subTest(count=count):
+                result = self.assert_refused(dict(row, reflog_only=count), 'not proven')
+                self.assertNotIn('expected reflog_only', result.stdout)
+                self.assertIn(self.repo_git('rev-parse', 'HEAD').strip().decode(), result.stdout)
+        self.assertIn(parent, self.repo_git('rev-list', 'HEAD').decode())
+        self.repo_git('push', str(self.remote), 'main')
+        self.eligible(row)
+
+    def test_repair2_keeper_shallow_apply(self):
+        row, parent = self.shallow_trial()
+        row['reflog_only'] = 1
+        preview = self.run_tool([row])
+        applied = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertNotEqual(applied.returncode, 0, applied.stdout)
+        self.assertTrue(self.tracked.exists())
+        self.repo_git('cat-file', '-e', parent)
+        self.repo_git('push', str(self.remote), 'main')
+        self.assertEqual(self.apply_with([dict(row, reflog_only=0)]).returncode, 0)
+
+    def test_repair2_shallow_published(self):
+        row, _ = self.shallow_trial()
+        self.repo_git('push', str(self.remote), 'main')
+        self.repo_git('tag', '-a', 'trial', '-m', 'local')
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'tag', 'trial')
+        self.assert_refused(row, 'release_tags')
+        result = self.apply_with([dict(row, release_tags=['trial'])])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 0)
+
+    def test_repair2_shallow_target(self):
+        row = self.released_clone()
+        parent = self.new_tip()
+        self.repo_git('commit', '--allow-empty', '-m', 'third')
+        self.repo_git('push', str(self.remote), 'main')
+        (self.repo / '.git/shallow').write_bytes(self.repo_git('rev-parse', 'HEAD'))
+        self.assert_refused(dict(row, reflog_only=1), 'expected reflog_only=0')
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.fixture_git('-C', self.remote, 'cat-file', '-e', parent)
+
+    def check_ref_parent(self, tag):
+        row = self.review_clone(build=None) if tag else self.released_clone()
+        self.repo_git('checkout', '--detach')
+        parent = self.new_tip()
+        self.repo_git('commit', '--allow-empty', '-m', 'third')
+        self.repo_git('push', str(self.remote), 'HEAD:refs/heads/published')
+        if tag:
+            self.repo_git('tag', 'trial')
+            self.repo_git('checkout', 'main')
+        self.eligible(row)
+        # Simulate a proof that stops at the tip, independently of the shallow-file guard.
+        walk = self.module.origin_objects
+        with mock.patch.object(self.module, 'origin_objects',
+                               side_effect=lambda *args: walk(*args) - {parent.encode()}):
+            result = self.assert_refused(dict(row, reflog_only=1), 'not proven')
+            self.assertIn(parent, result.stdout)
+            self.assertNotIn('expected reflog_only', result.stdout)
+
+    def test_repair2_tag_parent(self):
+        self.check_ref_parent(True)
+
+    def test_repair2_detached_parent(self):
+        self.check_ref_parent(False)
+
+    def test_repair2_login(self):
+        folder = self.listed_tree()
+        value = 'x' * 8
+        for key in ('client_secret', 'refresh_token', 'private_key', 'aws_secret_access_key'):
+            for data in (json.dumps([{'nested': {key: value}}]), f'{key.upper()} = "{value}"', f'{key}={value}'):
+                with self.subTest(key=key, form=data[0]):
+                    file = folder / 'sample.txt'
+                    file.write_text(data.replace(value, '<example>'))
+                    self.eligible(self.listed_release(folder))
+                    file.write_text(data)
+                    result = self.assert_refused(self.listed_release(folder), file.name)
+                    self.assertIn(key, result.stdout.lower())
+                    self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_repair2_login_boundary(self):
+        row = self.review_clone()
+        file = self.repo / 'dist/sample.json'
+        file.parent.mkdir()
+        file.write_text('refresh_token: str\nclient_secret = ""\nprivate_key = <example>\n')
+        self.eligible(self.listed_part(row, 'dist'))
+        file.write_text(json.dumps({'refresh_token': '', 'client_secret': '1234567', 'private_key': '<example>'}))
+        self.eligible(self.listed_part(row, 'dist'))
+        data = b'{"refresh\\u005ftoken": "12345678"}'
+        file.write_bytes(data.rjust(1 << 20))
+        self.assert_refused(self.listed_part(row, 'dist'), 'refresh_token')
+        file.write_text('{}')
+        file.rename(file.with_name('application_default_credentials.json'))
+        self.assert_refused(self.listed_part(row, 'dist'), 'application_default_credentials.json')
+
+    def test_repair2_login_name(self):
+        folder = self.listed_tree()
+        path = folder / 'application_default_credentials.json'
+        path.write_text(json.dumps(dict(client_secret='a' * 28, refresh_token='b' * 90)))
+        self.assert_refused(self.listed_release(folder), path.name)
+        path.write_text('{}')
+        self.assert_refused(self.listed_release(folder), path.name)
+        path.rename(folder / 'sample.json')
+        self.eligible(self.listed_release(folder))
+
     def test_repair_keeper_config(self):
         row = self.review_clone()
         self.repo_git('-C', str(self.peer), 'config', 'core.hooksPath', '.husky/_')
