@@ -7106,12 +7106,56 @@ def read_owner_list(path, target, entry, entries):
 LISTED_MARKERS = (b'sk-', b'ghp_', b'gho_', b'ghu_', b'ghs_', b'ghr_', b'github_pat_', b'sbp_', b'xoxb-',
                   b'xoxa-', b'xoxp-', b'xoxr-', b'xoxs-', b'AKIA', b'ASIA', b'sk_live_', b'rk_live_', b'npm_', b'hf_')
 LISTED_ARMOR = re.compile(rb'----[- ]*BEGIN [A-Z0-9 -]*PRIVATE[ _-]+KEY', re.I)
+LOGIN_LIMIT = 1 << 20
+LOGIN_KEYS = ('client_secret', 'refresh_token', 'private_key', 'aws_secret_access_key')
+LOGIN_FIELD = re.compile(r'"(' + '|'.join(LOGIN_KEYS) + r')"\s*:\s*(?=")', re.I)
+LOGIN_ASSIGNMENT = re.compile(
+    r'''(?<!\w)(['"]?)(''' + '|'.join(LOGIN_KEYS) + r''')\1[ \t]*=(?!=)[ \t]*'''
+    r'''(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(<[^<>\r\n]+>(?=\s|$)|[^\s'"]+))''', re.I)
 
 
-def listed_hit(data, pos=0):
+def listed_login(data, rel):
+    """Check decoded values, including duplicate or escaped JSON fields. Never report the value."""
+    def check(key, value):
+        if (key in LOGIN_KEYS and isinstance(value, str) and len(value) >= 8 and value.strip()
+                and not re.fullmatch(r'<[^<>]+>', value.strip())):
+            raise Refused(f'listed: contains login field {key} ({rel})')
+
+    def fields(pairs):
+        for key, value in pairs:
+            check(key.casefold(), value)
+
+    try:
+        text = data.decode(json.detect_encoding(data))
+    except UnicodeError:
+        return False
+    if text.lstrip().startswith(('{', '[')):
+        try:
+            json.loads(text, object_pairs_hook=fields)
+            return True
+        except (ValueError, RecursionError):
+            pass
+    # Text may contain a JSON fragment or several newline-delimited records.
+    if '"' in text and ':' in text:
+        decoder = json.JSONDecoder()
+        for match in LOGIN_FIELD.finditer(text):
+            try:
+                value, _ = decoder.raw_decode(text, match.end())
+            except ValueError:
+                continue
+            check(match[1].casefold(), value)
+    if '=' in text:
+        for match in LOGIN_ASSIGNMENT.finditer(text):
+            check(match[2].casefold(), match[3] or match[4] or match[5] or '')
+    return False
+
+
+def listed_hit(data, pos=0, *, json_checked=False):
     if b'----' in data and LISTED_ARMOR.search(data, pos):
         return 'armored private key'
     for label, pattern in SCRATCH_CREDENTIALS:
+        if json_checked and label == 'JSON private key':
+            continue
         if label != 'provider token' and pattern.search(data, pos):
             return label
     for marker in LISTED_MARKERS:
@@ -7132,7 +7176,7 @@ def listed_file(fd, name, info, rel, scan):
     with os.fdopen(handle, 'rb') as stream:
         if unlink_key(os.fstat(handle)) != unlink_key(info):
             raise drift(rel)
-        while chunk := stream.read(SCAN_CHUNK):
+        while chunk := stream.read(max(SCAN_CHUNK, LOGIN_LIMIT)):
             digest.update(chunk)
             if links:
                 links.update(chunk)
@@ -7141,7 +7185,8 @@ def listed_file(fd, name, info, rel, scan):
                     first = chunk[:65536]
                 data = tail + chunk
                 # Even an accepted example must be searched to the end for private keys.
-                match = listed_hit(data, min(8, len(tail)))
+                checked = info.st_size <= LOGIN_LIMIT and listed_login(chunk, rel)
+                match = listed_hit(data, min(8, len(tail)), json_checked=checked)
                 if match and match != 'provider token':
                     raise Refused(f'listed: contains {match} ({rel})')
                 hit = hit or match
@@ -7279,7 +7324,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
         if scan:
             key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
             loose = {'*token*', '*secret*', '*credential*', '*password*'}
-            if (never_exempt(name, False) or deny_class(name, (), labels={'secret'}, skip=loose)
+            if (fold(name) == 'application_default_credentials.json' or never_exempt(name, False)
+                    or deny_class(name, (), labels={'secret'}, skip=loose)
                     or '.env.' in name.casefold() or name.casefold().endswith(RULED_CERT_SUFFIXES)):
                 raise Refused(f'listed: key, credential or certificate name ({where})')
             single_zip = not prefix and rel == '.' and name.casefold().endswith('.zip')

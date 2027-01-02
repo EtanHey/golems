@@ -880,7 +880,8 @@ who wrote it and that it releases this clone.
   the clone holds count. Git follows an annotated tag from its local object to its commit.
   Every ref, including tags and tracking refs, HEAD even when detached, and every stash entry
   must lead to a commit in that history. A tracking ref alone proves nothing. The preview
-  counts unpublished commits reachable only through reflogs. To release those too, give that
+  counts unpublished commits reachable only through reflogs. A missing proof for a ref
+  or any ancestor refuses the clone and names the commit. To release reflog-only commits, give that
   exact integer in `reflog_only`. Omit it for zero. An unpublished commit outside even the
   reflogs always refuses.
 - **What goes with the clone.** Preview and receipt list local tag names and object IDs
@@ -981,6 +982,10 @@ entry if the keeper has the same tag name and object. The preview binds the keep
 ref names and IDs. If they change, preview again. The tool reads them again just before
 removal. The receipt counts commits kept only there in `kept_in_keeper`.
 
+A shallow keeper gives no credit for its own refs or tags. GitHub can still prove the
+clone. The tool follows actual parents past shallow boundaries in either checkout and
+refuses an incomplete walk. The clone can supply history missing from the keeper.
+
 For any remaining local commits, supply [verified bundles](#retired-checkout) outside every target.
 Omit `bundles` when none are needed. An ignored symlink with a build-output name such as `.venv`
 is unlinked without following it, even if its destination is missing. The receipt names these
@@ -992,6 +997,10 @@ store that no ref or reflog in either checkout reaches (`unreferenced_in_keeper`
 Choose one regular file or folder **below** the nearest checkout's top-level `.build.noindex`,
 `.build` or `.test-tmp`. Git must ignore it. No enclosing checkout may track it in the
 index or HEAD. The build or test folder itself stays.
+
+The [borrower search](#released-clone) includes the surrounding checkout, even outside
+the usual search roots. Rows in that checkout share a search at preview. Each removal
+checks again for repositories borrowing objects at or below the target.
 
 Write the inventory outside every removal target. This command reads the target and prints
 JSON. It makes no preview or receipt.
@@ -1054,6 +1063,10 @@ needs only its normal list and release.
 
 ### What a list can release
 
+Both listing and verification refuse Git stores, including a `HEAD` file beside an
+`objects` folder, `objects/info/alternates`, loose Git objects under `objects` and
+`.pack`, `.idx` or `.midx` files under `objects` or `pack`. Case does not matter.
+
 Database, backup, model and session names can pass. Names containing token, secret,
 credential or password, such as `tokenizer.json`, require a clean scan. The tool reads
 every regular file to the end and checks link text. Strict names such as `.env*`,
@@ -1063,6 +1076,11 @@ For a provider-token example only, add a top-level field such as
 Only the [ruled-folder](#ruled-folder) web endings and Mach-O binaries qualify. A private key, a denied
 credential name, an unnecessary acceptance or a mismatched hash refuses the row.
 
+`application_default_credentials.json` always refuses. In text and JSON files up to
+1 MiB, a string of at least eight characters assigned to `client_secret`, `refresh_token`,
+`private_key` or `aws_secret_access_key` refuses the row. This includes `key = value`
+lines. Empty values and placeholders such as `<example>` pass this check.
+
 The tool checks for open files, running programs, links outside the hard-link group,
 other owners, mount points, unsupported file types and Git metadata. It never follows listed
 links. A matching size and first page of a SQLite database directly in `~/.local/share` or
@@ -1070,8 +1088,9 @@ links. A matching size and first page of a SQLite database directly in `~/.local
 The comparison skips `-shm`, `-wal` and `-journal` files. A changed first page can hide
 a copy. Stop writers before preview.
 
-Preview and apply compare the complete tree and summary to the list. The last check
-before removal repeats the scan and checks the list file again. Keep the list as a
+Preview and apply each scan contents and compare the complete tree and summary to
+the list. The last check before removal compares file metadata and the list's
+SHA-256 again. Keep the list as a
 regular file with one link. Preview and receipts record its path and SHA-256 in
 `list_sha256`. A changed entry needs a fresh list and release.
 
