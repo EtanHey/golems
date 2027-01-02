@@ -6341,6 +6341,7 @@ def scan_clone_borrowers(home, main):
     """Index store ancestors by identity once. A source inside one clone can still borrow from another."""
     sources = {}
     dangling = 0
+    visited_main = False
     worktrees = home / '.t3/worktrees'
     follow = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 
@@ -6412,9 +6413,12 @@ def scan_clone_borrowers(home, main):
             raise Refused(f'cannot check {alternate}: {error}') from None
 
     def visit(path, name, parent=None, *, git_store=False):
+        nonlocal visited_main
         try:
             fd = os.open(name, DIR_FLAGS, dir_fd=parent)
             try:
+                if path == main:
+                    visited_main = True
                 children = []
                 head = refs = config = False
                 metadata = fold(path.name) == '.git'
@@ -6425,7 +6429,7 @@ def scan_clone_borrowers(home, main):
                         if item.name == 'config':
                             config = item.is_file(follow_symlinks=False)
                         directory = item.is_dir(follow_symlinks=False)
-                        if item.name == 'objects' and (directory or item.is_dir()):
+                        if fold(item.name) == 'objects' and (directory or item.is_dir()):
                             inspect_store(fd, path / item.name)
                         if not directory:
                             continue
@@ -6453,10 +6457,13 @@ def scan_clone_borrowers(home, main):
 
     for root in (home / 'Gits', worktrees):
         visit(root, root)
+    # Listed output may live in a checkout outside both roots or below a skipped folder.
+    if not visited_main:
+        visit(main, main)
     return sources, dangling
 
 
-def check_clone_borrowers(bound, home, keeper=None, *, cache=None, receipt=None):
+def check_clone_borrowers(bound, home, keeper=None, *, cache=None, receipt=None, listed=False):
     main = keeper or clone_peer(bound.target)
     if cache is None:
         cache = {}
@@ -6473,7 +6480,8 @@ def check_clone_borrowers(bound, home, keeper=None, *, cache=None, receipt=None)
         receipt['dangling_alternates'] = dangling
     for source in sources.get((bound.info.st_dev, bound.info.st_ino), ()):
         if not source.is_relative_to(bound.target):
-            raise Refused(f'another repository borrows this clone’s objects ({source})')
+            subject = 'objects' if listed else 'this clone’s objects'
+            raise Refused(f'another repository borrows {subject} under {bound.target} ({source})')
 
 
 CLONE_REFS = """query($owner:String!, $name:String!, $prefix:String!, $after:String) {
@@ -7202,6 +7210,26 @@ def listed_macho(head, size):
     return True
 
 
+def check_listed_store(fd, name, kind, where):
+    """Recognize bare repositories and loose fragments, even when listing just one file."""
+    key = fold(name)
+    if (key == 'head' and kind == _FILE) or (key == 'objects' and kind == _DIR):
+        sibling, expected = ('objects', _DIR) if key == 'head' else ('head', _FILE)
+        for other in os.listdir(fd):
+            if (fold(other) == sibling
+                    and stat.S_IFMT(os.stat(other, dir_fd=fd, follow_symlinks=False).st_mode) == expected):
+                raise Refused(f'listed: Git store with HEAD and objects ({where})')
+    if kind != _FILE:
+        return
+    parts = fold(where).split('/')
+    parents = parts[:-1]
+    if (parts[-3:] == ['objects', 'info', 'alternates']
+            or (key.endswith(('.pack', '.idx', '.midx')) and ('objects' in parents or 'pack' in parents))
+            or ('objects' in parents and re.fullmatch('[0-9a-f]{2}', parents[-1])
+                and re.fullmatch('[0-9a-f]{38}(?:[0-9a-f]{24})?', key))):
+        raise Refused(f'listed: Git store file ({where})')
+
+
 def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None):
     """One no-follow walk for both --list and verification. Never trust list paths for opens."""
     rows, keys, ids, inodes = {}, {}, {}, {}
@@ -7216,6 +7244,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
             raise Refused(f'listed entry limit exceeded ({where})')
         if fold(name) == '.git':
             raise Refused(f'listed: Git metadata ({where})')
+        check_listed_store(fd, name, kind, where)
         if (info.st_uid != os.getuid() or info.st_dev != bound.info.st_dev
                 or (kind not in ENTRY_TYPES and kind != stat.S_IFSOCK)):
             raise Refused(f'listed: other owner, device or special file ({where})')
@@ -7340,17 +7369,19 @@ def listed_place(target, is_file):
             raise Refused(f'listed-output: Git does not ignore {target}')
     else:
         ignored_output(top, target, str(target))
+    return top
 
 
 @contextmanager
-def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index=None):
+def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index=None,
+                  check_borrowers=True, borrower_cache=None):
     target = validate_entry(entry, home)
     pages, large = {}, set(entry.get('large', []))
     with check_path(target, home, listed=True) as bound:
         if plan is None:
             require_bound_as_checked(bound, idents, index)
         single = stat.S_ISREG(bound.info.st_mode)
-        listed_place(target, single)
+        top = listed_place(target, single)
         doc, digest = read_owner_list(entry['list'], target, entry, entries)
         hashes = result['list_sha256'] = {entry['list']: digest}
         media = set(entry.get('media', []))
@@ -7362,13 +7393,16 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         tree = sha256_bytes(canonical_json([keys, hashes]))
         if plan is not None and (bound.root_id() != plan['root'] or tree != plan['tree_sha256']):
             raise Refused(f'listed-output: changed since preview ({target})')
+        if check_borrowers:
+            check_clone_borrowers(bound, home, top, cache=borrower_cache, listed=True)
     if single:
         check_lsof(['--', str(target)])
     else:
         unused(target)
         check_socket_names(target, keys)
     with check_path(target, home, listed=True) as bound:
-        listed_place(target, single)
+        if listed_place(target, single) != top:
+            raise Refused(f'listed-output: enclosing checkout changed ({target})')
         recheck_lists(home, hashes, pages)
         check_no_process(target, 'listed output')
         current = entry_keys(bound)
@@ -8034,7 +8068,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if info and stat.S_ISDIR(info.st_mode):
                 result.update(root=[info.st_dev, info.st_ino], root_birth_ns=store_birth_ns(info))
             if entry['kind'] == 'listed-output':
-                with proven_listed(entry, home, entries, result, idents=idents, index=index) as (bound, size, tree, _):
+                with proven_listed(entry, home, entries, result, idents=idents, index=index,
+                                   check_borrowers=not applying, borrower_cache=borrower_cache) as (bound, size, tree, _):
                     result.update(bytes=size, tree_sha256=tree, root=bound.root_id(),
                                   verdict='ELIGIBLE', why='exact list and release verified')
                 continue

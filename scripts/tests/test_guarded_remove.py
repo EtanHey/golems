@@ -6758,6 +6758,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.assertIn(rel, self.assert_refused(self.old_inventory(folder), 'Git store').stdout)
                 self.assertIn(rel, self.list_fixture(folder, code=2))
                 self.assertIn(rel, self.list_fixture(folder / rel, code=2))
+                (folder / rel).unlink()
 
     def test_repair2_borrower_after_preview(self):
         folder = self.listed_tree()
