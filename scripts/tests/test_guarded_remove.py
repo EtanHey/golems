@@ -858,6 +858,69 @@ class GuardedRemoveTests(unittest.TestCase):
         ruling.write_text(f'{main}\n{twin}\n')
         return main, twin, ruling, entry
 
+    def cargo_fixture(self, layout='debug'):
+        folder = self.js_checkout('crate', name='target', manifest='Cargo.toml')
+        return self.put_tree(folder, {'CACHEDIR.TAG': 'Signature: 8a477f597d28d172789f06886806bc55\n# Cargo\n',
+                                      layout + '/program': 'fixture'})
+
+    def test_cargo_layout(self):
+        for i, layout in enumerate(('debug', 'release', 'aarch64-apple-darwin/debug', 'x86_64-unknown-linux-gnu/release')):
+            self.new_home(f'cargo{i}')
+            folder = self.cargo_fixture(layout)
+            result = self.apply_with([self.entry(folder)])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(folder.exists())
+
+    def test_cargo_requires_evidence(self):
+        folder = self.cargo_fixture()
+        row = self.entry(folder)
+        self.eligible(row)
+        for p in (folder.parent / 'Cargo.toml', folder / 'CACHEDIR.TAG', folder / 'debug'):
+            original = p.rename(p.with_name('other'))
+            self.assert_refused(row, p.name)
+            p.symlink_to(original)
+            self.assert_refused(row, p.name)
+            p.unlink()
+            original.rename(p)
+        tag = folder / 'CACHEDIR.TAG'
+        tag.write_bytes(b'other\n' + tag.read_bytes())
+        self.assert_refused(row, 'CACHEDIR.TAG')
+        self.assert_refused(self.entry(folder.rename(folder.with_name('target2'))), 'build-output name')
+
+    def test_cargo_git(self):
+        folder = self.cargo_fixture()
+        self.repo = folder.parent
+        row = self.entry(folder)
+        self.eligible(row)
+        ignore = self.repo / '.gitignore'
+        ignore.write_text('')
+        self.assert_refused(row, 'ignore')
+        ignore.write_text('target/\n')
+        self.repo_git('add', '-f', 'target/debug/program')
+        self.assert_refused(row, 'tracks')
+        self.repo_git('commit', '-m', 'fixture')
+        self.repo_git('update-index', '--force-remove', 'target/debug/program')
+        self.assert_refused(row, 'tracks')
+
+    def test_cargo_guards(self):
+        folder = self.cargo_fixture()
+        row = self.entry(folder)
+        self.eligible(row)
+        for name, reason in (('db.sqlite', 'database'), ('model.onnx', 'model'), ('.env', 'secret')):
+            path = folder / name
+            path.touch()
+            self.assert_refused(row, reason)
+            path.unlink()
+        self.assert_kept(row, self.during_removal(self.module, 'unused', 1,
+                                                 (folder.parent / 'Cargo.toml').unlink), 'Cargo.toml')
+        self.stub('lsof', 'exit 0')
+        (folder.parent / 'Cargo.toml').touch()
+        self.assert_refused(row, 'busy')
+
+    def test_cargo_rejects_lookalike(self):
+        folder = self.cargo_fixture('ordinary/debug')
+        self.assert_refused(self.entry(folder), 'debug')
+
     def test_recording_checkout(self):
         main, _, _, entry = self.recording(ts=True)
         del entry['twin']

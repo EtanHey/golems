@@ -1559,7 +1559,8 @@ def validate_entry(entry, home, *, inventory_only=False):
                     not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
                     or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
                 raise Refused(f'{kind}: expected absolute {key} paths and at least one bundle')
-    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and NOINDEX not in rel.parts:
+    if (kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and target.name != 'target'
+            and NOINDEX not in rel.parts):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
                       f'folder below {NOINDEX}')
     if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
@@ -3290,7 +3291,46 @@ def ignored_output(top, target, name):
 
 def noindex_build(target):
     """Deeper listed names keep their own build-output rules."""
-    return target.parent.name == NOINDEX or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts)
+    return target.name != 'target' and (target.parent.name == NOINDEX
+                                        or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts))
+
+
+def cargo_output(bound):
+    # Cargo is a remover-only exception. Other consumers of BUILD_OUTPUT_NAMES
+    # would drop a directory by name without checking the evidence below.
+    def regular(fd, name):
+        if name in os.listdir(fd):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                return info
+        raise Refused(f'build-output: expected a regular {name} for Cargo')
+
+    regular(bound.parent_fd, 'Cargo.toml')
+    fd = bound.root_fd
+    tag = regular(fd, 'CACHEDIR.TAG')
+    signature = b'Signature: 8a477f597d28d172789f06886806bc55'
+    first = read_regular(fd, 'CACHEDIR.TAG', tag, len(signature) + 1).partition(b'\n')[0]
+    if first.removesuffix(b'\r') != signature:
+        raise Refused('build-output: invalid Cargo CACHEDIR.TAG signature')
+
+    def directories(parent):
+        with os.scandir(parent) as items:
+            return {item.name for item in items if item.is_dir(follow_symlinks=False)}
+
+    profiles = {'debug', 'release'}
+    roots = directories(fd)
+    if profiles & roots:
+        return
+    for name in roots:
+        if re.fullmatch(r'[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_.]+){2,}', name):
+            child = os.open(name, DIR_FLAGS, dir_fd=fd)
+            try:
+                if profiles & directories(child):
+                    return
+            finally:
+                os.close(child)
+    raise Refused('build-output: expected Cargo debug or release directory')
+
 
 
 def decide_build_output(target, home=None):
@@ -3303,13 +3343,14 @@ def decide_build_output(target, home=None):
             repo = t3_scratch_checkout(home, target.relative_to(home))
             if repo is not None:
                 registered_worktree(target, repo)
-    noindex, regenerable = noindex_build(target), target.name in REGENERABLE_OUTPUT
+    cargo = target.name == 'target'
+    noindex, regenerable = noindex_build(target), cargo or target.name in REGENERABLE_OUTPUT
     name = 'folder' if noindex else target.name
     hint = (f'{NOINDEX} must sit at the top of a Git checkout' if noindex else
             f'a {name} goes as build-output only from a Git checkout that '
             + ('ignores it' if regenerable else 'tracks nothing in it'))
     try:
-        top, tracked = tracked_inside(target)
+        top, tracked = tracked_inside(target, committed=True) if cargo else tracked_inside(target)
         if top is None:
             raise Refused(f'{name} is outside any Git checkout')
         if (noindex or target.name == 'DerivedData') and inside_archive(top):
@@ -3332,6 +3373,10 @@ def decide_build_output(target, home=None):
         ignored_output(top, target, name)
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
+    if cargo:
+        with check_path(target, home) as bound:
+            cargo_output(bound)
+        return top
     if noindex or target.name == 'DerivedData':
         return top
     for manifest in JS_MANIFESTS:
