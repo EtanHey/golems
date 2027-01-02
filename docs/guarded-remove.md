@@ -1654,7 +1654,8 @@ refusals below still apply.
 - Outside the home; the home itself or a top-level home directory; inside a protected root
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
-  and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
+  and CloudStorage folders, Group Containers, MobileSync, `~/.cache/cc-usage`),
+  compared case-folded and NFC.
   Exceptions under `~/.t3` include eligible [worktree scratch](#worktree-scratch),
   [`.next` builds](#node_modules-and-next-must-be-regenerable) and
   [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.

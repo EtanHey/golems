@@ -247,6 +247,7 @@ PROTECTED_ROOTS = (
     '.kube', '.local/share/keyrings', 'Library/Keychains', 'Library/Mail', 'Library/Messages',
     'Library/Mobile Documents', 'Library/CloudStorage', 'Library/Group Containers',
     'Library/Application Support/MobileSync',
+    '.cache/cc-usage',  # unpacked backups under a cache name; some files stand nowhere else
 )
 # Name patterns (case-folded fnmatch) that refuse an entry when any name inside it matches.
 DENY_PATTERNS = {
