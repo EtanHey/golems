@@ -1374,7 +1374,7 @@ def require_listed_path(kind, relative, listed):
         raise Refused(f'{kind}: path is not on scripts/lib/{listed.name}')
 
 
-def validate_entry(entry, home):
+def validate_entry(entry, home, *, inventory_only=False):
     """Return the normalized entry or raise Refused. No filesystem access."""
     if not isinstance(entry, dict):
         raise Refused('entry is not an object')
@@ -1454,6 +1454,8 @@ def validate_entry(entry, home):
             if root == '.t3' and review_t3:
                 continue
             if root == '.t3' and in_t3_worktrees(rel):
+                if inventory_only:
+                    continue
                 if kind == 'build-output':
                     if target.name == '.next' and not noindex_build(target):
                         continue
@@ -1475,7 +1477,8 @@ def validate_entry(entry, home):
         if (len(rel.parts) != 3 or rel.parts[0] != 'Gits' or not rel.parts[1].endswith('-worktrees')
                 or rel.parts[1].removesuffix('-worktrees') in ('', '.', '..', '.git')):
             raise Refused('released-clone: expected Gits/<repo>-worktrees/<name>')
-    if kind == 'review-clone' and not review_t3 and not any(p in rel.parts[1:-1] for p in SOURCE_COPY_PARENTS):
+    if (kind == 'review-clone' and not review_t3 and target.parent != kept.with_name(kept.name + '-worktrees')
+            and not any(p in rel.parts[1:-1] for p in SOURCE_COPY_PARENTS)):
         raise Refused('review-clone: name a clone below a top-level .build.noindex or .build')
     if kind in (*CLONE_KINDS, 'listed-output'):
         if not re.search(r'"\s*[^"\s][^"\r\n]*"|“\s*[^”\s][^”\r\n]*”', entry['authority']):
@@ -6024,6 +6027,25 @@ def check_checkout_config(repo, *, origin_only=False, review_keeper=None):
                 raise Refused('unexpected separate origin push URL')
             if not origins or origins == [os.fsencode(review_keeper)]:
                 return None, None
+            if len(origins) == 1 and origins[0].startswith(b'/'):
+                path = os.fsdecode(origins[0])
+                try:
+                    if not clean_absolute(path) or path.startswith('//'):
+                        raise Refused('expected an absolute normalized path')
+                    fd = open_parent(Path(path))
+                    try:
+                        info = os.stat(Path(path).name, dir_fd=fd, follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode):
+                            raise Refused('expected a regular file')
+                        # The origin is only a label. No commit counts unless the row
+                        # separately supplies a bundle to verify in an empty store.
+                        if not retirement_git('/', 'bundle', 'list-heads', path):
+                            raise Refused('no bundle heads')
+                    finally:
+                        os.close(fd)
+                except (Refused, OSError) as error:
+                    raise Refused(f'review-clone: invalid local bundle origin ({path}): {error}') from None
+                return None, None
         if len(origins) != 1:
             raise Refused('expected one origin URL')
         urls = origins
@@ -6225,7 +6247,7 @@ def check_clone_peer(bound, origin, peer=None):
 
 
 def review_clone_place(target, home, keeper):
-    if target.is_relative_to(home / '.t3'):
+    if target.is_relative_to(home / '.t3') or target.parent == keeper.with_name(keeper.name + '-worktrees'):
         outside_every_repo(target.parent, role='clone parent')
         return
     top = source_copy_place(target, kind='review-clone', name='clone')
@@ -6353,12 +6375,14 @@ def scan_clone_borrowers(home, main):
             fd = os.open(name, DIR_FLAGS, dir_fd=parent)
             try:
                 children = []
-                head = refs = False
+                head = refs = config = False
                 metadata = fold(path.name) == '.git'
                 with os.scandir(fd) as items:
                     for item in items:
                         if item.name == 'HEAD':
                             head = item.is_file(follow_symlinks=False)
+                        if item.name == 'config':
+                            config = item.is_file(follow_symlinks=False)
                         directory = item.is_dir(follow_symlinks=False)
                         if item.name == 'objects' and (directory or item.is_dir()):
                             inspect_store(fd, path / item.name)
@@ -6378,7 +6402,7 @@ def scan_clone_borrowers(home, main):
                             continue
                         children.append(item.name)
                 for child in children:
-                    visit(path / child, child, fd, git_store=child == 'objects' and head and refs)
+                    visit(path / child, child, fd, git_store=child == 'objects' and head and refs and config)
             finally:
                 os.close(fd)
         except FileNotFoundError:
@@ -6605,6 +6629,7 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
     if committed:
         raise Refused(f'missing index entry ({min(committed)})')
     parents = {str(p) for rel in listed for p in Path(rel).parents}
+    collapsed = set()
     if listed:
         protected = {fold(path) for path in listed}
         for path in tracked:
@@ -6616,10 +6641,13 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
                             '--no-renames', '--ignore-submodules=none')
     for row in status.split(b'\0')[:-1]:
         path = os.fsdecode(row[3:]).removesuffix('/')
-        if row[:3] in (b'?? ', b'!! ') and (path in listed or (
-                path in parents and path in keys and keys[path][2] == _DIR and Path(path).name not in BUILD_OUTPUT_NAMES)):
+        if row[:3] in (b'?? ', b'!! ') and path in listed:
+            continue
+        if (row[:3] in (b'?? ', b'!! ') and path in parents and path in keys and keys[path][2] == _DIR
+                and Path(path).name not in BUILD_OUTPUT_NAMES):
             # Git collapses a whole ignored tree to one line. Every leaf below an
             # unlisted parent still needs its own accounting in the walk below.
+            collapsed.add(path)
             continue
         if saving and row[:3] in (b'?? ', b' M '):
             if path not in keys or keys[path][2] != _FILE:
@@ -6644,7 +6672,12 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
     for rel, info, fd, name in walk_fd(bound.root_fd):
         ids[rel] = entry_id(info)
         if stat.S_ISDIR(info.st_mode):
+            if collapsed and rel not in listed and rel not in parents and any(
+                    str(p) in collapsed for p in Path(rel).parents):
+                raise Refused(f'unlisted ignored folder ({rel})')
             continue
+        if rel in listed and stat.S_ISLNK(info.st_mode):
+            ids[rel] += ((keys[rel], None),)
         if stat.S_ISREG(info.st_mode):
             digest = store_digest(fd, name, info) if removing and info.st_nlink > 1 else None
             ids[rel] += ((keys[rel], digest),)
@@ -6772,6 +6805,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         origin, url = check_checkout_config(target, origin_only=True, review_keeper=keeper)
         borrowed = False
         if keeper:
+            if target.parent == keeper.with_name(keeper.name + '-worktrees') and origin is not None:
+                raise Refused('review-clone: use released-clone for a sibling with a GitHub origin')
             origin, url = check_clone_peer(bound, origin, keeper)
             borrowed = review_alternates(target, keeper, keys)
         standalone_checkout(target)
@@ -7048,7 +7083,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
         else:
             label = 'file'
             digest, extra, hit, first = listed_file(fd, name, info, where, scan)
-            if scan:
+            if scan and (size or never_exempt(name, True) == 'database'):
                 pages.setdefault(size, {})[sha256_bytes(first_page(first))] = where
             largest.append(dict(path=rel, bytes=size))
         if kind != _DIR:
@@ -7090,7 +7125,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
 
 def list_output(path, home):
     target = validate_entry(dict(kind='listed-output', path=path, reason='inventory', authority='"inventory"',
-                                 list=str(home / 'inventory.json')), home)
+                                 list=str(home / 'inventory.json')), home, inventory_only=True)
     with check_path(target, home, listed=True) as bound:
         doc, keys, _, _ = inventory(bound)
         confirm_root(bound)

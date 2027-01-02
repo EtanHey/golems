@@ -5053,7 +5053,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
     def test_review_clone_place(self):
         entry = self.review_clone()
         self.assert_refused(dict(entry, authority='finished'), 'quote the owner')
-        self.assert_refused(dict(entry, path=str(self.home / 'Gits/sample-worktrees/finished')), 'below')
+        self.assert_refused(dict(entry, path=str(self.home / 'Gits/other-worktrees/finished')), 'below')
         for rel in ('.t3/worktrees/sample', '.t3/worktrees/other/finished', '.t3/worktrees/sample/run/finished',
                     '.t3/worktrees/sample/run/.build/finished', '.ssh/.build/run/finished'):
             self.assert_refused(dict(entry, path=str(self.home / rel)), 'protected root')
@@ -5062,6 +5062,40 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.exclude.write_text('/.build.noindex/\n')
         self.repo_git('init', '--template=', str(self.repo.parent))
         self.assert_refused(entry, 'below')
+
+    def test_review_clone_sibling(self):
+        row = self.released_clone()
+        review = dict(row, kind='review-clone', kept=str(self.peer))
+        self.assert_refused(review, 'released-clone')
+        self.repo_git('remote', 'set-url', 'origin', str(self.peer))
+        self.assert_refused(row, 'GitHub')
+        self.eligible(review)
+        self.repo_git('remote', 'remove', 'origin')
+        self.eligible(review)
+        self.tracked.write_text('stash')
+        self.repo_git('stash', 'push')
+        self.assert_refused(review, 'stash')
+        bundle = str(self.home / 'saved.bundle')
+        self.repo_git('bundle', 'create', bundle, '--all')
+        self.repo_git('remote', 'add', 'origin', bundle)
+        self.assert_refused(review, 'stash')
+        review.update(bundles=[bundle])
+        self.assertEqual(self.apply_with([review]).returncode, 0)
+        self.assertTrue(Path(bundle).is_file())
+
+    def test_review_clone_sibling_origin(self):
+        row = dict(self.released_clone(), kind='review-clone', kept=str(self.peer))
+        bundle = self.home / 'trial.bundle'
+        bundle.write_text('plain')
+        self.repo_git('remote', 'set-url', 'origin', str(bundle))
+        self.assert_refused(row, 'bundle')
+        bundle.unlink()
+        self.repo_git('bundle', 'create', str(bundle), '--all')
+        self.eligible(row)
+        alias = self.home / 'alias.bundle'
+        alias.symlink_to(bundle)
+        self.repo_git('remote', 'set-url', 'origin', str(alias))
+        self.assert_refused(row, 'bundle')
 
     def test_review_clone_tracked_by_parent(self):
         entry = self.review_clone()
@@ -5788,6 +5822,15 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         entry = self.review_clone()
         self.repo_git('clone', '--shared', '.', str(self.peer / 'objects/ab/other'))
         self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_lookalike(self):
+        entry = self.review_clone()
+        for name in ('pack', 'info', 'ab'):
+            root = self.peer / ('ordinary-' + name)
+            self.put_tree(root, {'HEAD': 'plain', 'refs/file': 'plain'})
+            self.repo_git('clone', '--shared', '.', str(root / 'objects' / name / 'other'))
+            self.assert_refused(entry, 'borrows this clone')
+            (root / 'objects' / name / 'other/.git/objects/info/alternates').unlink()
 
     def test_clone_borrower_bare_fanout(self):
         entry = self.review_clone()
@@ -6853,6 +6896,96 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assert_refused(row, 'tracked')
         for wrong in ('../file', 'File', 'dir/../file', '.git/config'):
             self.assert_refused(dict(row, listed={wrong: proof['list']}), 'list')
+
+    def test_listed_clone_secret_ancestor(self):
+        row = self.released_clone()
+        parent = self.put_tree(self.repo / 'password', {'run/test.db': 'x'})
+        proof = self.listed_release(parent / 'run')
+        row.update(listed={'password/run': proof['list']}, authority=proof['authority'])
+        self.assert_refused(row, 'password')
+
+    def test_listed_another_row(self):
+        folder = self.listed_tree()
+        other = self.put_tree(folder.parent / 'other', {'file': 'keep'})
+        row = self.listed_release(folder, name=str(other / 'proof'))
+        second = self.listed_release(other)
+        result = self.run_tool([row, second])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('list file', result.stdout)
+
+    def test_listed_owner_device(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        real = self.module.walk_fd
+        for index in (2, 4):
+            def changed(fd):
+                for rel, info, parent, name in real(fd):
+                    if name == 'tagged.db':
+                        values = list(info)
+                        values[index] += 1
+                        info = os.stat_result(values)
+                    yield rel, info, parent, name
+            with mock.patch.object(self.module, 'walk_fd', changed):
+                self.assert_refused(row, 'tagged.db')
+
+    def test_listed_late_clone(self):
+        row = self.released_clone()
+        folder = self.put_tree(self.repo / 'notes', {'test.db': 'fixture'})
+        proof = self.listed_release(folder)
+        row.update(listed={'notes': proof['list']}, authority=proof['authority'])
+        result = self.apply_with([row], patches=[self.unused_hook(3, lambda: Path(proof['list']).write_text('{}'))])
+        self.assertIn('list file', result.stderr)
+        self.assertTrue((folder / 'test.db').is_file())
+
+    def test_listed_empty_sibling(self):
+        row = self.released_clone()
+        folder = self.put_tree(self.repo / 'notes/run', {'test.db': 'fixture'})
+        proof = self.listed_release(folder)
+        row.update(listed={'notes/run': proof['list']}, authority=proof['authority'])
+        self.eligible(row)
+        (self.repo / 'notes/other').mkdir()
+        self.assert_refused(row, 'other')
+
+    def test_listed_link_text_credentials(self):
+        folder = self.listed_tree()
+        (folder / 'link').symlink_to('ghp_' + 'z' * 20)
+        self.assert_refused(self.listed_release(folder), 'provider token')
+
+    def test_listed_renamed_live_store(self):
+        folder = self.listed_tree()
+        data = b'SQLite format 3\0\x02\x00' + b'.' * 494
+        self.put_tree(self.home, {'.local/share/no-extension': data + b'old'})
+        (folder / 'opaque').write_bytes(data + b'new')
+        self.assert_refused(self.listed_release(folder), 'no-extension')
+
+    def test_listed_t3_inventory(self):
+        row = self.review_clone(build=None)
+        folder = self.put_tree(self.repo / 'notes', {'test.db': 'fixture'})
+        proof = self.listed_release(folder)
+        row.update(listed={'notes': proof['list']}, authority=proof['authority'])
+        self.eligible(row)
+        self.assert_refused(proof, 'protected root')
+
+    def test_listed_tampered_summary(self):
+        folder = self.listed_tree()
+        doc = self.list_fixture(folder)
+        doc['summary']['largest'] = []
+        self.assert_refused(self.listed_release(folder, doc), 'summary')
+
+    def test_listed_live_empty_file(self):
+        folder = self.listed_tree()
+        self.put_tree(self.home, {'.local/share/empty.db': ''})
+        (folder / 'empty.py').touch()
+        self.eligible(self.listed_release(folder))
+
+    def test_listed_content_patterns(self):
+        for token in ('ghp_', 'gho_', 'ghu_', 'ghs_', 'ghr_', 'github_pat_', 'sbp_', 'xoxb-', 'xoxa-',
+                      'xoxp-', 'xoxr-', 'xoxs-', 'AKIA', 'ASIA', 'sk-', 'sk_live_', 'rk_live_', 'npm_', 'hf_'):
+            data = token.encode() + b'z' * 36
+            self.assertEqual(self.module.listed_hit(data), 'provider token')
+            self.assertIsNone(self.module.listed_hit(b'word' + data))
+        for data in (b'"private_key": "x"', b'-----BEGIN ' + b'PRIVATE KEY-----', b'PuTTY-User-Key-File-2: '):
+            self.assertIn('private key', self.module.listed_hit(data))
 
     def test_clone_manifest(self):
         entry = self.released_clone(manifest=False)
