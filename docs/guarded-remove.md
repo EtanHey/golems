@@ -849,6 +849,13 @@ who wrote it and that it releases this clone.
   a submodule, an unfinished operation, a link inside Git metadata or even an empty
   `.git/objects/info/alternates` refuses it. For a symlink under `.git/hooks`, the refusal
   shows the hook path and the link text without opening its target.
+- **Git's file watcher.** A clone may have an idle `.git/fsmonitor--daemon.ipc` socket and
+  `.git/fsmonitor--daemon/cookies/` containing only empty regular files. No other entries
+  belong in the daemon folder. If the watcher is running, stop it before previewing again.
+
+  ```sh
+  git -C "$HOME/Gits/sample-worktrees/finished" fsmonitor--daemon stop
+  ```
 - **Separate removals for shared files.** If two eligible clone rows share a hard link,
   preview refuses both. Removing either name would change the link count and change time
   recorded for the other clone. Remove one clone at a time, with a fresh preview for each.
@@ -895,11 +902,14 @@ who wrote it and that it releases this clone.
   full credential scan. An open file or a process running from the clone refuses it.
 - **Tracked names.** A tracked file or link can have any name, including `backup/SessionTest.py`.
   The index, Git mode and raw bytes or link text must match that exact path in HEAD. Origin
-  must prove HEAD, or a review clone's verified bundle must preserve it. A denied folder
+  must prove HEAD, or a review clone's keeper or verified bundle must preserve it. A denied folder
   needs proof for every child, including nested folders. A [listed path](#listed-paths-in-a-clone)
   can supply proof for loose output. Git metadata keeps its checks.
   The old media rule still covers a loose regular copy of a demo when its bytes match a
   regular blob in HEAD on origin. A Git LFS pointer cannot prove a recording's bytes.
+  A regular bytecode file such as `src/__pycache__/session_data.cpython-312.pyc` can
+  pass the name checks when the tracked `src/session_data.py` matches HEAD. This uses
+  the [source-copy](#source-copy) naming rule. It does not verify the bytecode body.
 - **Optional saved copies.** To release unstaged edits or untracked files, first save them
   yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.
   For example, `logs/run.log` in the clone needs `logs/run.log` under that folder. Use a
@@ -953,17 +963,25 @@ Name the clone itself and the main checkout you keep. Quote the owner's written 
 Use `~/.t3/worktrees/<repo>/<name>` or a clone below the keeper's top-level ignored
 `.build.noindex` or `.build`. In a build folder, the keeper must be the nearest checkout.
 No enclosing checkout may track the clone. Both the clone and `Gits/<repo>` need real `.git`
-directories. The clone's origin can be the keeper's GitHub repository, the keeper's absolute
-path, an absolute path to a local Git bundle, or absent. It may borrow objects only from the keeper.
+directories. The clone's origin can be the keeper's GitHub repository, any absolute local
+path, or absent. It may borrow objects only from the keeper. The keeper may set
+`core.hooksPath`. The proof disables hooks. The same setting in the clone still refuses.
 
 A sibling such as `Gits/sample-worktrees/finished` can use this kind when its origin is
-the exact keeper path, a local bundle file or absent. Use `released-clone` for a sibling
-with a GitHub origin. A bundle named as the origin proves no history by itself. Include
-it in `bundles` to prove local commits or a stash.
+an absolute path or absent. Use `released-clone` for a sibling with a GitHub origin. The
+tool never opens a local origin path. For example, the original bundle may be gone.
+To use a bundle as proof, list it separately in `bundles`.
 
 The [released-clone](#released-clone) checks apply, including `saved_to`, `release_tags` and the
-exact `reflog_only` count. The live listing comes from the keeper's GitHub origin. For local
-commits such as a test merge, supply [verified bundles](#retired-checkout) outside every target.
+exact `reflog_only` count. The live listing comes from the keeper's GitHub origin. Either
+repository can supply the objects needed to walk a GitHub tip. A commit also survives
+if the keeper's HEAD, a branch, a tracking ref or a tag reaches it. The keeper's stash,
+reflogs and loose objects give no such proof. An annotated tag needs no `release_tags`
+entry if the keeper has the same tag name and object. The preview binds the keeper's
+ref names and IDs. If they change, preview again. The tool reads them again just before
+removal. The receipt counts commits kept only there in `kept_in_keeper`.
+
+For any remaining local commits, supply [verified bundles](#retired-checkout) outside every target.
 Omit `bundles` when none are needed. An ignored symlink with a build-output name such as `.venv`
 is unlinked without following it, even if its destination is missing. The receipt names these
 links in `unlinked_links`. Preview and receipt count unpublished commits held in the borrowed
@@ -988,6 +1006,9 @@ files and links by first folder and ending, counts logical bytes, shows the ten 
 regular files and gives the oldest and newest change times in Unix nanoseconds. A dot
 means the root. Each entry gives its type, size and SHA-256. A link contributes its text.
 A directory has zero data bytes and the empty digest. Its children have their own entries.
+An idle Unix socket such as `test/fixture.sock` has type `socket`, size zero and no hash.
+The remover checks open socket names with `lsof -U` as well as checking the directory.
+It unlinks a dead socket by name. FIFOs and devices refuse.
 
 ```json
 [{
@@ -995,8 +1016,9 @@ A directory has zero data bytes and the empty digest. Its children have their ow
   "path": "/Users/<you>/Gits/sample/.test-tmp/run",
   "list": "/Users/<you>/run-list.json",
   "large": ["trial/results.db"],
+  "media": ["trial/screen.mp4"],
   "reason": "Finished test run",
-  "authority": "\"Release the test output in list <full lowercase SHA-256>\""
+  "authority": "\"Release the test output and recordings in list <full lowercase SHA-256>\""
 }]
 ```
 
@@ -1020,23 +1042,33 @@ path relative to the clone. Generate one list for each path. Quote every digest 
 }
 ```
 
-This cannot release a tracked edit. A listed path in a clone still refuses recordings
-and archives. A standalone ignored zip can use `listed-output`.
+This cannot release a tracked edit. A listed recording or archive in a clone can pass
+when its file bytes match a blob in the live GitHub history, even in an older commit.
+For example, a copy of an old demo in `.build.noindex/tests/demo.mp3` can qualify.
+Keeper-only history and bundles do not prove publication.
+
+For other recordings and archives, give every exact path in `media` and include the word
+`recordings` in the quotation with that list's digest. Paths are relative to the clone
+or the standalone target folder, as for `large`. A standalone zip as the entire target
+needs only its normal list and release.
 
 ### What a list can release
 
-Database, backup, model and session names can pass. Key, credential and certificate
-names still refuse. The scan checks regular files and link text for credential content.
+Database, backup, model and session names can pass. Names containing token, secret,
+credential or password, such as `tokenizer.json`, require a clean scan. The tool reads
+every regular file to the end and checks link text. Strict names such as `.env*`,
+`auth.json`, `id_*`, `*.pem`, `*.key`, keychains and certificate names still refuse.
 For a provider-token example only, add a top-level field such as
 `"accept": {"assets/demo.js": "<file SHA-256>"}` to the list before hashing it.
-Only the [ruled-folder](#ruled-folder) web endings qualify. A private key, a denied
+Only the [ruled-folder](#ruled-folder) web endings and Mach-O binaries qualify. A private key, a denied
 credential name, an unnecessary acceptance or a mismatched hash refuses the row.
 
 The tool checks for open files, running programs, links outside the hard-link group,
-other owners, mount points, special files and Git metadata. It never follows listed
-links. A matching size and first page of a database directly in `~/.local/share` or
-`~/.t3/userdata` refuses the row. SQLite supplies the page size. Otherwise the check
-uses the first 4 KiB. A changed first page can hide a copy. Stop writers before preview.
+other owners, mount points, unsupported file types and Git metadata. It never follows listed
+links. A matching size and first page of a SQLite database directly in `~/.local/share` or
+`~/.t3/userdata` refuses the row. Both files must start with the SQLite header.
+The comparison skips `-shm`, `-wal` and `-journal` files. A changed first page can hide
+a copy. Stop writers before preview.
 
 Preview and apply compare the complete tree and summary to the list. The last check
 before removal repeats the scan and checks the list file again. Keep the list as a
