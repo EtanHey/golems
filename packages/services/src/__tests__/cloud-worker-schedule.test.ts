@@ -9,7 +9,6 @@ function runWorker(start: string, tick: string, failPlan = false) {
     import { mock, setSystemTime } from "bun:test";
     mock.module("@golems/shared/lib/load-env", () => ({}));
     mock.module("@golems/shared/lib/process-guards", () => ({ installProcessGuards() {} }));
-    mock.module("@golems/shared/lib/axiom", () => ({ logServiceEvent() {}, logError() {} }));
     mock.module("@golems/shared/email/index", () => ({
       async processEmails() { console.log("MAIL", new Date().toISOString()); }
     }));

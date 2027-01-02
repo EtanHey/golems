@@ -18,7 +18,6 @@ import { createGroq } from "@ai-sdk/groq";
 import { join } from "path";
 import { homedir } from "os";
 import { logCost } from "./cost-tracker";
-import { logLLMCall, logError } from "./axiom";
 
 // Models
 const GEMINI_MODEL = "gemini-2.5-flash-lite";
@@ -70,13 +69,10 @@ function trackUsage(
   source: string,
   inputTokens: number,
   outputTokens: number,
-  durationMs = 0,
 ) {
   totalInputTokens += inputTokens;
   totalOutputTokens += outputTokens;
   totalCalls++;
-
-  const backend = model.includes("gemini") ? "gemini" : "groq";
 
   try {
     logCost(COST_LOG_PATH, {
@@ -91,19 +87,6 @@ function trackUsage(
   } catch {
     // Don't let logging failures break the main flow
   }
-
-  // Send to Axiom (fire-and-forget)
-  logLLMCall({
-    model,
-    source,
-    backend,
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    cost_usd: 0,
-    duration_ms: durationMs,
-    tier: "free",
-    success: true,
-  });
 
   if (totalCalls % 10 === 0) {
     console.log(
@@ -141,7 +124,6 @@ export async function runCloudFree(
   }
 
   for (const p of providers) {
-    const startMs = Date.now();
     try {
       const provider = p.get();
       const result = await generateText({
@@ -152,8 +134,7 @@ export async function runCloudFree(
 
       const inputTokens = result.usage?.inputTokens ?? 0;
       const outputTokens = result.usage?.outputTokens ?? 0;
-      const durationMs = Date.now() - startMs;
-      trackUsage(p.model, source, inputTokens, outputTokens, durationMs);
+      trackUsage(p.model, source, inputTokens, outputTokens);
 
       return result.text.trim();
     } catch (err: unknown) {
@@ -172,12 +153,6 @@ export async function runCloudFree(
         `[Cloud LLM] Error from ${p.name} (source: ${source}):`,
         errMsg || err,
       );
-      logError({
-        service: source,
-        error_message: errMsg || String(err),
-        error_type: `${p.name}_api_error`,
-        status_code: typeof errObj?.statusCode === "number" ? errObj.statusCode : undefined,
-      });
 
       if (!isLastProvider) continue;
       return null;

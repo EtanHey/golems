@@ -34,16 +34,6 @@ if (!process.env.LLM_BACKEND) process.env.LLM_BACKEND = "haiku";
 import { installProcessGuards } from "@golems/shared/lib/process-guards";
 installProcessGuards("cloud-worker");
 
-// Axiom observability (lazy)
-async function getAxiomHelpers() {
-  const mod = await import("@golems/shared/lib/axiom");
-  return {
-    logServiceEvent: mod.logServiceEvent,
-    logError: mod.logError,
-    flushAxiom: mod.flushAxiom,
-  };
-}
-
 // ALL imports are lazy — health endpoint must start before any module loads
 async function getUsage() {
   const mod = await import("@golems/shared/lib/cloud-llm");
@@ -75,46 +65,14 @@ async function safeRun(
   const start = Date.now();
   console.log(`[CloudWorker] Starting ${name}...`);
 
-  let status = "success";
-  let error: string | null = null;
-  let result: Record<string, any> = {};
-
   try {
-    const fnResult = await fn();
-    if (fnResult && typeof fnResult === "object") {
-      result = fnResult as Record<string, any>;
-    }
+    await fn();
     const elapsed = ((Date.now() - start) / 1000).toFixed(1);
     console.log(`[CloudWorker] ${name} completed (${elapsed}s)`);
   } catch (err) {
     const elapsed = ((Date.now() - start) / 1000).toFixed(1);
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[CloudWorker] ${name} FAILED (${elapsed}s):`, message);
-    status = "error";
-    error = message;
-  }
-
-  // Report to Axiom (fire-and-forget)
-  try {
-    const { logServiceEvent, logError: logAxiomError } =
-      await getAxiomHelpers();
-    const durationMs = Date.now() - start;
-    logServiceEvent({
-      service: name.toLowerCase().replace(/[^a-z0-9-]/g, "-"),
-      event: "run",
-      status: status === "success" ? "success" : "failure",
-      duration_ms: durationMs,
-      metadata: error ? { error } : result,
-    });
-    if (error) {
-      logAxiomError({
-        service: name.toLowerCase().replace(/[^a-z0-9-]/g, "-"),
-        error_message: error,
-        error_type: "service_run_failure",
-      });
-    }
-  } catch {
-    // Non-critical
   }
 }
 
@@ -333,17 +291,7 @@ try {
   golemStatus = `error: ${message}`;
 }
 
-// Flush Axiom on shutdown
-process.on("SIGTERM", async () => {
-  console.log("[CloudWorker] SIGTERM received, flushing Axiom...");
-  try {
-    const { flushAxiom } = await getAxiomHelpers();
-    await flushAxiom();
-  } catch (err) {
-    console.warn(
-      "[CloudWorker] Axiom flush on shutdown failed:",
-      err instanceof Error ? err.message : err,
-    );
-  }
+process.on("SIGTERM", () => {
+  console.log("[CloudWorker] SIGTERM received");
   process.exit(0);
 });

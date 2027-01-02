@@ -31,13 +31,3 @@ export type {
 
 // Process guards
 export { installProcessGuards } from "../process-guards";
-
-// Observability
-export {
-  getAxiom,
-  logLLMCall,
-  logServiceEvent,
-  type LLMCallEvent,
-  type ServiceEvent,
-  type ErrorEvent,
-} from "../axiom";

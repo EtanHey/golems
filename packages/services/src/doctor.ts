@@ -15,7 +15,6 @@
 import { promises as fs } from "fs";
 import { supabaseAllowed } from "@golems/shared/lib/supabase-factory";
 import { execSync } from "child_process";
-import type { AxiomCredentials } from "@golems/shared/lib/axiom-credentials";
 import type { PrunedSeat } from "@golems/shared/lib/config";
 
 // Color codes
@@ -351,47 +350,6 @@ function importSharedConfig() {
   return import("@golems/shared/lib/config");
 }
 
-// Check 8: Axiom observability
-export function evaluateAxiom(creds: AxiomCredentials): CheckResult {
-  if (!creds.enabled) {
-    return {
-      name: "Axiom",
-      status: "warn",
-      message: "Disabled in config",
-      fix: "Set observability.enabled: true in ~/.golems/config.yaml",
-    };
-  }
-  if (!creds.token) {
-    return {
-      name: "Axiom",
-      status: "warn",
-      message: "Enabled but no token configured",
-      fix: `Put AXIOM_TOKEN (and optionally AXIOM_DATASET) in ${creds.envFilePath}, or set the AXIOM_TOKEN env var`,
-    };
-  }
-  return {
-    name: "Axiom",
-    status: "pass",
-    message: `Configured (dataset: ${creds.dataset}, token from ${creds.tokenSource})`,
-  };
-}
-
-async function checkAxiom() {
-  try {
-    const { loadConfig } = await importSharedConfig();
-    const { resolveAxiomCredentials } = await import("@golems/shared/lib/axiom-credentials");
-    results.push(evaluateAxiom(resolveAxiomCredentials(loadConfig().observability)));
-  } catch (err) {
-    const homeUnset = err instanceof Error && err.message === HOME_NOT_SET;
-    results.push({
-      name: "Axiom",
-      status: "warn",
-      message: homeUnset ? HOME_NOT_SET : "Could not load config",
-      fix: homeUnset ? "Set HOME environment variable" : "Run: golems wizard",
-    });
-  }
-}
-
 /** Default seats pruned by the user's config are intended (the file wins), but
  *  a new default seat that never appears should be discoverable. */
 export function evaluatePrunedSeats(pruned: PrunedSeat[]): CheckResult {
@@ -406,7 +364,7 @@ export function evaluatePrunedSeats(pruned: PrunedSeat[]): CheckResult {
   };
 }
 
-// Check: seat registry loads, and which default seats the config pruned
+// Check 8: seat registry loads, and which default seats the config pruned
 // The config module throws at import when HOME is unset, so load it here
 // rather than at the top: the rest of the doctor must still run and report.
 async function checkSeatRegistry() {
@@ -424,7 +382,7 @@ async function checkSeatRegistry() {
   }
 }
 
-// Check 10: Golem Profiles
+// Check 9: Golem Profiles
 async function checkGolemProfiles() {
   const home = process.env.HOME;
   if (!home) {
@@ -595,7 +553,6 @@ async function main() {
   await checkStateFile();
   await checkEnvFile();
   await checkSupabase();
-  await checkAxiom();
   await checkSeatRegistry();
   await checkGolemProfiles();
   await checkEnrichmentQueue();

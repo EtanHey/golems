@@ -14,7 +14,6 @@ import type { ZodType } from "zod";
 import { join } from "path";
 import { homedir } from "os";
 import { logCost, type CostEntry } from "./cost-tracker";
-import { logLLMCall, logError } from "./axiom";
 import { classifyLLMError, withRetry, LLMErrorType } from "./llm-errors";
 
 const MODEL = "claude-haiku-4-5-20251001";
@@ -93,19 +92,6 @@ function trackUsage(source: string, inputTokens: number, outputTokens: number) {
   } catch {
     // Don't let logging failures break the main flow
   }
-
-  // Send to Axiom (fire-and-forget)
-  logLLMCall({
-    model: MODEL,
-    source,
-    backend: "haiku",
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    cost_usd: roundedCost,
-    duration_ms: 0, // Not tracked at this level
-    tier: "paid",
-    success: true,
-  });
 
   // Log every 10 calls for visibility
   if (totalCalls % 10 === 0) {
@@ -203,14 +189,6 @@ export async function runHaiku(
       `[Haiku] ${errorType} error (source: ${source}):`,
       (err as Error).message,
     );
-    logError({
-      service: source,
-      error_message: (err as Error).message,
-      error_type: `haiku_${errorType}`,
-      status_code: typeof (err as { status?: unknown }).status === "number"
-        ? (err as { status: number }).status
-        : undefined,
-    });
     return null;
   }
 }

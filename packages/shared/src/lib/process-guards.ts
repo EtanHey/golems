@@ -2,12 +2,10 @@
  * Process-level error guards for production services.
  *
  * Catches unhandledRejection and uncaughtException,
- * logs them to Axiom and console so they don't crash silently.
+ * logs them to the console so they don't crash silently.
  *
  * Usage: call installProcessGuards("service-name") early in your entry point.
  */
-
-import { logError, flushAxiom } from "./axiom";
 
 interface CapturedError {
   message: string;
@@ -31,7 +29,7 @@ export function _resetGuards(): void {
 }
 
 /**
- * Install process-level error handlers that log to Axiom.
+ * Install process-level error handlers that log to the console.
  * Call once at service startup. Safe to call multiple times — guards install only once.
  */
 export function installProcessGuards(serviceName: string): void {
@@ -52,12 +50,6 @@ export function installProcessGuards(serviceName: string): void {
       timestamp: new Date().toISOString(),
       stack,
     };
-
-    logError({
-      service: serviceName,
-      error_message: message,
-      error_type: "unhandled_rejection",
-    });
   });
 
   process.on("uncaughtException", (error: Error) => {
@@ -71,17 +63,6 @@ export function installProcessGuards(serviceName: string): void {
       stack: error.stack,
     };
 
-    logError({
-      service: serviceName,
-      error_message: error.message,
-      error_type: "uncaught_exception",
-    });
-
-    // Flush Axiom before potentially crashing
-    flushAxiom().finally(() => {
-      // Don't exit for unhandled rejections but do for uncaught exceptions
-      // The process is in an undefined state after uncaughtException
-      process.exit(1);
-    });
+    process.exit(1);
   });
 }

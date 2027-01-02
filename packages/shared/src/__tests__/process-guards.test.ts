@@ -1,8 +1,5 @@
-import { describe, it, expect, spyOn, beforeEach, afterEach, type Mock } from "bun:test";
-import * as axiom from "@golems/shared/lib/axiom";
-
-let mockLogError: Mock<typeof axiom.logError>;
-let mockFlushAxiom: Mock<typeof axiom.flushAxiom>;
+import { describe, it, expect, spyOn, beforeEach, afterEach } from "bun:test";
+import { testBun } from "../test-bun";
 
 import {
   installProcessGuards,
@@ -17,8 +14,6 @@ describe("process-guards", () => {
   };
 
   beforeEach(() => {
-    mockLogError = spyOn(axiom, "logError").mockImplementation(() => {});
-    mockFlushAxiom = spyOn(axiom, "flushAxiom").mockImplementation(() => Promise.resolve());
     _resetGuards();
     // Save original listeners
     originalListeners = {
@@ -28,8 +23,6 @@ describe("process-guards", () => {
   });
 
   afterEach(() => {
-    mockLogError.mockRestore();
-    mockFlushAxiom.mockRestore();
     // Restore original listeners
     process.removeAllListeners("unhandledRejection");
     process.removeAllListeners("uncaughtException");
@@ -55,18 +48,31 @@ describe("process-guards", () => {
     expect(after).toBe(before + 1);
   });
 
-  it("logs unhandled rejection to Axiom", () => {
+  it("prints an uncaught exception and exits with status 1", () => {
+    const guards = new URL("../lib/process-guards.ts", import.meta.url).pathname;
+    const child = Bun.spawnSync([...testBun, "-e", `
+      import { installProcessGuards } from ${JSON.stringify(guards)};
+      installProcessGuards("test-service");
+      setImmediate(() => { throw new Error("fatal"); });
+    `], { timeout: 3000 });
+    expect(child.exitCode).toBe(1);
+    expect(child.stderr.toString()).toContain("[test-service] Uncaught exception: fatal");
+  });
+
+  it("prints the service, rejection and stack", () => {
+    const stderr = spyOn(console, "error").mockImplementation(() => {});
     installProcessGuards("test-service");
     const error = new Error("test rejection");
 
-    // Manually emit unhandledRejection
-    process.emit("unhandledRejection", error, Promise.resolve());
-
-    expect(mockLogError).toHaveBeenCalledTimes(1);
-    const call = mockLogError.mock.calls[0] as any[];
-    expect(call[0].service).toBe("test-service");
-    expect(call[0].error_type).toBe("unhandled_rejection");
-    expect(call[0].error_message).toBe("test rejection");
+    try {
+      process.emit("unhandledRejection", error, Promise.resolve());
+      expect(stderr.mock.calls).toEqual([
+        ["[test-service] Unhandled rejection:", "test rejection"],
+        [error.stack],
+      ]);
+    } finally {
+      stderr.mockRestore();
+    }
   });
 
   it("captures non-Error rejection reasons", () => {
@@ -74,9 +80,11 @@ describe("process-guards", () => {
 
     process.emit("unhandledRejection", "string reason", Promise.resolve());
 
-    expect(mockLogError).toHaveBeenCalledTimes(1);
-    const call = mockLogError.mock.calls[0] as any[];
-    expect(call[0].error_message).toBe("string reason");
+    expect(_getLastCapturedError()).toMatchObject({
+      message: "string reason",
+      type: "unhandled_rejection",
+      stack: undefined,
+    });
   });
 
   it("exposes last captured error for testing", () => {

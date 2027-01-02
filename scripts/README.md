@@ -8,7 +8,7 @@ pipeline. Nothing here is imported by the packages.
 | Dir | What's in it |
 |---|---|
 | `ci/` | CI checks: skill-library lint, PR size labels, release gate, the Python suite runner (`run-skill-tests.sh`) |
-| `cc/` | Claude Code helpers: statusline and Axiom reporter |
+| `cc/` | Claude Code helpers: statusline and inactive SessionEnd stub |
 | `sync/` | Syncing config to other hosts (`golems-sync.sh`), generating per-repo `.mcp.json` from `~/.golems/config.yaml` (`sync-config.sh`), and checking installed copies for drift |
 | `stalker/` | Stream capture, clipping and digest pipeline, run by LaunchAgents |
 | `repogolem/` | The `repoGolem` launcher dispatcher and its installer |
