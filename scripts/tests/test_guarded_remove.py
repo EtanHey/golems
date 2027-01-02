@@ -6761,6 +6761,44 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.assertIn(rel, self.list_fixture(folder / rel, code=2))
                 (folder / rel).unlink()
 
+    def check_renamed_store(self, target):
+        with self.subTest(target=target, phase='list'):
+            self.assertIn('Git store file', self.list_fixture(target, code=2))
+        with self.subTest(target=target, phase='preview'):
+            self.assert_refused(self.old_inventory(target), 'Git store file')
+
+    def test_repair4_outside_borrower(self):
+        folder = self.listed_tree()
+        live = self.home / 'scratch-work/proj'
+        self.fixture_git('init', '-q', '--template=', live)
+        (live / 'file').write_text('only copy')
+        self.commit_all(live)
+        oid = self.repo_git('-C', live, 'rev-parse', 'HEAD').strip().decode()
+        store = folder / 'objs'
+        (live / '.git/objects').rename(store)
+        self.put_tree(live, {'.git/objects/info/alternates': str(store) + '\n'})
+        commit = store / oid[:2] / oid[2:]
+        self.assertTrue(commit.is_file())
+        self.fixture_git('-C', live, 'cat-file', '-e', 'HEAD^{commit}')
+        self.check_renamed_store(folder)
+        self.assertTrue(commit.is_file())
+        self.fixture_git('-C', live, 'cat-file', '-e', 'HEAD^{commit}')
+
+    def test_repair4_renamed_fragments(self):
+        root = self.listed_tree()
+        for i, rel in enumerate(('ab/' + 'f' * 38, 'AF/' + 'E' * 62, 'info/alternates')):
+            store = self.put_tree(root / str(i) / 'objs', {rel: 'sample'})
+            self.check_renamed_store(store)
+            self.check_renamed_store((store / rel).parent)
+
+    def test_repair4_cache_twins(self):
+        folder = self.put_tree(self.listed_tree() / 'objs', {
+            'ab/' + 'f' * 64: 'cache', 'ab/' + 'f' * 38 + '-d': 'cache',
+            'abc/' + 'f' * 38: 'cache', 'data/alternates': 'cache'})
+        result = self.apply_with([self.listed_release(folder)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(folder.exists())
+
     def test_repair3_deep_borrower_search(self):
         row = self.listed_release(self.listed_tree())
         deep = self.home / 'Gits'
