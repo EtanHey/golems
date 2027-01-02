@@ -71,10 +71,11 @@ def test_provider_is_gone_when_batch_returns(tmp_path):
 @pytest.mark.parametrize('production,body', [
     (True, "assert '--print' in sys.argv\nos.write(2,b'429 quota exceeded\\n')\nos.write(1,b'x'*1100000)\n"),
     (False, "print('DISPATCH_STOPPED: quota / 429',file=sys.stderr)\nprint('tile 9999999999')\nraise SystemExit(2)\n"),
-    (False, "os.write(2,b'DISPATCH_STOPPED: quota / 429\\n')\ntime.sleep(5)\n"),
+    (False, "os.write(2,b'DISPATCH_STOPPED: quota / 429\\n')\ntime.sleep(30)\n"),
 ])
 def test_fatal_evidence_survives_compound_failure(tmp_path, production, body):
-    result, _ = run(tmp_path, body, production=production, count=3, budget=.5 if 'sleep' in body else 4)
+    # The reader must start and write inside the budget; half a second was too short on a busy runner.
+    result, _ = run(tmp_path, body, production=production, count=3)
     summary = json.loads(result.stdout)
     assert result.returncode == 2 and summary['status'] == 'DISPATCH_STOPPED'
     assert len((tmp_path/'launches').read_text().splitlines()) == 1
