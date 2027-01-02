@@ -25,6 +25,7 @@ import unicodedata
 import unittest
 from unittest import mock
 import zipfile
+import zlib
 
 # GUARDED_REMOVE_SCRIPT runs the same cases against another copy of the remover.
 SCRIPT = Path(os.environ.get('GUARDED_REMOVE_SCRIPT') or Path(__file__).resolve().parents[1] / 'guarded-remove')
@@ -6690,24 +6691,31 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         proof = self.listed_release(self.repo / prefix)
         return dict(row, listed={prefix: proof['list']}, authority=proof['authority'])
 
-    def old_inventory(self, folder):
-        """A list from before store checks. Fixtures here have only files and directories."""
+    def old_inventory(self, folder, *, accept=None):
+        """A list from before store checks. Include links without following them."""
         entries, folders, endings, largest, times = {}, {}, {}, [], []
         for path in [folder, *sorted(folder.rglob('*'))]:
             rel = path.relative_to(folder).as_posix()
-            times.append(path.stat().st_ctime_ns)
-            data = path.read_bytes() if path.is_file() else b''
-            entries[rel] = dict(type='file' if path.is_file() else 'directory',
-                                size=len(data), sha256=hashlib.sha256(data).hexdigest())
-            if path.is_file():
+            times.append(path.lstat().st_ctime_ns)
+            if path.is_symlink():
+                kind, data = 'link', os.fsencode(os.readlink(path))
+            elif path.is_file():
+                kind, data = 'file', path.read_bytes()
                 largest.append(dict(path=rel, bytes=len(data)))
+            else:
+                kind, data = 'directory', b''
+            entries[rel] = dict(type=kind, size=len(data), sha256=hashlib.sha256(data).hexdigest())
+            if kind != 'directory':
                 for group, key in ((folders, rel.split('/')[0] if '/' in rel else '.'), (endings, path.suffix)):
                     pair = group.setdefault(key, dict(count=0, bytes=0))
                     pair['count'] += 1
                     pair['bytes'] += len(data)
         summary = dict(folders=folders, endings=endings, oldest=min(times), newest=max(times),
                        largest=sorted(largest, key=lambda item: -item['bytes'])[:10])
-        return self.listed_release(folder, dict(path=str(folder), entries=entries, summary=summary))
+        doc = dict(path=str(folder), entries=entries, summary=summary)
+        if accept:
+            doc['accept'] = {accept: entries[accept]['sha256']}
+        return self.listed_release(folder, doc)
 
     def listed_bare(self, borrow):
         folder = self.listed_tree()
@@ -6795,6 +6803,87 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         folder = self.put_tree(self.listed_tree() / 'objs', {
             'ab/' + 'f' * 64: 'cache', 'ab/' + 'f' * 38 + '-d': 'cache',
             'abc/' + 'f' * 38: 'cache', 'data/alternates': 'cache'})
+        result = self.apply_with([self.listed_release(folder)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(folder.exists())
+
+    def test_repair5_linked_stores(self):
+        root = self.listed_tree()
+        for case in ('fanout', 'files', 'pack', 'objects', 'inbound'):
+            with self.subTest(case=case):
+                folder = root / case
+                folder.mkdir()
+                live = self.home / 'scratch-work' / case
+                self.fixture_git('init', '-q', '--template=', live)
+                (live / 'file').write_text('only copy')
+                self.commit_all(live)
+                objects = live / '.git/objects'
+                store = folder / ('objects' if case == 'objects' else 'objs')
+                if case in ('pack', 'inbound'):
+                    self.fixture_git('-C', live, 'repack', '-adq')
+                    self.fixture_git('-C', live, 'prune-packed')
+                    if case == 'inbound':
+                        packs = (objects / 'pack').rename(folder / 'p')
+                        (objects / 'pack').symlink_to(packs)
+                        # Keep Git's lookup names as links alone.
+                        for ext, name in (('pack', 'a.bin'), ('idx', 'b.bin')):
+                            path = next(packs.glob('*.' + ext))
+                            path.rename(packs / name)
+                            path.symlink_to(name)
+                    else:
+                        store.mkdir()
+                        (objects / 'pack').rename(store / 'p')
+                        (store / 'pack').symlink_to('p')
+                else:
+                    objects.rename(store)
+                    if case == 'files':
+                        (store / 'blobs').mkdir()
+                        for i, path in enumerate(sorted(store.glob('??/*'))):
+                            path.rename(store / 'blobs' / f'b{i}')
+                            path.symlink_to(f'../blobs/b{i}')
+                    else:
+                        for i, path in enumerate(sorted(store.glob('??'))):
+                            path.rename(store / f'q{i}')
+                            path.symlink_to(f'q{i}')
+                if case != 'inbound':
+                    self.put_tree(live, {'.git/objects/info/alternates': str(store) + '\n'})
+                self.fixture_git('-C', live, 'cat-file', '-e', 'HEAD^{commit}')
+                before = set(folder.rglob('*'))
+                self.check_renamed_store(folder)
+                self.assertEqual(set(folder.rglob('*')), before)
+                self.fixture_git('-C', live, 'cat-file', '-e', 'HEAD^{commit}')
+
+    def test_repair5_single_files(self):
+        path = self.listed_tree() / 'data.bin'
+        for data in (zlib.compress(b'blob 1\0x'), zlib.compress(b'tree 0\0'), zlib.compress(b'commit 0\0'),
+                     zlib.compress(b'tag 0\0'), b'PACK\0\0\0\2', b'PACK\0\0\0\3', b'\xfftOc', b'MIDX'):
+            path.write_bytes(data)
+            self.check_renamed_store(path)
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_repair5_clone(self):
+        row = self.review_clone()
+        folder = self.repo / 'dist'
+        folder.mkdir()
+        for data in (zlib.compress(b'blob 1\0x'), b'PACK\0\0\0\2'):
+            with self.subTest(data=data):
+                (folder / 'data.bin').write_bytes(data)
+                proof = self.old_inventory(folder)
+                entry = dict(row, listed={'dist': proof['list']}, authority=proof['authority'])
+                self.assert_refused(entry, 'Git store file')
+                self.assertTrue((folder / 'data.bin').exists())
+                self.assertIn('Git store file', self.list_fixture(folder, code=2))
+
+    def test_repair5_accept(self):
+        folder = self.listed_tree()
+        (folder / 'example.js').write_bytes(b'PACK\0\0\0\2 ghp_' + b'x' * 24)
+        self.assert_refused(self.old_inventory(folder, accept='example.js'), 'Git store file')
+
+    def test_repair5_twins(self):
+        folder = self.listed_tree()
+        for i, data in enumerate((zlib.compress(b'ordinary'), zlib.compress(b'blob of text'),
+                                  b'\x78\x9c\xff', b'PACK lunch', b'', b'x')):
+            (folder / str(i)).write_bytes(data)
         result = self.apply_with([self.listed_release(folder)])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(folder.exists())
