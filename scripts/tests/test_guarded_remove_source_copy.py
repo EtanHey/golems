@@ -1,4 +1,4 @@
-"""guarded-remove kind source-copy: a folder of files unpacked from known commits.
+"""guarded-remove kinds source-copy and identical-copy: folders with a surviving copy.
 
 Fixture-only: every repository is synthetic and lives under a temporary home. Git is real. GUARDED_REMOVE_SCRIPT runs
 the same cases against another copy of the remover (the base copy for fail-first, broken copies for the mutation run).
@@ -27,7 +27,7 @@ FIRST = {'.gitignore': '/.build.noindex/\n', 'src/app.py': 'one\n', 'src/Upper.p
 
 
 @unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+ (fd-bound removal)')
-class SourceCopyTests(unittest.TestCase):
+class CopyFixture(unittest.TestCase):
     stub = fixtures.GuardedRemoveTests.stub
     child_env = fixtures.GuardedRemoveTests.child_env
     command_row = staticmethod(fixtures.GuardedRemoveTests.command_row)
@@ -39,19 +39,6 @@ class SourceCopyTests(unittest.TestCase):
     receipts = fixtures.GuardedRemoveTests.receipts
     unused_hook = fixtures.GuardedRemoveTests.unused_hook
     tearDown = fixtures.GuardedRemoveTests.tearDown
-
-    def setUp(self):
-        fixtures.GuardedRemoveTests.setUp(self)
-        self.repo = self.home / 'work/project'
-        self.repo.mkdir(parents=True)
-        self.git('init', '-q')
-        self.put(self.repo, FIRST)
-        (self.repo / 'latest').symlink_to('src/app.py')
-        self.first = self.commit()
-        self.put(self.repo, {'src/app.py': 'two\n', 'src/new.py': 'new\n'})
-        self.second = self.commit()
-        self.git('update-ref', 'refs/remotes/origin/main', self.second)
-        self.copy = self.unpack('run/old', self.first)
 
     def git(self, *args):
         done = subprocess.run(['git', '-C', str(self.repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com',
@@ -107,6 +94,21 @@ class SourceCopyTests(unittest.TestCase):
         result = self.apply_with([row or self.row()], **options)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(needle, result.stderr)
+
+
+class SourceCopyTests(CopyFixture):
+    def setUp(self):
+        fixtures.GuardedRemoveTests.setUp(self)
+        self.repo = self.home / 'work/project'
+        self.repo.mkdir(parents=True)
+        self.git('init', '-q')
+        self.put(self.repo, FIRST)
+        (self.repo / 'latest').symlink_to('src/app.py')
+        self.first = self.commit()
+        self.put(self.repo, {'src/app.py': 'two\n', 'src/new.py': 'new\n'})
+        self.second = self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', self.second)
+        self.copy = self.unpack('run/old', self.first)
 
     # ------------------------------------------------------------ accepted
     def test_one_commit(self):
@@ -528,6 +530,370 @@ class SourceCopyTests(unittest.TestCase):
         self.stopped_apply('fixture stop', row, patches=(mock.patch.object(os, 'unlink', stop),))
         self.assertFalse((copy / 'src/Upper.py').exists())
         self.removed(row)
+
+
+class IdenticalCopyTests(CopyFixture):
+    def setUp(self):
+        fixtures.GuardedRemoveTests.setUp(self)
+        self.repo = self.home / 'work/project'
+        self.repo.mkdir(parents=True)
+        self.git('init', '-q')
+        self.copy = self.repo / 'docs.local/old'
+        self.kept = self.repo / 'docs.local/current'
+        self.put(self.repo, {'.gitignore': '/docs.local/\n/.build.noindex/\n'})
+        self.put(self.copy, {'item': 'same'})
+        self.put(self.kept, {'nested/other': 'same'})
+
+    def row(self, path=None, kept=None, **extra):
+        return dict(kind='identical-copy', path=str(path or self.copy), kept=str(kept or self.kept),
+                    reason='fixture', authority='test ruling', **extra)
+
+    def test_proven_and_receipts(self):
+        self.put(self.copy, dict.fromkeys(LISTED, 'same'))
+        self.removed()
+        self.assertEqual((self.kept / 'nested/other').read_text(), 'same')
+        for receipt in self.receipts():
+            self.assertEqual((receipt['kept'], receipt['saved_to'], receipt['kept_files'], receipt['saved_files']),
+                             (str(self.kept), None, 1 + len(LISTED), 0))
+        self.copy = self.repo / '.build.noindex/second'
+        self.copy.mkdir(parents=True)
+        self.removed()
+
+    def test_unproven(self):
+        self.put(self.copy, {'item': 'sAme'})
+        self.refused('1 unproven file: item')
+        self.put(self.copy, {f'x{i}': 'extra' for i in range(6)})
+        self.refused('7 unproven files: item, x0, x1, x2, x3 (+2 more)')
+
+    def test_saved_path_and_bytes(self):
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        self.put(self.copy, {'dir/data.txt': 'edit'})
+        self.put(saved, {'elsewhere': 'edit'})
+        self.refused('1 unproven file: dir/data.txt', row)
+        self.put(saved, {'dir/data.txt': 'edIt'})
+        self.refused('1 unproven file: dir/data.txt', row)
+        self.put(saved, {'dir/data.txt': 'edit'})
+        self.removed(row)
+        done = self.receipts()[-1]
+        self.assertEqual((done['saved_to'], done['kept_files'], done['saved_files']), (str(saved), 1, 1))
+        self.assertEqual((saved / 'dir/data.txt').read_text(), 'edit')
+
+    def test_saved_listed_names(self):
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        for folder in (self.copy, saved):
+            self.put(folder, {'token_store.py': 'code', 'data/seed.db': 'data'})
+        self.refused('contains database (data/seed.db)', row)
+        self.put(self.kept, {'seed': 'data'})
+        self.refused('contains secret (token_store.py)', row)
+        self.put(self.kept, {'source': 'code'})
+        self.removed(row)
+        done = self.receipts()[-1]
+        self.assertEqual((done['kept_files'], done['saved_files']), (3, 0))
+
+    def test_saved_unique_size(self):
+        saved = self.saved()
+        for folder in (self.copy, saved):
+            self.put(folder, {'notes': 'longer than the kept file'})
+        self.removed(self.row(saved_to=str(saved)))
+        self.assertEqual(self.receipts()[-1]['saved_files'], 1)
+
+    def test_links(self):
+        (self.copy / 'link').symlink_to('../missing')
+        (self.kept / 'different').symlink_to('../missing')
+        self.refused('1 unproven file: link')
+        link = self.kept / 'link'
+        link.symlink_to('missing')
+        self.refused('1 unproven file: link')
+        link.unlink()
+        link.symlink_to('../missing')
+        self.removed()
+        self.assertEqual(os.readlink(link), '../missing')
+
+    def test_saved_link_and_no_follow(self):
+        saved = self.saved()
+        row = self.row(saved_to=str(saved))
+        (self.copy / 'link').symlink_to('item')
+        (saved / 'link').symlink_to('item')
+        self.put(self.copy, {'data': 'mine'})
+        self.put(saved, {'other': 'mine'})
+        (saved / 'data').symlink_to('other')
+        self.refused('1 unproven file: data', row)
+        (saved / 'data').unlink()
+        self.put(saved, {'data': 'mine'})
+        self.removed(row)
+        self.assertEqual(self.receipts()[-1]['saved_files'], 2)
+
+    def test_hard_link(self):
+        os.link(self.copy / 'item', self.kept / 'alias')
+        self.refused('item has a second hard link')
+
+    def test_proving_inode(self):
+        # Move the proof into the target after indexing. The link count is still one.
+        index = self.module.kept_index
+
+        def move(*args):
+            result = index(*args)
+            (self.kept / 'nested/other').replace(self.copy / 'item')
+            return result
+
+        with mock.patch.object(self.module, 'kept_index', move):
+            self.refused('proof of item is the same inode')
+
+    def test_saved_overlap(self):
+        # As in test_saved_to_place, isolate the path check from the temporary home check.
+        with mock.patch.object(self.module, 'overlaps_by_identity', return_value=False):
+            self.refused('saved_to overlaps a manifest target', self.row(saved_to=str(self.copy)))
+        alternate = self.repo / 'docs.local/third'
+        alternate.mkdir()
+        rows = [self.row(saved_to=str(alternate)), self.row(path=alternate)]
+        result = self.run_tool(rows)
+        self.assertEqual(result.stdout.count('manifest conflict:'), 2, result.stdout)
+
+    def test_places(self):
+        for path in (self.copy.parent, self.repo / '.build.noindex', self.repo / 'sub/docs.local/old',
+                     self.repo / '.build/copy', self.repo / 'docs.local/dir/old'):
+            path.mkdir(parents=True, exist_ok=True)
+            with self.subTest(path=path):
+                self.refused('at the top of its Git checkout', self.row(path=path))
+
+    def test_kept_overlap(self):
+        inside = self.copy / 'inside'
+        inside.mkdir()
+        for path in (inside, self.copy, self.copy.parent):
+            with self.subTest(path=path):
+                self.refused('kept overlaps', self.row(kept=path))
+
+    def test_manifest_conflict(self):
+        alternate = self.repo / 'docs.local/third'
+        alternate.mkdir()
+        for proof in (self.kept, self.kept / 'nested'):
+            with self.subTest(proof=proof):
+                result = self.run_tool([self.row(kept=proof), self.row(path=self.kept, kept=alternate)])
+                self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+                self.assertEqual(result.stdout.count('manifest conflict:'), 2)
+                self.assertIn('kept', result.stdout)
+
+    def test_kept_git_component(self):
+        kept = self.kept / '.git/files'
+        self.put(kept, {'other': 'same'})
+        self.refused('kept must be below', self.row(kept=kept))
+
+    def test_session_ancestor(self):
+        repo = self.repo.rename(self.repo.with_name('sessions'))
+        self.put(repo / 'docs.local/old', {'log.jsonl': 'same'})
+        self.refused('contains session history (log.jsonl)',
+                     self.row(path=repo / 'docs.local/old', kept=repo / 'docs.local/current'))
+
+    def test_kept_place(self):
+        alias = self.kept.parent / 'alias'
+        alias.symlink_to(self.kept)
+        self.refused('symlink', self.row(kept=alias))
+        self.refused('same checkout', self.row(kept=self.repo / 'work'))
+        self.git('init', '-q', self.kept / 'nested')
+        sub = self.kept / 'nested/files'
+        sub.mkdir()
+        self.refused('same checkout', self.row(kept=sub))
+        self.refused('kept must be an absolute', self.row(kept='relative'))
+
+    def test_git(self):
+        ignore = self.repo / '.gitignore'
+        ignore.write_text('item\n')
+        self.refused('Git does not ignore this copy')
+        ignore.write_text('')
+        self.git('add', self.copy / 'item')
+        ignore.write_text('/docs.local/\n')
+        self.refused('Git tracks content here')
+
+    def test_metadata(self):
+        self.put(self.copy, {'dir/.git': 'same'})
+        self.refused('contains Git metadata')
+
+    def test_busy(self):
+        self.stub('lsof', 'echo reader; exit 0')
+        self.refused('busy: a process has a file open')
+
+    def test_running(self):
+        self.ps.communicate.return_value = (self.command_row(81, 1, f'tool {self.copy}/item'), None)
+        self.refused('identical-copy: process 81 names the target')
+
+    def test_names(self):
+        for folder in (self.copy, self.kept):
+            with self.subTest(folder=folder):
+                denied = folder.rename(folder.with_name('backup'))
+                try:
+                    row = self.row(path=denied) if folder == self.copy else self.row(kept=denied)
+                    self.refused('backup deny list', row)
+                finally:
+                    denied.rename(folder)
+        self.put(self.copy, {'sessions/log.jsonl': 'same'})
+        self.refused('contains session history (sessions/log.jsonl)')
+
+    def test_attribute(self):
+        with mock.patch.object(self.module, 'attribute_names', return_value=['com.example.note']):
+            self.refused("identical-copy: extended attribute 'com.example.note' (.)")
+
+    def test_caps(self):
+        (self.copy / 'item').unlink()  # Only kept exceeds the caps.
+        for cap, message in [('MAX_IDENTICAL_ENTRIES', 'entry limit'), ('MAX_IDENTICAL_BYTES', 'size limit')]:
+            with self.subTest(cap=cap), mock.patch.object(self.module, cap, 0):
+                self.refused(message)
+
+    def test_shared_index(self):
+        second = self.repo / 'docs.local/second'
+        self.put(second, {'two': 'same'})
+        read = self.module.copy_sha256
+        hits = []
+
+        def count(fd, name, info):
+            if name == 'other':
+                hits.append(name)
+            return read(fd, name, info)
+
+        with mock.patch.object(self.module, 'copy_sha256', count):
+            result = self.apply_with([self.row(), self.row(path=second)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(hits, ['other', 'other'])  # once in preview, once across both phases of apply
+
+    def test_target_caps(self):
+        self.put(self.copy, {'two': 'same', 'three': 'same'})
+        for cap, limit, message in [('MAX_IDENTICAL_ENTRIES', 2, 'entry limit'), ('MAX_IDENTICAL_BYTES', 7, 'size limit')]:
+            with self.subTest(cap=cap), mock.patch.object(self.module, cap, limit):
+                self.refused(message)
+
+    def test_size_before_hash(self):
+        self.put(self.copy, {'item': 'different length'})
+        read = self.module.copy_sha256
+        with mock.patch.object(self.module, 'copy_sha256', wraps=read) as digest:
+            self.refused('1 unproven file: item')
+        self.assertNotIn('item', [call.args[1] for call in digest.call_args_list])
+
+    def test_stale_index(self):
+        proof = self.kept / 'nested/other'
+        result = self.run_tool([self.row()], patches=(self.unused_hook(1, proof.unlink),))
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout)
+        self.assertIn('proof of item', result.stdout)
+
+    def test_target_changes_during_last_stat(self):
+        self.put(self.copy, {'first': 'same'})
+        real = os.stat
+
+        def stat(name, **kwargs):
+            info = real(name, **kwargs)
+            if name == 'other' and not (self.copy / 'first').exists():
+                (self.copy / 'item').write_text('new bytes')
+            return info
+
+        self.stopped_apply('item is not the entry', patches=(mock.patch.object(os, 'stat', stat),))
+        self.assertEqual((self.copy / 'item').read_text(), 'new bytes')
+
+    def test_proof_replaced_since_preview(self):
+        preview = self.run_tool([self.row()])
+        proof = self.kept / 'nested/other'
+        proof.rename(self.kept / 'old')
+        proof.write_text('same')
+        result = self.run_tool([self.row()], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree changed since the preview', result.stderr)
+        self.assertTrue((self.copy / 'item').exists())
+
+    def test_nested_target_in_proof(self):
+        kept = self.repo / '.build.noindex/current'
+        self.put(kept, {'nested/item': 'same'})
+        other = dict(kind='source-copy', path=str(kept / 'nested'), commits=['0' * 40],
+                     reason='fixture', authority='fixture')
+        result = self.run_tool([self.row(kept=kept), other])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertEqual(result.stdout.count('manifest conflict:'), 2)
+
+    def test_protected_root(self):
+        self.refused('protected root', self.row(path=self.home / '.config/project/docs.local/old'))
+
+    def test_git_in_outer_checkout(self):
+        outer = self.repo.parent
+        self.git('init', '-q', outer)
+        self.git('-C', outer, 'update-index', '--add', '--cacheinfo', '100644', '1' * 40,
+                 'project/docs.local/old/item')
+        self.refused('Git tracks content here')
+
+    def test_special_file(self):
+        os.mkfifo(self.copy / 'pipe')
+        self.refused('pipe is a special file')
+
+    def changed_device(self, entry):
+        walk = self.module.walk_fd
+
+        def changed_device(fd):
+            for rel, info, parent, name in walk(fd):
+                if rel == entry:
+                    fields = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
+                    info = types.SimpleNamespace(**dict(fields, st_dev=info.st_dev + 1))
+                yield rel, info, parent, name
+
+        return mock.patch.object(self.module, 'walk_fd', changed_device)
+
+    def test_single_device(self):
+        with self.changed_device('item'):
+            self.refused('mount point')
+
+    def test_kept_mount(self):
+        with self.changed_device('nested'):
+            self.refused('mount point in kept (nested)')
+
+    def test_proof_race_and_resume(self):
+        real = os.unlink
+        proof = self.kept / 'nested/other'
+        for change in ('gone', 'rewrite', 'parent symlink', 'replace', 'target', 'saved', 'link'):
+            saved = self.saved()
+            row = self.row(saved_to=str(saved))
+            self.put(self.copy, {'first': 'same', 'item': 'same', 'later': 'same'})
+            if change == 'saved':
+                for root in (self.copy, saved):
+                    self.put(root, {'item': 'edit'})
+            if change == 'link':
+                for root in (self.copy, self.kept):
+                    (root / 'item').unlink(missing_ok=True)
+                    (root / 'item').symlink_to('missing')
+
+            def unlink(name, **kwargs):
+                real(name, **kwargs)
+                if name != 'first':
+                    return
+                if change == 'parent symlink':
+                    proof.parent.rename(self.kept / 'moved')
+                    proof.parent.symlink_to('moved')
+                elif change == 'link':
+                    real(self.kept / 'item')
+                elif change == 'saved':
+                    real(saved / 'item')
+                elif change in ('gone', 'replace'):
+                    real(proof)
+                    if change == 'replace':
+                        proof.write_text('same')
+                else:
+                    path = self.copy / 'item' if change == 'target' else proof
+                    before = path.stat()
+                    path.write_text('sAme')
+                    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+            with self.subTest(change=change):
+                self.stopped_apply('item is not the entry' if change == 'target' else 'proof of item', row,
+                                   patches=(mock.patch.object(os, 'unlink', unlink),))
+                self.assertFalse((self.copy / 'first').exists())
+                self.assertTrue(os.path.lexists(self.copy / 'item'))
+                self.assertTrue((self.copy / 'later').exists())
+                if change == 'parent symlink':
+                    proof.parent.unlink()
+                    (self.kept / 'moved').rename(proof.parent)
+                if change == 'link':
+                    (self.kept / 'item').symlink_to('missing')
+                elif change == 'saved':
+                    self.put(saved, {'item': 'edit'})
+                else:
+                    proof.write_text('same')
+                    (self.copy / 'item').write_text('same')
+                self.removed(row)
 
 
 if __name__ == '__main__':
