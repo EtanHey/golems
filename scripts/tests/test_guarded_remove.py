@@ -6953,7 +6953,11 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                     pair = group.setdefault(key, dict(count=0, bytes=0))
                     pair['count'] += 1
                     pair['bytes'] += len(data)
-        summary = dict(folders=folders, endings=endings, oldest=min(times), newest=max(times),
+        stats = [path.lstat() for path in (folder, *folder.rglob('*'))]
+        logical = sum(info.st_size for info in stats if not stat.S_ISDIR(info.st_mode))
+        allocated = sum({(info.st_dev, info.st_ino): info.st_blocks * 512 for info in stats}.values())
+        summary = dict(logical_bytes=logical, allocated_bytes=allocated,
+                       folders=folders, endings=endings, oldest=min(times), newest=max(times),
                        largest=sorted(largest, key=lambda item: -item['bytes'])[:10])
         doc = dict(path=str(folder), entries=entries, summary=summary)
         if accept:
