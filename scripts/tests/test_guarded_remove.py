@@ -7499,6 +7499,87 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 1)
         self.assertEqual((self.saved / 'file').read_text(), 'edited')
 
+    def test_places_exact(self):
+        for root in ('.cursor', '.cmux', '.cache/cmux', '.config/cmux', '.local/share/cursor-agent',
+                     'Library/Application Support/Cursor', 'Library/Application Support/cmux',
+                     '.local/state/terminal-mac-tmac-m4', '.vlv', 'vl-ship', 'vl-int', 'brainlayer-1579-deploy',
+                     '.build.noindex', 'scratch', 'conductor', '.cache/voicelayer-bakeoff', '.cache/t3speak',
+                     '.golems/backups', '.golems/archive', '.golems/m1-sync', '.codex/operations',
+                     '.config/cmux-m-01a', '.config/cmux-c-bA', '.config/cmux-instance-0'):
+            with self.subTest(root=root):
+                folder = self.put_tree(self.home / root, {'run/out': 'hello'})
+                self.eligible(self.listed_release(folder / 'run/out'))
+                result = self.apply_with([self.listed_release(folder)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(folder.exists())
+
+    def test_places_boundaries(self):
+        for root in ('scratCh', 'scratch2', '.config/cmux-m-', '.config/cmux-c-x',
+                     '.config/cmux-instance-01-2', '.config/other/cmux-m-a', '.codex/operations2'):
+            with self.subTest(root=root):
+                folder = self.put_tree(self.home / root, {'run/out': 'hello'})
+                result = self.run_tool([self.entry(folder / 'run', 'listed-output',
+                                                   list=str(self.home / 'list'), authority='"ok"')])
+                self.assertEqual(self.verdicts(result), ['REFUSED'])
+                self.assertNotIn('list file', result.stdout)
+        (self.home / '.cursor').symlink_to(self.home / 'scratch2')
+        self.assertIn('symlink', self.list_fixture(self.home / '.cursor/run', code=2))
+        root = self.home / '.cmux'
+        root.write_text('not a folder')
+        self.assertIn('folder', self.list_fixture(root, code=2))
+
+    def test_places_checkout(self):
+        folder = self.put_tree(self.home / 'scratch', {'run/out': 'hello'})
+        row = self.listed_release(folder / 'run')
+        self.eligible(row)
+        self.fixture_git('init', '-q', folder)
+        (folder / '.gitignore').write_text('/run/\n')
+        self.assert_refused(row, 'Git')
+        self.assertIn('Git', self.list_fixture(folder, code=2))
+
+    def test_places_docs(self):
+        folder = self.listed_tree('docs.local') / 'backup'
+        row = self.listed_release(folder)
+        self.assert_refused(row, 'notes')
+        self.assert_refused(dict(row, authority=row['authority'] + ' "notes"'), 'notes')
+        row['authority'] = row['authority'].replace('release', 'release notes')
+        self.eligible(row)
+        self.assert_refused(self.listed_release(folder.parent), 'below')
+        for area in ('huddle', 'SeCrEtS', 'dashboards', 'collab', 'handoffs', 'answers', 'other/SECRETS'):
+            other = self.put_tree(self.repo / 'docs.local' / area / 'run', {'data': 'hi'})
+            blocked = self.listed_release(other)
+            blocked['authority'] = blocked['authority'].replace('release', 'release notes')
+            self.assert_refused(blocked, 'protected')
+        (self.repo / '.gitignore').write_text('/docs.local/run/backup/\n')
+        self.assert_refused(row, 'ignore')
+        (self.repo / '.gitignore').write_text('/docs.local/\n')
+        self.fixture_git('-C', self.repo, 'add', '-f', folder)
+        self.assert_refused(row, 'tracks')
+
+    def test_places_sparse(self):
+        folder = self.home / 'scratch'
+        folder.mkdir()
+        path = folder / 'disk.img'
+        with path.open('wb') as stream:
+            stream.truncate(30 << 30)
+        doc = self.list_fixture(path)
+        self.assertEqual(doc['summary']['logical_bytes'], 30 << 30)
+        self.assertEqual(doc['summary']['allocated_bytes'], path.stat().st_blocks * 512)
+        with path.open('wb') as stream:
+            stream.truncate((64 << 30) + 1)
+        self.assertIn('limit', self.list_fixture(path, code=2))
+        with mock.patch.object(self.module, 'MAX_LISTED_BYTES', 2):
+            self.assertIn('limit', self.list_fixture(self.listed_tree(), code=2))
+
+    def test_places_drift(self):
+        folder = self.put_tree(self.home / 'scratch', {'run/out': 'hello'})
+        row = self.listed_release(folder)
+        preview = self.eligible(row)
+        (folder / 'run/out').write_text('other')
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual((folder / 'run/out').read_text(), 'other')
+
     def test_listed_summary_and_remove(self):
         folder = self.listed_tree()
         outside = self.home / 'outside'

@@ -63,7 +63,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # Capture identities before reading even the first list. A source edit can compile to identical code.
 SCRIPT_START = Path(__file__).stat()
 PUBLISHED_LIST = 'lib/published-package-files.txt'
-INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/ruled-folders.txt',
+INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/listed-places.txt',
+               'lib/ruled-folders.txt',
                'lib/store-work-copies.txt', 'lib/retired-checkouts.txt', 'lib/kept-models.txt', PUBLISHED_LIST,
                'drive/raw-metadata.mjs', 'drive/verify-ledger.mjs', 'drive/lint-name.mjs',
                'stalker/stalker-drive-archive.mjs')
@@ -1382,6 +1383,18 @@ def require_listed_path(kind, relative, listed):
         raise Refused(f'{kind}: path is not on scripts/lib/{listed.name}')
 
 
+def listed_home_root(rel):
+    """The exact folder prefix and whether it gets the larger inventory limit."""
+    for name in listed_lines(SCRIPT_DIR / 'lib/listed-places.txt'):
+        if name and rel.is_relative_to(name):
+            return Path(name), True
+    parts = rel.parts
+    if (len(parts) >= 2 and parts[0] == '.config'
+            and re.fullmatch(r'cmux-(?:m|c|instance)-[0-9a-fA-F]+', parts[1])):
+        return Path(*parts[:2]), False
+    return None, False
+
+
 def validate_entry(entry, home, *, inventory_only=False):
     """Return the normalized entry or raise Refused. No filesystem access."""
     if not isinstance(entry, dict):
@@ -1446,7 +1459,8 @@ def validate_entry(entry, home, *, inventory_only=False):
         rel = target.relative_to(home)
     except ValueError:
         raise Refused('path is outside the home') from None
-    if len(rel.parts) < 2:
+    listed_root = listed_home_root(rel)[0] if kind == 'listed-output' else None
+    if len(rel.parts) < 2 and not listed_root:
         raise Refused('path is the home itself or a top-level home directory')
     if any(fold(part) == '.git' for part in target.parts):
         raise Refused('path is inside Git metadata (.git)')
@@ -1461,6 +1475,8 @@ def validate_entry(entry, home, *, inventory_only=False):
         review_t3 = rel.parts[:-1] == ('.t3', 'worktrees', kept.name)
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
+            if listed_root:
+                continue
             if root == '.t3' and review_t3:
                 continue
             if root == '.t3' and in_t3_worktrees(rel):
@@ -7095,7 +7111,7 @@ def read_list_bytes(path):
         os.close(fd)
 
 
-def read_owner_list(path, target, entry, entries):
+def read_owner_list(path, target, entry, entries, *, notes=False):
     try:
         separate_proof_folder(Path(path), entries, 'list file')
         raw = read_list_bytes(path)
@@ -7104,6 +7120,10 @@ def read_owner_list(path, target, entry, entries):
         releases = [q for q in quotes if re.search(r'(?<!\w)' + digest + r'(?!\w)', q)]
         if not releases:
             raise Refused('owner quotation must contain the full list SHA-256')
+        if notes:
+            releases = [q for q in releases if re.search(r'\bnotes\b', q, re.I)]
+            if not releases:
+                raise Refused('owner quotation with the list SHA-256 must say notes')
         if any((target == Path(entry['path']) or (Path(entry['path']) / p).is_relative_to(target))
                for p in entry.get('media', [])) and not any(re.search(r'\brecordings\b', q, re.I) for q in releases):
             raise Refused('owner quotation with the list SHA-256 must say recordings')
@@ -7339,7 +7359,8 @@ def check_listed_store(fd, name, kind, where):
         raise Refused(f'listed: Git store file ({where})')
 
 
-def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None):
+def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None,
+              extended=False, notes=False):
     """One no-follow walk for both --list and verification. Never trust list paths for opens."""
     rows, keys, ids, inodes = {}, {}, {}, {}
     folders, endings, largest, times = {}, {}, [], []
@@ -7353,6 +7374,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
             raise Refused(f'listed entry limit exceeded ({where})')
         if fold(name) == '.git':
             raise Refused(f'listed: Git metadata ({where})')
+        if notes and fold(name) in PROTECTED_NOTES:
+            raise Refused(f'listed: protected notes ({where})')
         check_listed_store(fd, name, kind, where)
         if (info.st_uid != os.getuid() or info.st_dev != bound.info.st_dev
                 or (kind not in ENTRY_TYPES and kind != stat.S_IFSOCK)):
@@ -7362,7 +7385,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
         times.append(info.st_ctime_ns)
         size = 0 if kind in (_DIR, stat.S_IFSOCK) else info.st_size
         logical += size
-        if logical > MAX_LISTED_BYTES:
+        if logical > (64 * 1024 ** 3 if extended else MAX_LISTED_BYTES):
             raise Refused(f'listed size limit exceeded ({where})')
         if scan:
             key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
@@ -7431,7 +7454,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
     for where, remaining in inodes.values():
         if remaining:
             raise Refused(f'listed: hard link outside this list ({where})')
-    summary = dict(folders=folders, endings=endings, largest=sorted(largest, key=lambda item: -item['bytes'])[:10],
+    summary = dict(logical_bytes=logical, allocated_bytes=allocated, folders=folders, endings=endings,
+                   largest=sorted(largest, key=lambda item: -item['bytes'])[:10],
                    oldest=min(times), newest=max(times))
     if scan:
         if missing := expected['entries'].keys() - rows.keys():
@@ -7446,7 +7470,10 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
 def list_output(path, home):
     target = validate_entry(dict(kind='listed-output', path=path), home, inventory_only=True)
     with check_path(target, home, listed=True) as bound:
-        doc, keys, _, _ = inventory(bound)
+        root, extended = listed_home_root(target.relative_to(home))
+        if root and target == home / root and not stat.S_ISDIR(bound.info.st_mode):
+            raise Refused('listed-output: the listed place must be a folder')
+        doc, keys, _, _ = inventory(bound, extended=extended)
         confirm_root(bound)
         if keys != entry_keys(bound):
             raise Refused(f'listed: changed while listing {target}')
@@ -7467,19 +7494,36 @@ def recheck_lists(home, hashes, pages):
             raise Refused(f'list file {path}: {error}') from None
 
 
-def listed_place(target, is_file):
+PROTECTED_NOTES = {'huddle', 'secrets', 'dashboards', 'collab', 'handoffs', 'answers'}
+
+
+def listed_place(target, is_file, home):
+    root, extended = listed_home_root(target.relative_to(home))
+    if root:
+        if is_file and target == home / root:
+            raise Refused('listed-output: the listed place must be a folder')
+        outside_every_repo(target.parent if is_file else target, role='listed-output target')
+        return home / root, False, extended
+
     top, tracked = tracked_inside(target, committed=True)
-    if top is None or inside_archive(top) or not any(target.parent.is_relative_to(top / p) for p in LISTED_PARENTS):
-        raise Refused(f'listed-output: expected output below a top-level build or test folder ({target})')
+    parts = target.relative_to(top).parts if top else ()
+    notes = len(parts) >= 3 and parts[0] == 'docs.local'
+    if not top or inside_archive(top) or not (notes or (len(parts) >= 2 and parts[0] in LISTED_PARENTS)):
+        raise Refused(f'listed-output: expected output below a top-level build, test or notes folder ({target})')
     if tracked:
         raise Refused(f'listed-output: Git tracks {target / tracked[0]}')
+    if notes:
+        if any(fold(part) in PROTECTED_NOTES for part in parts[1:]):
+            raise Refused(f'listed-output: protected notes ({target})')
+        if ask_git(top, 'check-ignore', '--no-index', '-q', '--', './docs.local/', codes=(0, 1)).returncode:
+            raise Refused(f'listed-output: Git does not ignore docs.local ({target})')
     if is_file:
         rel = target.relative_to(top).as_posix()
         if ask_git(top, 'check-ignore', '-q', '--', './' + rel, codes=(0, 1)).returncode:
             raise Refused(f'listed-output: Git does not ignore {target}')
     else:
         ignored_output(top, target, str(target))
-    return top
+    return top, notes, False
 
 
 @contextmanager
@@ -7490,11 +7534,12 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         if plan is None:
             require_bound_as_checked(bound, idents, index)
         single = stat.S_ISREG(bound.info.st_mode)
-        top = listed_place(target, single)
-        doc, digest = read_owner_list(entry['list'], target, entry, entries)
+        top, notes, extended = listed_place(target, single, home)
+        doc, digest = read_owner_list(entry['list'], target, entry, entries, notes=notes)
         hashes = result['list_sha256'] = {entry['list']: digest}
         media = set(entry.get('media', []))
-        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media)
+        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media,
+                                       extended=extended, notes=notes)
         if media:
             raise Refused(f'listed: unnecessary media entry ({min(media)})')
         if large:
@@ -7512,7 +7557,7 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         unused(target)
         check_socket_names(target, keys)
     with check_path(target, home, listed=True) as bound:
-        if listed_place(target, single) != top:
+        if listed_place(target, single, home) != (top, notes, extended):
             raise Refused(f'listed-output: enclosing checkout changed ({target})')
         recheck_lists(home, hashes, pages)
         check_no_process(target, 'listed output')
