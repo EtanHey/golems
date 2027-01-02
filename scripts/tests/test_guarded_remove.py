@@ -5097,6 +5097,56 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('config', '--add', 'remote.origin.url', self.origin)
         self.assert_refused(entry, 'one origin URL')
 
+    def test_review_clone_other_origin_push(self):
+        entry = self.review_clone()
+        self.repo_git('config', 'remote.origin.pushurl', 'git@github.com:Another/sample.git')
+        self.assert_refused(entry, 'origin')
+
+    def test_review_clone_keeper_only_head(self):
+        entry = self.review_clone()
+        # The clone can see this commit via the alternate, but the server cannot.
+        self.repo_git('-C', str(self.peer), '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                      'commit', '--allow-empty', '-m', 'trial')
+        oid = self.repo_git('-C', str(self.peer), 'rev-parse', 'HEAD').decode().strip()
+        self.repo_git('checkout', '--detach', oid)
+        self.assert_refused(dict(entry, reflog_only=1), 'HEAD is not proven')
+
+    def test_review_clone_invalid_target(self):
+        entry = self.review_clone(build=None)
+        build = self.peer / 'dist'
+        build.mkdir()
+        bundle = str(build / 'history.bundle')
+        self.repo_git('bundle', 'create', bundle, '--all')
+        entry.update(bundles=[bundle])
+        for path in (self.peer, self.peer.parent, build):
+            other = self.entry(path, 'cache', unknown=True)
+            result = self.run_tool([entry, other])
+            self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+            self.assertIn('manifest target', result.stdout)
+
+    def test_review_clone_final_keeper(self):
+        entry = self.review_clone(build=None)
+
+        def change_origin():
+            self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'git@github.com:Other/sample.git')
+
+        result = self.apply_with([entry], patches=[self.unused_hook(3, change_origin)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('different origin', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_review_clone_unreadable_metadata(self):
+        entry = self.review_clone()
+        original = self.module.check_checkout_config
+
+        def unreadable(repo, **kwargs):
+            if repo == self.repo:
+                raise PermissionError('unreadable clone config')
+            return original(repo, **kwargs)
+
+        with mock.patch.object(self.module, 'check_checkout_config', unreadable):
+            self.assert_refused(entry, 'PermissionError')
+
     def test_review_clone_alternates(self):
         entry = self.review_clone()
         for line in (str(self.remote / 'objects'), '"unresolved"', str(self.peer / '.git')):
