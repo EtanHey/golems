@@ -49,15 +49,14 @@ public struct EnvFile {
         guard unapproved.isEmpty else { throw PickerError.exists(unapproved) }
         var after = before
         for old in found.reversed() {
-            if let value = values[old.name] { after.replaceSubrange(old.value, with: Self.quote(value).utf8) }
+            if let value = values[old.name] { after.replaceSubrange(old.value, with: Self.quote(value)) }
         }
         if let last = after.last, last != 10 { after.append(10) }
         for (key, value) in values.sorted(by: { $0.key < $1.key }) where !found.contains(where: { $0.name == key }) {
-            after += Array("\(key)=\(Self.quote(value))\n".utf8)
+            after += Array("\(key)=".utf8) + Self.quote(value) + [10]
         }
         guard fchmod(directory, 0o700) == 0 else { throw PickerError.failed("could not make the destination private") }
-        let temporary = ".\(name).picker-tmp"
-        unlinkat(directory, temporary, 0) // Left by a crash. Holding the lock, no picker is using it.
+        let temporary = ".\(name).\(UUID().uuidString)"
         let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw PickerError.failed("could not write the destination file") }
         defer { close(fd) }
@@ -81,7 +80,8 @@ public struct EnvFile {
         }
         var directory = folder
         while !directory.isEmpty {
-            if lstat(directory + "/.git", &info) == 0 { throw PickerError.failed("destination is inside a git repository") }
+            let bare = lstat(directory + "/HEAD", &info) == 0 && lstat(directory + "/objects", &info) == 0
+            if bare || lstat(directory + "/.git", &info) == 0 { throw PickerError.failed("destination is inside a git repository") }
             directory = String(directory[..<(directory.lastIndex(of: "/") ?? directory.startIndex)])
         }
     }
@@ -112,20 +112,26 @@ public struct EnvFile {
         return true
     }
 
-    static func quote(_ value: String) -> String {
-        value.range(of: "^[A-Za-z0-9_./:@%+=,-]+\\z", options: .regularExpression) != nil
-            ? value : "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    /// Always quoted, and byte by byte: to Swift, an apostrophe and a combining accent are one character.
+    static func quote(_ value: String) -> [UInt8] {
+        let apostrophe = UInt8(ascii: "'")
+        return [apostrophe] + value.utf8.flatMap { $0 == apostrophe ? Array("'\\''".utf8) : [$0] } + [apostrophe]
     }
 
     /// Accepts only comments and `[export ]NAME=word` lines; anything else refuses, so an edit never guesses.
     static func assignments(_ bytes: [UInt8]) throws -> [(name: String, value: Range<Int>)] {
         let unclear = PickerError.failed("destination has a line that is not NAME=value")
-        let blank: Set<UInt8> = [9, 13, 32], newline: UInt8 = 10, hash = UInt8(ascii: "#")
+        let blank: Set<UInt8> = [9, 32], newline: UInt8 = 10, hash = UInt8(ascii: "#")
         var result: [(name: String, value: Range<Int>)] = []
         var i = 0
+        // Outside quotes a shell makes the carriage return part of the value.
+        func checkReturn() throws {
+            if i < bytes.count, bytes[i] == 13 { throw PickerError.failed("destination has Windows line endings") }
+        }
         func skipBlanks() { while i < bytes.count, blank.contains(bytes[i]) { i += 1 } }
         while i < bytes.count {
             skipBlanks()
+            try checkReturn()
             if i < bytes.count, bytes[i] != newline, bytes[i] != hash {
                 if bytes[i...].starts(with: Array("export ".utf8)) { i += 7; skipBlanks() }
                 guard let equals = bytes[i...].firstIndex(of: UInt8(ascii: "=")) else { throw unclear }
@@ -136,16 +142,23 @@ public struct EnvFile {
                 var open: UInt8?
                 while i < bytes.count {
                     let byte = bytes[i]
-                    if byte == UInt8(ascii: "\\"), open != UInt8(ascii: "'") { i += 2; continue }
+                    if byte == UInt8(ascii: "\\"), open != UInt8(ascii: "'") {
+                        // Before a newline it joins two lines into one value.
+                        guard i + 1 < bytes.count, bytes[i + 1] != newline else { throw unclear }
+                        i += 2
+                        continue
+                    }
+                    if open == nil { try checkReturn() }
                     if let quote = open { if byte == quote { open = nil } }
                     else if byte == UInt8(ascii: "'") || byte == UInt8(ascii: "\"") { open = byte }
                     else if byte == newline || blank.contains(byte) { break }
                     else if ";&|()<>`".utf8.contains(byte) { throw unclear }
                     i += 1
                 }
-                guard open == nil, i <= bytes.count else { throw unclear }
+                guard open == nil else { throw unclear }
                 result.append((name, start..<i))
                 skipBlanks()
+                try checkReturn()
             }
             if i < bytes.count, bytes[i] == hash { while i < bytes.count, bytes[i] != newline { i += 1 } }
             guard i == bytes.count || bytes[i] == newline else { throw unclear }

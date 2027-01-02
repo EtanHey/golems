@@ -55,7 +55,7 @@ import XCTest
             XCTAssertEqual(model.choices("KEY_TWO").map(\.id), ["c"], "one-time passwords are not offered")
             model.save()
             XCTAssertEqual(outcome, Outcome(saved: ["KEY_ONE", "KEY_TWO"]))
-            XCTAssertEqual(try text(), "KEY_ONE=SENTINEL-one\nKEY_TWO='SENTINEL {two}'\\''s $HOME'\n")
+            XCTAssertEqual(try text(), "KEY_ONE='SENTINEL-one'\nKEY_TWO='SENTINEL {two}'\\''s $HOME'\n")
             XCTAssertEqual(try mode(file), 0o600)
             XCTAssertEqual(try mode(folder), 0o700)
         }
@@ -112,7 +112,7 @@ import XCTest
         model.replace = ["KEY_ONE", "KEY_TWO"]
         model.save()
         XCTAssertEqual(outcome, Outcome(saved: ["KEY_ONE", "KEY_TWO"]))
-        XCTAssertEqual(try text(), "# mine\nexport KEY_ONE=SENTINEL-one # note\nKEEP=x\nKEY_TWO='SENTINEL {two}'\\''s $HOME'\n")
+        XCTAssertEqual(try text(), "# mine\nexport KEY_ONE='SENTINEL-one' # note\nKEEP=x\nKEY_TWO='SENTINEL {two}'\\''s $HOME'\n")
     }
 
     func testRefusesUnsafeDestinations() throws {
@@ -165,26 +165,116 @@ import XCTest
         }
     }
 
-    /// The real program, with its real window, started the way an agent starts it.
+    /// What an agent gets when it loads the file, in both shells, after the first save and after a replace.
+    func testValuesSurviveAShellLoad() throws {
+        let values = ["=ls", "~", "a'\u{301}b", "'", "''x'", "one\ntwo", "pem\r\nend", "$HOME `id` \\ \"!*", "end\\", "{a,b}", "\u{e9} #x", "-n"]
+        let names = values.indices.map { "V\($0)" }
+        let target = try EnvFile(file, home: home)
+        for _ in 1...2 {
+            try target.save(Dictionary(uniqueKeysWithValues: zip(names, values)), replacing: try target.existing())
+            for shell in [["/bin/bash", "--norc"], ["/bin/zsh", "-f"]] {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(fileURLWithPath: shell[0])
+                process.arguments = [shell[1], "-c", "set -a; . \"$1\"; printf '%s\\0' " + names.map { "\"$\($0)\"" }.joined(separator: " "), "sh", file]
+                process.standardOutput = output
+                try process.run()
+                let loaded = output.fileHandleForReading.readDataToEndOfFile().split(separator: 0, omittingEmptySubsequences: false).dropLast()
+                XCTAssertEqual(loaded.count, values.count, shell[0])
+                for (value, got) in zip(values, loaded) { XCTAssertEqual(Array(value.utf8), Array(got), "\(shell[0]) \(value.debugDescription)") }
+            }
+        }
+    }
+
+    func testRefusesAnUnfinishedLine() throws {
+        for unfinished in ["KEEP=old\\\n", "KEEP=old\\", "KEEP=old\\\nKEY_ONE=x\n"] {
+            try seed(unfinished)
+            XCTAssertThrowsError(try EnvFile(file, home: home).save(["KEY_TWO": "x"], replacing: []), unfinished) {
+                XCTAssertEqual($0 as? PickerError, .failed("destination has a line that is not NAME=value"))
+            }
+            XCTAssertEqual(try text(), unfinished)
+        }
+    }
+
+    func testRefusesWindowsLineEndings() throws {
+        try seed("KEEP=old\r\nKEY_ONE=x\r\n")
+        assertRefuses(file, "destination has Windows line endings")
+    }
+
+    func testLeavesOtherFilesAlone() throws {
+        try seed("KEEP=old\n")
+        let other = folder + "/.demo.env.picker-tmp"
+        try "not ours".write(toFile: other, atomically: true, encoding: .utf8)
+        try EnvFile(file, home: home).save(["KEY_ONE": "x"], replacing: [])
+        XCTAssertEqual(try? String(contentsOfFile: other, encoding: .utf8), "not ours")
+    }
+
+    func testRefusesABareRepository() throws {
+        try FileManager.default.createDirectory(atPath: folder + "/objects", withIntermediateDirectories: true)
+        try "ref: refs/heads/main\n".write(toFile: folder + "/HEAD", atomically: true, encoding: .utf8)
+        assertRefuses(file, "destination is inside a git repository")
+    }
+
+    /// op complains at length before it reads a request bigger than a pipe.
+    func testLargeRequestWithNoisyFailureEnds() async throws {
+        signal(SIGPIPE, SIG_IGN) // As the program does.
+        let noisy = "head -c 200000 /dev/zero | tr '\\0' x >&2; cat > /dev/null; exit 1"
+        let onePassword = OnePassword(op: try fakeOp(get: noisy), home: home, account: nil)
+        let item = Item(id: "i1", title: String(repeating: "x", count: 200_000), vault: .init(id: "v", name: "Made up"))
+        let ended = expectation(description: "op call ended")
+        Task { _ = try? await onePassword.fields(of: [item]); ended.fulfill() }
+        await fulfillment(of: [ended], timeout: 5)
+        onePassword.stop()
+    }
+
+    #if DEBUG // Only debug builds read PICKER_TEST_*; a release build would call the real op.
+    /// A shell that starts the real program, with its real window, the way an agent does.
+    private func caller(_ shell: String, op: String, until: String? = nil, terminal: Bool) -> Process {
+        let caller = Process()
+        let picker = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("onepassword-picker").path
+        caller.executableURL = URL(fileURLWithPath: terminal ? "/usr/bin/script" : "/bin/sh")
+        caller.arguments = (terminal ? ["-q", "/dev/null", "/bin/sh"] : []) + ["-c", "ps -o tty= -p $$ > \"$0/caller-tty\"; echo $$ > \"$0/caller\"; " + shell,
+                            scratch, picker, "--file", file, "KEY_ONE", "KEY_TWO"]
+        caller.environment = ["PATH": "/usr/bin:/bin", "PICKER_TEST_HOME": home, "PICKER_TEST_OP": op, "OP_SERVICE_ACCOUNT_TOKEN": "made-up"]
+        caller.environment?["PICKER_TEST_UNTIL"] = until
+        caller.standardInput = FileHandle.nullDevice
+        return caller
+    }
+    private func note(_ name: String) -> String {
+        ((try? String(contentsOfFile: scratch + "/" + name, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func testProgramNeverPrintsAValue() throws {
-        let program = Process(), output = Pipe()
-        program.executableURL = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("onepassword-picker")
-        program.arguments = ["--file", file, "KEY_ONE", "KEY_TWO"]
-        program.environment = ["PICKER_TEST_HOME": home, "PICKER_TEST_OP": try fakeOp(get: "echo SENTINEL-noise >&2; cat \"$d/get\""),
-                               "PICKER_TEST_UNTIL": "save", "OP_SERVICE_ACCOUNT_TOKEN": "made-up"]
-        (program.standardOutput, program.standardError) = (output, output)
-        try program.run()
+        let output = Pipe()
+        let caller = caller("\"$@\"; echo \"exit=$?\"", op: try fakeOp(get: "echo SENTINEL-noise >&2; cat \"$d/get\""), until: "save", terminal: true)
+        (caller.standardOutput, caller.standardError) = (output, output)
+        try caller.run()
         let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        program.waitUntilExit()
-        XCTAssertEqual(program.terminationStatus, 0)
-        XCTAssertTrue(printed.contains("saved: KEY_ONE, KEY_TWO\n"), printed)
+        XCTAssertTrue(printed.contains("saved: KEY_ONE, KEY_TWO"), printed)
+        XCTAssertTrue(printed.contains("exit=0"), printed)
         XCTAssertFalse(printed.contains("SENTINEL"))
         XCTAssertTrue(try text().contains("SENTINEL-one"))
-        let calls = try String(contentsOfFile: scratch + "/calls", encoding: .utf8).split(separator: "\n")
+        let calls = note("calls").split(separator: "\n")
         XCTAssertEqual(calls.count, 2)
         XCTAssertFalse(calls.contains { $0.contains("SENTINEL") || !$0.contains("token=none") })
         let terminals = Set(calls.compactMap { $0.split(separator: " ").first { $0.hasPrefix("tty=") } })
         XCTAssertEqual(terminals.count, 1, "both calls share one terminal")
-        XCTAssertFalse(terminals.contains("tty=??"), "and it is a real one")
+        XCTAssertTrue(note("caller-tty").hasPrefix("ttys"), "the caller has a terminal")
+        XCTAssertTrue(terminals.allSatisfy { $0.hasPrefix("tty=ttys") && $0 != "tty=" + note("caller-tty") }, "op uses another one")
     }
+
+    func testWindowAndPromptCloseWhenTheCallerDies() async throws {
+        let caller = caller("\"$@\"; :", op: try fakeOp(list: "echo $PPID > \"$d/window\"; echo $$ > \"$d/prompt\"; exec sleep 60"), terminal: false) // With one, the kernel hangs up for us.
+        caller.standardOutput = FileHandle.nullDevice
+        try caller.run()
+        func wait(_ done: () -> Bool) async throws { for _ in 0..<100 where !done() { try await Task.sleep(for: .milliseconds(50)) } }
+        try await wait { !note("prompt").isEmpty }
+        let pids = ["caller", "window", "prompt"].compactMap { pid_t(note($0)) }
+        guard pids.count == 3 else { return XCTFail("the program did not start") }
+        defer { for pid in pids where kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        kill(pids[0], SIGKILL)
+        try await wait { kill(pids[1], 0) != 0 && kill(pids[2], 0) != 0 }
+        XCTAssertNotEqual(kill(pids[1], 0), 0, "the window is still open")
+        XCTAssertNotEqual(kill(pids[2], 0), 0, "the prompt is still open")
+    }
+    #endif
 }

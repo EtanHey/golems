@@ -38,10 +38,12 @@ final class Delegate: NSObject, NSWindowDelegate {
 @MainActor func showWindow(_ op: String, _ file: String) throws {
     let onePassword = OnePassword(op: op, home: home, account: account)
     let model = try PickerModel(names: names, file: EnvFile(file, home: home), onePassword: onePassword) { end($0) }
-    // If the calling agent goes away, so does the window.
-    let caller = DispatchSource.makeProcessSource(identifier: getppid(), eventMask: .exit, queue: .main)
+    // If the caller goes away, so does the window. Our parent is the caller, or the copy of us that watches it.
+    let parent = getppid()
+    let caller = DispatchSource.makeProcessSource(identifier: parent, eventMask: .exit, queue: .main)
     caller.setEventHandler { MainActor.assumeIsolated { model.cancel() } }
     caller.resume()
+    if getppid() != parent { model.cancel() }
 
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)

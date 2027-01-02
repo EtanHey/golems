@@ -23,8 +23,9 @@ all cancelled) or 2 (failed). Add `--account <name>` if `op` is signed in to mor
 ## What it protects
 
 - The file is 0600 in a 0700 folder. It is written beside the target and renamed into place.
+  A crash in that moment can leave a private `.<name>.env.<random>` copy, which is safe to delete.
 - A key that already has a value is replaced only after a yes in the window.
-- It refuses links, pipes, git repositories, and files with a line that is not `NAME=value`.
+- It refuses links, pipes, git repositories, Windows line endings, and files with a line that is not `NAME=value`.
   A bare dotfiles repository that uses the home folder as its work tree is not detected.
 - `op` runs in the picker's own terminal session, so an approval does not cover other `op` calls by the agent.
 - It does not hide the saved file: anything running as the owner can read it.
