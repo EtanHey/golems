@@ -1145,9 +1145,9 @@ For a provider-token example only, add a top-level field such as
 Only the [ruled-folder](#ruled-folder) web endings and Mach-O binaries qualify. A private key, a denied
 credential name, an unnecessary acceptance or a mismatched hash refuses the row.
 
-Some programs and virtual disks contain private key text. On a `listed-output` row
-outside Git, in or below a folder in `scripts/lib/listed-places.txt`, name each such
-file once in `key_text`. Use exact paths relative to the target folder, or the basename
+Some programs and virtual disks contain private key text, provider tokens or both.
+On a `listed-output` row outside Git, in or below a folder in `scripts/lib/listed-places.txt`,
+name each such file once in `key_text`. Use exact paths relative to the target folder, or the basename
 for a single file. The owner's quotation with the full list SHA-256 must say **key text**.
 
 Only a regular Mach-O program (thin or universal) or a disk at
@@ -1166,11 +1166,13 @@ must be at least 1 GiB and appear in `large` too. This example releases one test
 }
 ```
 
-The tool reads each file to the end. An unused name, an unnamed key hit or a
-provider token in the named file refuses the row. Denied names, text, JSON,
+The tool reads each file to the end. Each file in `key_text` must contain at least
+one key or token match. A provider token alone qualifies. Naming the same file
+in both `key_text` and `accept` refuses the row. A key or token match in an
+unnamed file also refuses the row. Denied names, text, JSON,
 archives, databases, links, Git stores and anything in `docs.local` stay excluded
 from this exception. Clone rows cannot use it. Preview and receipts show the paths
-and kinds of key text found. Apply checks them again and stops if they differ.
+and every class of key or token found. Apply checks them again and stops if they differ.
 
 `application_default_credentials.json` always refuses. In text and JSON files up to
 1 MiB, a quoted string of at least eight characters assigned to `client_secret`, `refresh_token`,

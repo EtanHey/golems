@@ -7732,8 +7732,36 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         for gap in (0, self.module.SCAN_CHUNK):
             with self.subTest(gap=gap):
                 data = self.key_program() + bytes(gap) + token
-                file = self.put_tree(self.home / 'scratch', {'tool': data}) / 'tool'
-                self.assert_refused(self.key_release(file), 'provider token')
+                folder = self.put_tree(self.home / 'scratch' / str(gap), {'tool': data})
+                row = self.key_release(folder, 'tool')
+                preview = self.eligible(row)
+                expected = {'tool': ['armored private key', 'provider token']}
+                self.assertIn(json.dumps(expected), preview.stdout)
+                self.assertEqual(self.receipts()[-1]['key_text'], expected)
+                (folder / 'other').write_bytes(token)
+                self.assert_refused(self.key_release(folder, 'tool'), 'provider token (')
+                self.assertIn('/other)', self.receipts()[-1]['why'])
+
+    def test_key_text_token_only(self):
+        token = b' ghp_' + b'x' * 24
+        file = self.put_tree(self.home / 'scratch', {'tool': self.key_program()[:32] + token}) / 'tool'
+        result = self.apply_with([self.key_release(file)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(file.exists())
+        for receipt in self.receipts():
+            self.assertEqual(receipt['key_text'], {'tool': ['provider token']})
+            self.assertNotIn(token.strip().decode(), json.dumps(receipt))
+
+    def test_key_text_accept_overlap(self):
+        data = self.key_program()[:32] + b' ghp_' + b'x' * 24
+        folder = self.put_tree(self.home / 'scratch', {'tool': data})
+        for target, rel in ((folder, 'tool'), (folder / 'tool', '.')):
+            with self.subTest(rel=rel):
+                doc = self.list_fixture(target)
+                doc['accept'] = {rel: doc['entries'][rel]['sha256']}
+                row = self.listed_release(target, doc)
+                row.update(key_text=['tool'], authority=row['authority'].replace('release', 'release key text'))
+                self.assert_refused(row, 'both key_text and accept')
 
     def test_key_text_changed(self):
         file = self.put_tree(self.home / 'scratch', {'tool': self.key_program()}) / 'tool'
@@ -7745,13 +7773,15 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertTrue(file.exists())
 
     def test_key_text_class_drift(self):
-        file = self.put_tree(self.home / 'scratch', {'tool': self.key_program()}) / 'tool'
+        data = self.key_program() + b' ghp_' + b'x' * 24
+        file = self.put_tree(self.home / 'scratch', {'tool': data}) / 'tool'
         row = self.key_release(file)
         original = self.module.load_preview
 
         def other_class(*args):
             plan = original(*args)
-            plan[0]['key_text'] = {'tool': ['PuTTY private key']}
+            self.assertEqual(plan[0]['key_text'], {'tool': ['armored private key', 'provider token']})
+            plan[0]['key_text'] = {'tool': ['armored private key']}
             return plan
 
         result = self.apply_with([row], [mock.patch.object(self.module, 'load_preview', other_class)])

@@ -7430,7 +7430,7 @@ def listed_login(data, rel):
 
 
 def listed_hit(data, pos=0, *, json_checked=False, key_hits=None):
-    """Only named files collect private-key classes. Always look for independent token hits too."""
+    """Collect all key and token classes for key_text files. Otherwise return the first hit."""
     if key_hits is not None and data.count(0) == len(data):
         return None  # Sparse disk extent, including the overlap. All its bytes were read and hashed.
     armored = b'----' in data and LISTED_ARMOR.search(data, pos)
@@ -7450,7 +7450,10 @@ def listed_hit(data, pos=0, *, json_checked=False, key_hits=None):
         while start >= 0:
             for label, pattern in SCRATCH_CREDENTIALS + CLEARED_TOKENS:
                 if label == 'provider token' and pattern.match(data, start):
-                    return label
+                    if key_hits is None:
+                        return label
+                    key_hits.add(label)
+                    return None  # All token patterns report the same class.
             start = data.find(marker, start + 1)
     return None
 
@@ -7680,6 +7683,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
                     or '.env.' in name.casefold() or name.casefold().endswith(RULED_CERT_SUFFIXES)):
                 raise Refused(f'listed: key, credential or certificate name ({where})')
             if key_text and key in key_text:
+                if rel in accepts or key in accepts:
+                    raise Refused(f'listed: file named in both key_text and accept ({where})')
                 key_hits = key_text[key]
                 if (kind != _FILE or deny_class(name, (), labels={'secret', 'database'})
                         or name.casefold().endswith(CLONE_ARCHIVES + CLONE_MEDIA + RULED_WEB_SUFFIXES +
