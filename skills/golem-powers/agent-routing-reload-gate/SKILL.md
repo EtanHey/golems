@@ -47,6 +47,20 @@ ignores every sidechain line.
 Deny reason, one line:
 `AGENT-ROUTING-RELOAD-GATE: Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.`
 
+### Captains
+
+A T3 Code captain has only T3's own tools: no Skill tool, no file reads. After its first
+compaction it could never start a worker again. T3 starts a captain's Claude process, and no
+other, with both `ENABLE_CLAUDEAI_MCP_SERVERS` and `ENABLE_TOOL_SEARCH` set to `false`, and
+hooks inherit that. For such a thread, and only when the normal check would deny, the dispatch
+passes if its `task` holds this line on its own:
+
+`Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.`
+
+Without it the deny names that line. The routing rules the captain itself needs (which worker,
+which model) belong in the captain's own brief. The line excuses no other thread and no
+sub-agent. If T3 renames either variable, a captain is denied as before.
+
 ## Fail-Open
 
 This is a reminder gate, not a safety gate. Each of these allows the dispatch and appends one

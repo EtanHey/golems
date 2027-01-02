@@ -78,7 +78,7 @@ function main() {
         hookSpecificOutput: {
           hookEventName: "PreToolUse",
           permissionDecision: "deny",
-          permissionDecisionReason: `AGENT-ROUTING-RELOAD-GATE: ${DENY_REASON}`,
+          permissionDecisionReason: `AGENT-ROUTING-RELOAD-GATE: ${result.message ?? DENY_REASON}`,
         },
       });
     }

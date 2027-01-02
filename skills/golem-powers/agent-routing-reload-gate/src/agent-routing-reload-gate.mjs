@@ -26,6 +26,11 @@
 // evidence (an unreadable or over-cap candidate row, a load with no result yet)
 // fails OPEN with a ledger reason; nothing is decided silently.
 //
+// A T3 captain has no Skill tool and no file tools, so it can never load the skill.
+// T3 Code starts a captain's Claude process, and no other, with both variables of
+// CAPTAIN_ENV set to "false", and hooks inherit them. For a captain a missing load
+// is made good by CAPTAIN_LINE in the dispatched task: the rules travel with it.
+//
 // evaluate() returns { verdict, reason, scope, detail }:
 //   SKIP      - not a dispatch tool; the hook prints {}.
 //   ALLOW     - a load was found in the current context.
@@ -38,6 +43,11 @@ import path from "node:path";
 export const DISPATCH_TOOL = /^mcp__t3[-_]code__(?:delegate_task|t3_thread_launch|create_threads)$/;
 export const DENY_REASON =
   "Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.";
+export const CAPTAIN_ENV = ["ENABLE_CLAUDEAI_MCP_SERVERS", "ENABLE_TOOL_SEARCH"];
+export const CAPTAIN_LINE =
+  "Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.";
+export const CAPTAIN_DENY_REASON =
+  `A captain has no Skill tool. Pick the worker and model by the routing rules in your own brief, add this exact line to the task, then retry: ${CAPTAIN_LINE}`;
 export const MAX_SCAN_BYTES = 32 * 1024 * 1024;
 export const MAX_SCAN_MS = 1500;
 const CHUNK_BYTES = 1024 * 1024;
@@ -302,9 +312,18 @@ export function evaluate(payload, opts = {}) {
   }
   if (result.status === "ambiguous") return { verdict: "FAIL_OPEN", reason: `ambiguous: ${result.reason}`, scope, detail: result };
   if (result.status === "loaded") return { verdict: "ALLOW", scope, detail: result };
+  const captain = !agentId && CAPTAIN_ENV.every((name) => (opts.env ?? process.env)[name] === "false");
+  if (captain) {
+    scope = "captain";
+    const task = payload.tool_input?.task;
+    if (typeof task === "string" && task.split(/\r?\n/).some((line) => line.trim() === CAPTAIN_LINE)) {
+      return { verdict: "ALLOW", scope, detail: result };
+    }
+  }
   const where = agentId ? "in this sub-agent's context" : "in this session";
   return {
     verdict: "DENY",
+    ...(captain ? { message: CAPTAIN_DENY_REASON } : {}),
     reason: result.compacted ? `no agent-routing load ${agentId ? `${where} ` : ""}since the last compaction` : `no agent-routing load ${where}`,
     scope,
     detail: result,
