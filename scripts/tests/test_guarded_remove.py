@@ -898,7 +898,7 @@ class GuardedRemoveTests(unittest.TestCase):
         ignore.write_text('target/\n')
         self.repo_git('add', '-f', 'target/debug/program')
         self.assert_refused(row, 'tracks')
-        self.repo_git('commit', '-m', 'fixture')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'fixture')
         self.repo_git('update-index', '--force-remove', 'target/debug/program')
         self.assert_refused(row, 'tracks')
 
@@ -932,7 +932,7 @@ class GuardedRemoveTests(unittest.TestCase):
         sibling.touch()
         self.repo_git('add', '-f', sibling)
         self.assert_refused(entry, 'tracks')
-        self.repo_git('commit', '-m', 'fixture')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'fixture')
         self.repo_git('update-index', '--force-remove', str(sibling.relative_to(self.repo)))
         self.assert_refused(entry, 'tracks')
         self.assertTrue(main.exists())
@@ -986,10 +986,16 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_refused(entry, why)
         self.assertTrue(main.exists() and twin.exists())
 
-    def test_recording_extra_audio(self):
+    def recording_ffmpeg(self):
+        if not any(os.access(path, os.X_OK) for path in self.module.FFPROBES):
+            self.skipTest('No executable ffprobe at either path supported by guarded-remove')
         ffmpeg = shutil.which('ffmpeg')
         if not ffmpeg:
-            self.skipTest('ffmpeg missing, cannot generate a two-track recording')
+            self.skipTest('ffmpeg missing, cannot generate recording fixtures')
+        return ffmpeg
+
+    def test_recording_extra_audio(self):
+        ffmpeg = self.recording_ffmpeg()
         main, twin, _, entry = self.recording()
         subprocess.run([ffmpeg, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=160x120:d=1',
                         '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1',
@@ -1092,9 +1098,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertTrue(main.exists() and twin.exists())
 
     def test_recording_real(self):
-        ffmpeg = shutil.which('ffmpeg')
-        if not ffmpeg:
-            self.skipTest('ffmpeg missing, cannot generate one-second recording fixtures')
+        ffmpeg = self.recording_ffmpeg()
         main, twin, _, entry = self.recording()
         def make(color):
             subprocess.run([ffmpeg, '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
@@ -5201,7 +5205,9 @@ class GuardedRemoveTests(unittest.TestCase):
         return {'HOME': str(self.home), 'PATH': os.environ.get('PATH', os.defpath),
                 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': 'file',
                 # After a commit Git tidies up in the background; its lock file vanishes while a check reads .git.
-                'GIT_CONFIG_COUNT': '1', 'GIT_CONFIG_KEY_0': 'maintenance.auto', 'GIT_CONFIG_VALUE_0': 'false',
+                'GIT_CONFIG_COUNT': '2', 'GIT_CONFIG_KEY_0': 'maintenance.auto', 'GIT_CONFIG_VALUE_0': 'false',
+                # Require a fixture identity even on hosts where Git can guess one.
+                'GIT_CONFIG_KEY_1': 'user.useConfigOnly', 'GIT_CONFIG_VALUE_1': 'true',
                 'LC_ALL': 'C'}
 
     def repo_git(self, *args):
