@@ -5016,6 +5016,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             self.assertEqual(row['origin'], self.origin)
             self.assertEqual(row['kept'], str(self.peer))
             self.assertEqual(row['head'], self.tip)
+            self.assertEqual(row.get('unreferenced_in_keeper'), 0)
 
     def test_review_clone_reference_saved(self):
         entry = self.review_clone(build='.build', reference=True, saved=True)
@@ -5047,6 +5048,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.repo.exists())
         self.assertEqual((outside / 'keep').read_text(), 'external')
+        self.assertEqual(self.receipts()[-1].get('unlinked_links'), ['.venv', 'venv'])
 
     def test_review_clone_place(self):
         entry = self.review_clone()
@@ -5163,6 +5165,42 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('clone', '--shared', '.', str(other))
         self.assert_refused(entry, 'borrows this clone')
 
+    def test_review_clone_nested_build_borrower(self):
+        entry = self.review_clone()
+        host = self.repo.parent / 'host'
+        self.repo_git('clone', str(self.peer), str(host))
+        self.repo_git('clone', '--shared', '.', str(host / '.build/deep'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def t3_build_borrower(self):
+        worktree = self.home / '.t3/worktrees/sample/w1'
+        self.repo_git('-C', str(self.peer), 'worktree', 'add', '--detach', str(worktree))
+        self.repo_git('clone', '--shared', '.', str(worktree / '.build.noindex/borrower'))
+
+    def test_review_clone_t3_build_borrower(self):
+        entry = self.review_clone()
+        self.t3_build_borrower()
+        self.assert_refused(entry, 'borrows this clone')
+
+    def check_other_enclosing_clone(self, host):
+        entry = self.review_clone()
+        self.repo_git('clone', str(self.peer), str(host))
+        (host / '.git/info/exclude').write_text('/.build.noindex/\n')
+        run = host / '.build.noindex/run'
+        run.mkdir(parents=True)
+        self.repo = self.repo.rename(run / 'finished')
+        self.repo_git('clone', '--shared', '.', str(run / 'borrower'))
+        self.assert_refused(dict(entry, path=str(self.repo)), 'nearest checkout must be the keeper')
+
+    def test_review_clone_other_checkout(self):
+        self.check_other_enclosing_clone(self.home / 'Gits/other')
+
+    def test_review_clone_outside_gits(self):
+        self.check_other_enclosing_clone(self.home / 'Projects/other')
+
+    def test_review_clone_inside_another_clone(self):
+        self.check_other_enclosing_clone(self.home / 'Gits/sample/.build.noindex/run/outer')
+
     def test_review_clone_final_borrower(self):
         entry = self.review_clone()
         lookup = self.module.origin_refs
@@ -5187,6 +5225,28 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.eligible(dict(entry, reflog_only=1))
         self.repo_git('reflog', 'expire', '--expire=all', '--all')
         self.assert_refused(entry, 'outside the reflogs')
+
+    def test_review_clone_reflog_in_keeper(self):
+        entry = self.review_clone()
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.repo_git('reset', '--hard', self.tip)
+        self.assert_refused(entry, 'expected reflog_only=1')
+        self.eligible(dict(entry, reflog_only=1))
+
+    def test_review_clone_unreferenced_in_keeper(self):
+        entry = self.review_clone()
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.repo_git('-C', str(self.peer), 'update-ref', '-d', 'refs/heads/trial')
+        self.repo_git('reset', '--hard', self.tip)
+        self.repo_git('reflog', 'expire', '--expire=all', '--all')
+        preview = self.eligible(entry)
+        self.assertIn('unreferenced_in_keeper=1', preview.stdout)
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for row in self.receipts():
+            self.assertEqual(row['unreferenced_in_keeper'], 1)
 
     def test_review_clone_stash(self):
         entry = self.review_clone()
@@ -5647,6 +5707,16 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         alternate = borrower / '.git/objects/info/alternates'
         alternate.write_text(os.path.relpath(self.repo / '.git/objects', alternate.parent.parent) + '\n')
         self.assert_refused(entry, 'borrows')
+
+    def test_clone_main_build_borrower(self):
+        entry = self.released_clone()
+        self.repo_git('clone', '--shared', '.', str(self.peer / 'sub/.build/borrower'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_t3_build_borrower(self):
+        entry = self.released_clone()
+        self.t3_build_borrower()
+        self.assert_refused(entry, 'borrows this clone')
 
     def test_clone_worktree(self):
         entry = self.released_clone()
