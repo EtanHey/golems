@@ -1269,7 +1269,135 @@ def python_c_launch(argv):
     return False
 
 
+# Options whose argument occupies the next word when not attached.
+LAUNCH_OPTIONS = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "sudo": {"-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
+             "-C", "-D", "-R", "-T", "-r", "-t"},
+    "timeout": {"-k", "--kill-after", "-s", "--signal"},
+    "nice": {"-n", "--adjustment"},
+    "time": {"-f", "--format", "-o", "--output"},
+    "exec": {"-a"}, "nohup": set(), "command": set(),
+    "uv": {"--python", "-p", "--with", "--project", "--directory"},
+}
+SHELL_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
+CONTINUATION = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*"|\\.""", re.S)
+REDIRECT_TOKEN = re.compile(CONTINUATION.pattern + r"|(?P<op>(?:(?<!\S)\d+|&)?(?:>>|>&|<>|<&|[<>]))", re.S)
+
+
+def launch_words(argv, text):
+    """Strip only shell syntax. An argv array already has literal words."""
+    if not text or not any(c in text for c in ("\\\n", "<", ">")):
+        return argv, False
+    if "\\\n" in text:
+        def join(match):
+            token = match[0]
+            if token.startswith('"'):
+                return re.sub(r"\\.", lambda m: "" if m[0] == "\\\n" else m[0], token, flags=re.S)
+            return "" if token == "\\\n" else token
+        text = CONTINUATION.sub(join, text)
+    # Split at unquoted redirects. The first word in the next span is the target.
+    spans, start, reads = [], 0, False
+    for match in REDIRECT_TOKEN.finditer(text):
+        if not match["op"]:
+            continue
+        spans.append(text[start:match.start()])
+        reads |= match[0].startswith(("<", "0<"))
+        start = match.end()
+    spans.append(text[start:])
+    words = shlex.split(spans[0])
+    for span in spans[1:]:
+        words.extend(shlex.split(span)[1:])
+    return words, reads
+
+
+def script_program(words):
+    """Find the program behind assignments and common, possibly nested launchers."""
+    i = 0
+    while i < len(words):
+        if SHELL_ASSIGNMENT.match(words[i]):
+            i += 1
+            continue
+        name = os.path.basename(words[i])
+        if name == "gtimeout":
+            name = "timeout"
+        if name not in LAUNCH_OPTIONS:
+            return words[i:]
+        i += 1
+        if name == "uv":
+            if words[i:i+1] != ["run"]:
+                return []
+            i += 1
+        while i < len(words) and words[i].startswith("-") and words[i] != "-":
+            option = words[i]
+            i += 1
+            if option == "--":
+                break
+            if name == "command" and option in ("-v", "-V"):
+                return []
+            if option in LAUNCH_OPTIONS[name]:
+                i += 1
+        if name == "timeout":
+            i += 1  # duration
+    return []
+
+
+def hidden_script(argv, text, piped, stdin, direct):
+    words, reads = launch_words(argv, text)
+    program = script_program(words)
+    if not program:
+        return None
+    name = os.path.basename(program[0])
+    python = PYTHON_NAME.fullmatch(name)
+    if not python and name not in ("node", "perl", "ruby", "bash", "sh", "zsh"):
+        return None
+    if python and python_c_launch(program):
+        return name
+    # Direct shell -c and heredoc bodies are read recursively below.
+    shell = name in ("bash", "sh", "zsh")
+    if shell and program[0] == argv[direct] and (stdin is not None or (
+            len(program) >= 3 and program[1] in ("-c", "-lc") and program[:3] == argv[direct:direct+3])):
+        return None
+    supplied = piped or reads or stdin is not None
+    args = iter(program[1:])
+    for arg in args:
+        if ((python and arg in ("-W", "-X", "--check-hash-based-pycs"))
+                or (name == "node" and arg in ("-r", "--require", "--import"))
+                or (name in ("ruby", "perl") and arg == "-I")):
+            next(args, None)
+            continue
+        if arg == "-":
+            return name if supplied else None
+        if not arg.startswith("-") or (python and arg.startswith("-m")):
+            return None
+        if name == "node" and (arg.partition("=")[0] in ("--eval", "--print")
+                               or re.match(r"-[ep]", arg)):
+            return name
+        if name == "perl" and re.match(r"-[a-zA-Z]*[eE]", arg):
+            return name
+        if name == "ruby" and re.match(r"-[a-zA-Z]*e", arg):
+            return name
+        if shell and re.match(r"-[a-zA-Z]*c", arg):
+            return name
+    return name if supplied else None
+
+
 def shell_operations(command, prefixes, depth=0, *, causes=None):
+    # Preserve every existing operation and reason. One extra hold suffices even
+    # when both sides of a pipeline run an unread script.
+    hidden = []
+    held = False
+    for operation in _shell_operations(command, prefixes, depth, causes, hidden):
+        held |= operation == "adjudicate"
+        yield operation
+    if hidden and not held:
+        name = hidden[0]
+        if causes is not None:
+            causes.setdefault("unknown_shell_wrapper", name if name in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
+        yield "adjudicate"
+
+
+def _shell_operations(command, prefixes, depth, causes, hidden):
     def adjudicate(label):
         if causes is not None:
             causes.setdefault(label)
@@ -1283,6 +1411,8 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
         i = 0
         while i < len(argv) and (argv[i] in ("env", "/usr/bin/env") or re.match(r"^[A-Za-z_]\w*=", argv[i])):
             i += 1
+        if i < len(argv) and not hidden and (name := hidden_script(argv, text, piped, stdin, i)):
+            hidden.append(name)
         argv = argv[i:]
         if not argv:
             continue
@@ -1300,7 +1430,7 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
         for word in words:
             if marker := SUBSTITUTION_MARKER.search(word):
                 raise UnsupportedShellSyntax(marker[1])
-        if stdin is not None and executable in STDIN_INTERPRETERS:
+        if stdin is not None and (executable in STDIN_INTERPRETERS or PYTHON_NAME.fullmatch(executable)):
             yield adjudicate("heredoc_interpreter_stdin")
             continue
         if stdin is not None and executable in OPAQUE_STDIN_WRAPPERS:

@@ -1,7 +1,7 @@
-"""Superset receipt for the python -c hold (golems #1645, W70).
+"""Superset receipt for inline and stdin script holds (golems #1645, #1654).
 
-Runs every python -c case in test_domain.py (the PY_* tables, PY_FALSIFIERS
-included) through shell_operations from two git revisions of condense.py and
+Runs the PY_* and SCRIPT_* tables in test_domain.py through shell_operations
+from two git revisions of condense.py and
 from the working tree, then prints a Markdown table and the counts:
 (a) cases a base revision holds that the working tree clears, which must be 0;
 (b) cases the base clears that the working tree holds, the tightening.
@@ -62,6 +62,8 @@ def cases():
     rows += [(f"not_c:{i}", command, default) for i, command in enumerate(domain.PY_NOT_C)]
     rows += [(f"falsifier:{label}", command, (extra or [default])[0])
              for label, command, *extra in domain.PY_FALSIFIERS]
+    rows += [(f"falsifier:script_{label}", command, default) for label, command in domain.SCRIPT_HELD]
+    rows += [(f"control:{i}", command, default) for i, command in enumerate(domain.SCRIPT_CLEAR)]
     return rows
 
 

@@ -1322,6 +1322,64 @@ class Domain(unittest.TestCase):
         except parser.UnsupportedShellSyntax as exc:
             return ["adjudicate"], {"unsupported_shell_syntax": exc.args[0]}
 
+    SCRIPT_HELD = [
+        ("redirect", ">out python3 -c 'print(1)'"),
+        ("fd_redirect", "2> 'error log' <data python3 -c x"),
+        ("continued", "python3 \\\n -c 'print(1)'"),
+        ("continued_flag", "python3 -\\\nc 'print(1)'"),
+        ("continued_name", "pyth\\\non3 -c x"),
+        ("append", "PYTHONPATH+=lib python3 -c 'print(1)'"),
+        ("timeout", "timeout 5 python3 -c x"),
+        ("sudo", "sudo python3 -c x"),
+        ("env", "env -i python3 -c x"),
+        ("nested", "timeout -k 1 5 sudo -u user env -u NAME A=1 nice -n 2 nohup python3 -c x"),
+        ("command", "command -p python3 -c x"),
+        ("exec", "exec -a alias python3 -c x"),
+        ("time", "time -p python3 -c x"),
+        ("pipe", "echo 'print(1)' | python3"),
+        ("pipe_dash", "echo 'print(1)' | python3 -"),
+        ("pipe_flags", "echo x | env -i python3.12 -B -"),
+        ("input", "python3 < script.py"),
+        ("heredoc", "python3.12 <<'X'\nprint(1)\nX"),
+        ("here_string", "python3 - <<< 'print(1)'"),
+        ("grouped", "python3 -Bc x"),
+        ("node", "node -e 'console.log(1)'"),
+        ("eval", "node --eval=x"),
+        ("print", "node --print x"),
+        ("short_print", "node -p x"),
+        ("perl", "perl -e 'print 1'"),
+        ("perl_E", "perl -E x"),
+        ("perl_ne", "perl -ne x"),
+        ("ruby", "ruby -e x"),
+        ("uv", "uv run node --eval x"),
+        ("argv", ["sudo", "-n", "python3", "-c", "x"]),
+        ("nested_shell", """bash -c "node -e 'x'" """),
+        ("shell_grouped", "bash -xc 'pwd'"),
+        ("wrapped_shell", "env -i bash -c 'pwd'"),
+        ("pipe_option", "echo x | python3 -W ignore -"),
+        ("node_option", "node -r module -e x"),
+    ]
+    SCRIPT_CLEAR = [
+        "ls -la", "node build.js", "python3 script.py < data.txt", "timeout 5 ls",
+        "sudo ls", "env -i ls", "echo x | sort", "perl script.pl", """echo "python3 -c 'x'" """,
+        "node build.js -e x", "perl script.pl -ne x", "ruby example.rb -e x",
+        "echo x | python3 script.py", "echo x | python3 -m json.tool", "node --check file.js",
+        "sudo -u python3 ls", "command -v python3", "printf '%s' 'node -e x'",
+        "python3 '-\\\nc' x", ["python3", "-\\\nc", "x"], "echo x | node build.js",
+        "env X=1 bash -c 'echo ok'", "bash -c 'echo ok' >out", "bash -c 'pwd'",
+        "echo x | python3 -W ignore script.py", "node -r module file.js -e x",
+    ]
+
+    def test_hidden_script_launches_hold(self):
+        for label, command in self.SCRIPT_HELD:
+            with self.subTest(case=label):
+                self.assertIn("adjudicate", self.python_operations(command)[0])
+
+    def test_script_files_and_examples_clear(self):
+        for command in self.SCRIPT_CLEAR:
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command), ([], {}))
+
     def test_python_c_redirect_at_executable(self):
         for launcher, name in (("python3", "python3"), ("./python3.13", "python3.13"),
                                ("uv run python3", "uv")):
