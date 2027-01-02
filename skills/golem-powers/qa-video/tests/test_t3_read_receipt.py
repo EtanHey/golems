@@ -32,7 +32,7 @@ MESSAGE = 'message:mcp:attachments:' + 'ab'*32
 SHA = hashlib.sha256(PNG).hexdigest()
 DB_ONLY_TEXT = 'DB-ONLY-MESSAGE-TEXT'
 
-# Real column lists of the six T3 tables the receipt reads (statev2, t3 v0.1.18 nightly).
+# Real column lists of the five T3 tables the receipt reads (statev2, t3 v0.1.19 nightly 20270102).
 TABLES = {
     'orchestration_v2_projection_messages': 'message_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT, node_id TEXT,'
         ' role TEXT, streaming INTEGER, created_at TEXT, updated_at TEXT, payload_json TEXT, search_text TEXT,'
@@ -40,8 +40,6 @@ TABLES = {
     'orchestration_v2_projection_turn_items': 'turn_item_id TEXT PRIMARY KEY, thread_id TEXT, run_id TEXT,'
         ' node_id TEXT, provider_thread_id TEXT, provider_turn_id TEXT, parent_item_id TEXT, ordinal INTEGER,'
         ' type TEXT, status TEXT, updated_at TEXT, payload_json TEXT, inline_work_output INTEGER',
-    'orchestration_v2_turn_item_positions': 'thread_id TEXT, turn_item_id TEXT, ordinal INTEGER,'
-        ' PRIMARY KEY (thread_id, turn_item_id)',
     'orchestration_v2_projection_thread_item_counts': 'thread_id TEXT PRIMARY KEY, item_count INTEGER',
     'orchestration_v2_projection_runs': 'run_id TEXT PRIMARY KEY, thread_id TEXT, ordinal INTEGER, provider TEXT,'
         ' provider_thread_id TEXT, status TEXT, requested_at TEXT, completed_at TEXT, payload_json TEXT,'
@@ -81,13 +79,9 @@ def build_state(tmp_path, state, tables=TABLES):
         for thread, data in state.items():
             for n, item in enumerate(data['items']):
                 db.execute('INSERT INTO orchestration_v2_projection_turn_items (turn_item_id, thread_id, run_id, type,'
-                           ' status, payload_json) VALUES (?, ?, ?, ?, ?, ?)',
+                           ' status, ordinal, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?)',
                            (item['itemId'], thread, item['runId'], item['type'], item['status'],
-                            json.dumps({'text': DB_ONLY_TEXT})))
-                position = item.get('position', n)
-                if position is not None:
-                    db.execute('INSERT INTO orchestration_v2_turn_item_positions VALUES (?, ?, ?)',
-                               (thread, item['itemId'], position))
+                            item.get('position', n), json.dumps({'text': DB_ONLY_TEXT})))
             if data['item_count'] is not None:
                 db.execute('INSERT INTO orchestration_v2_projection_thread_item_counts VALUES (?, ?)',
                            (thread, data['item_count']))
@@ -402,8 +396,7 @@ def row_queries(statements):
 # orc's ruling (2026-12-21 12:19 IST, item 2), written out here independently of the
 # script: the non-text metadata of the child's own rows the receipt may read.
 RULED_READS = {
-    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status'},
-    'orchestration_v2_turn_item_positions': {'thread_id', 'turn_item_id', 'ordinal'},
+    'orchestration_v2_projection_turn_items': {'turn_item_id', 'thread_id', 'run_id', 'type', 'status', 'ordinal'},
     'orchestration_v2_projection_thread_item_counts': {'thread_id', 'item_count'},
     'orchestration_v2_projection_messages': {
         'message_id', 'thread_id', 'run_id', 'role', 'streaming', 'created_at', 'payload_json'},
@@ -502,7 +495,7 @@ def test_a_text_column_query_would_be_caught(tmp_path, monkeypatch):
 def test_a_query_without_the_thread_filter_reads_another_thread_and_fails(tmp_path, monkeypatch):
     window = fixture(tmp_path)
     monkeypatch.setitem(receipt.STATE_QUERIES, 'items', receipt.STATE_QUERIES['items'].replace(
-        'WHERE i.thread_id = ?', 'WHERE ? IS NOT NULL'))
+        'WHERE thread_id = ?', 'WHERE ? IS NOT NULL'))
     with pytest.raises(ValueError, match='not the complete child thread|unknown activity'):
         record(tmp_path, window)
 
@@ -639,6 +632,31 @@ def test_the_pinned_schema_is_the_whole_real_table_and_the_fixture_matches_it(tm
             assert db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,)).fetchall() == [('table',)]
             assert dict(db.execute('SELECT name, type FROM pragma_table_info(?)', (table,))) == columns
     assert set(receipt.STATE_SCHEMA) == set(TABLES)
+    assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
+
+
+def test_item_order_comes_from_the_items_own_rows(tmp_path):
+    window = fixture(tmp_path)
+    def change(state):
+        items = state['state']['child']['items']
+        for n, item in enumerate(items):
+            item['position'] = 1_000_000 + n  # T3 numbers items in ranges of a million per run
+        items.reverse()  # the rows' own order must not matter
+    edit_t3(tmp_path, change)
+    items = FakeT3(tmp_path).activity('child')['items']
+    assert [i['position'] for i in items] == [1_000_000 + n for n in range(len(items))]
+    assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
+
+
+def test_a_leftover_positions_table_is_never_read(tmp_path):
+    """A database last written by an older T3 still has the dropped table; the items' own rows decide."""
+    window = fixture(tmp_path)
+    with closing(sqlite3.connect(state_db(tmp_path))) as db:
+        db.execute('CREATE TABLE orchestration_v2_turn_item_positions'
+                   ' (thread_id TEXT, turn_item_id TEXT, ordinal INTEGER, PRIMARY KEY (thread_id, turn_item_id))')
+        db.execute('INSERT INTO orchestration_v2_turn_item_positions'
+                   ' SELECT thread_id, turn_item_id, -ordinal FROM orchestration_v2_projection_turn_items')
+        db.commit()
     assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
 
 

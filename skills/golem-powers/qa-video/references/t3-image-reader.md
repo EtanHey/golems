@@ -124,7 +124,7 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    response, a missing or locked state database (250 ms busy timeout), a WAL
    state database without T3's `-wal` and `-shm` files (T3 is not running;
    the database is then not opened at all, so nothing is left behind in T3's
-   folder) and a missing stored attachment stop `T3_UNAVAILABLE`. The six
+   folder) and a missing stored attachment stop `T3_UNAVAILABLE`. The five
    tables the receipt reads are pinned whole: each must be a table, not a
    view, with exactly the pinned columns and declared types. Any missing,
    added, renamed or retyped column stops `T3_SCHEMA_CHANGED` before any row
