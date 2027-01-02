@@ -2288,7 +2288,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
                  scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None, build=None,
-                 clone_modules=None):
+                 clone_modules=None, proven_names=()):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -2368,7 +2368,12 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                                     if stat.S_ISREG(mode) else entry_id(info))
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
-        if release_tree is None and not ruled:
+        if release_tree is None and not ruled and rel not in proven_names:
+            if clone_modules is not None and not stat.S_ISDIR(mode) and (
+                    ruled_extra_name(name) or name.casefold().endswith(CLONE_ARCHIVES)
+                    or (name.casefold().endswith(CLONE_MEDIA)
+                        and (not stat.S_ISREG(mode) or rel.startswith('.git/')))):
+                raise Refused(f'recording, archive, certificate or session file ({rel})')
             skip, folders = deny_skip, parts[:-1]
             if display_source:
                 skip = skip | {'*token*'}
@@ -6030,6 +6035,14 @@ def check_checkout_metadata(bound, *, clone=False, review=False):
     """Repeat this walk before each proof, including the final one before removal."""
     for rel, info, fd, name in walk_fd(bound.root_fd):
         if clone:
+            # These structural gates must precede the first Git command. Name checks
+            # follow the comparison of HEAD, index and raw working tree bytes.
+            if stat.S_IFMT(info.st_mode) not in ENTRY_TYPES:
+                raise Refused(f'contains a special file: {rel}')
+            if info.st_dev != bound.info.st_dev:
+                raise Refused(f'contains a mount point: {rel}')
+            if fold(name) == '.git' and rel != '.git':
+                raise Refused(f'contains Git metadata: {rel}')
             if fold(rel) == '.git/objects/info/alternates' and not review:
                 raise Refused(f'shared object store ({rel})')
             if rel.startswith('.git/') and stat.S_ISLNK(info.st_mode):
@@ -6037,11 +6050,6 @@ def check_checkout_metadata(bound, *, clone=False, review=False):
                     target = os.readlink(name, dir_fd=fd)
                     raise Refused(f'link in Git metadata ({rel}) points to {json.dumps(target)}')
                 raise Refused(f'link in Git metadata ({rel})')
-            if not stat.S_ISDIR(info.st_mode) and (
-                    ruled_extra_name(name) or name.casefold().endswith(CLONE_ARCHIVES)
-                    or (name.casefold().endswith(CLONE_MEDIA)
-                        and (not stat.S_ISREG(info.st_mode) or rel.startswith('.git/')))):
-                raise Refused(f'recording, archive, certificate or session file ({rel})')
         if fold(rel) == '.git/info/grafts':
             raise Refused('checkout contains .git/info/grafts')
         if rel.startswith('.git/worktrees/'):
@@ -6545,11 +6553,34 @@ def check_clone_media(repo, head, media):
             raise Refused(f'media bytes absent from HEAD ({rel})')
 
 
-def clone_files(bound, keys, modules, *, removing, saving, review=False):
+def proven_folders(keys, proven):
+    """A folder needs a proven child and no unproven child, including empty subfolders.
+    Both walks insert each parent before its children."""
+    parents, blocked = set(), set()
+    for rel in reversed(keys):
+        if rel == '.':
+            continue
+        parent = rel.rpartition('/')[0]
+        if rel in parents and rel not in blocked:
+            proven.add(rel)
+        parents.add(parent)
+        if rel not in proven:
+            blocked.add(parent)
+
+
+def clone_files(bound, keys, *, removing, saving, review=False):
     """Check the index against HEAD and the actual files against the index, including stat-clean files."""
     repo = bound.target
-    if retirement_git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD', '--'):
-        raise Refused('staged changes')
+    head = retirement_git(repo, 'rev-parse', '--verify', 'HEAD^{commit}').strip().decode()
+    staged = retirement_git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', head, '--')
+    if staged:
+        raise Refused(f'staged changes ({os.fsdecode(staged.split(bytes(1), 1)[0])})')
+    committed = {}
+    for row in retirement_git(repo, 'ls-tree', '-r', '-z', head).split(b'\0')[:-1]:
+        about, raw = row.split(b'\t', 1)
+        mode, kind, oid = about.split()
+        if kind == b'blob':
+            committed[os.fsdecode(raw)] = (mode, oid)
     tracked = {}
     for row in retirement_git(repo, 'ls-files', '-v', '--stage', '-z').split(b'\0')[:-1]:
         about, raw = row.split(b'\t', 1)
@@ -6558,6 +6589,10 @@ def clone_files(bound, keys, modules, *, removing, saving, review=False):
         if flag != b'H' or stage != b'0' or mode not in (b'100644', b'100755', b'120000'):
             raise Refused(f'hidden, unmerged or submodule path ({path})')
         tracked[path] = (mode, oid)
+        if committed.pop(path, None) != (mode, oid):
+            raise Refused(f'index differs from HEAD ({path})')
+    if committed:
+        raise Refused(f'missing index entry ({min(committed)})')
     output, loose, ignored_links = set(), set(), set()
     status = retirement_git(repo, 'status', '--porcelain=v1', '-z', '--ignored=matching',
                             '--untracked-files=all' if saving else '--untracked-files=normal',
@@ -6583,11 +6618,7 @@ def clone_files(bound, keys, modules, *, removing, saving, review=False):
             raise Refused(f'{error} ({path})') from None
         output.add(path)
 
-    for root, rel in modules.items():
-        if root not in output:
-            raise Refused(f'no proven ignored install for package entry ({rel})')
-
-    ids, media = {}, {}
+    ids, media, proven = {}, {}, set()
     for rel, info, fd, name in walk_fd(bound.root_fd):
         ids[rel] = entry_id(info)
         if stat.S_ISDIR(info.st_mode):
@@ -6601,7 +6632,7 @@ def clone_files(bound, keys, modules, *, removing, saving, review=False):
             if (rel not in loose and rel not in ignored_links and not rel.startswith('.git/')
                     and not any(str(p) in output for p in Path(rel).parents)):
                 raise Refused(f'unaccounted file ({rel})')
-            if not is_media:
+            if not is_media or not stat.S_ISREG(info.st_mode) or rel.startswith('.git/'):
                 continue
         mode = b'100755' if info.st_mode & stat.S_IXUSR else b'100644'
         blob = hashlib.sha1(b'blob %d\0' % info.st_size, usedforsecurity=False)
@@ -6618,7 +6649,9 @@ def clone_files(bound, keys, modules, *, removing, saving, review=False):
                         or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != keys[rel]):
                     raise drift(rel)
         oid = blob.hexdigest().encode()
-        if is_media:
+        if expected == (mode, oid):
+            proven.add(rel)
+        elif is_media and stat.S_ISREG(info.st_mode):
             media[rel] = oid
         if expected is not None and expected != (mode, oid):
             if not saving or expected[0] != mode or not stat.S_ISREG(info.st_mode):
@@ -6626,7 +6659,8 @@ def clone_files(bound, keys, modules, *, removing, saving, review=False):
             loose.add(rel)
     if tracked:
         raise Refused(f'missing tracked file ({min(tracked)})')
-    return ids, sorted(loose), media, sorted(ignored_links)
+    proven_folders(keys, proven)
+    return ids, sorted(loose), media, sorted(ignored_links), proven, output, head
 
 
 def clone_file_proof(path, rel, expected=None):
@@ -6705,8 +6739,6 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
             require_bound_as_checked(bound, idents, index)
         keys = entry_keys(bound)
         modules, scans = {}, {}
-        size, tree = inspect_tree(bound, home, None, retired=True, name_rules='build-output',
-                                  clone_modules=modules, name_out=scans)
         check_checkout_metadata(bound, clone=True, review=bool(keeper))
         if keeper:
             review_proofs(entry, entries)
@@ -6721,8 +6753,13 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         standalone_checkout(target)
         if not keeper:
             check_clone_peer(bound, origin)
-        ids, loose, media, ignored_links = clone_files(bound, keys, modules, removing=plan is not None,
-                                                      saving='saved_to' in entry, review=bool(keeper))
+        ids, loose, media, ignored_links, proven, output, head = clone_files(
+            bound, keys, removing=plan is not None, saving='saved_to' in entry, review=bool(keeper))
+        size, tree = inspect_tree(bound, home, None, retired=True, name_rules='build-output',
+                                  clone_modules=modules, name_out=scans, proven_names=proven)
+        for root, rel in modules.items():
+            if root not in output:
+                raise Refused(f'no proven ignored install for package entry ({rel})')
         if check_borrowers and plan is None:
             check_clone_borrowers(bound, home, *borrower_args, cache=borrower_cache, receipt=receipt)
         confirm_root(bound)
@@ -6734,6 +6771,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         bundled = bundle_commits(work_root, entry['bundles']) if stamps else ()
         clone_history(target, origin, url, entry, keys, receipt, bundled=bundled,
                       lender=keeper if borrowed else None, media=bool(keeper and media))
+        if head != receipt['head']:
+            raise Refused('clone HEAD changed during verification')
         if keeper:
             receipt.update(kept=str(keeper), bundles=entry.get('bundles', []), unlinked_links=ignored_links)
         check_clone_media(target, receipt['head'], media)
@@ -6970,6 +7009,7 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     ancestors = bound.target.relative_to(home).parts
     keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
     sources, loose, links, denied, blobs = set(), {}, [], {}, {}
+    matched, folders = set(), set()
     for rel, info, fd, name in checked_copy_entries(bound, 'source-copy'):
         kind = stat.S_IFMT(info.st_mode)
         keys[rel] = unlink_key(info)
@@ -6977,7 +7017,9 @@ def source_copy_proof(bound, home, entry, entries, tracked):
         rows = tracked.get(rel, ())
         oid = None if kind == _DIR else blob_id(fd, name, info)
         proven = any(row[0] == kind and oid in (None, row[1]) for row in rows)
-        label = copy_name_label(name, ancestors, rel, info, check_names=not proven)
+        if proven:
+            (folders if kind == _DIR else matched).add(rel)
+        label = copy_name_label(name, ancestors, rel, info, check_names=True)
         if kind == _DIR and not proven and bytecode_source(rel):
             label = 'a folder named like bytecode'
         if label:
@@ -6999,8 +7041,9 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     if unknown := [rel for rel in edited if saved is None or rel not in saved[1]]:
         raise Refused(f'source-copy: {count_of(len(unknown), "file fits", "files fit")} no listed commit and no copy '
                       f'under saved_to: {listing(unknown)}. Name the commit or save the files, then preview again.')
+    proven_folders(keys, matched)
     for rel, label in denied.items():
-        if rel not in bytecode:
+        if rel not in bytecode and (rel not in matched or (keys[rel][2] == _DIR and rel not in folders)):
             raise Refused(f'source-copy: contains {label} ({rel}). Move it out if it is yours to keep, '
                           'then preview again.')
     note = (f'{count_of(len(keys) - 1, "entry", "entries")}, all files in the listed commits except {len(bytecode)} '
