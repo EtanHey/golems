@@ -1384,6 +1384,8 @@ def validate_entry(entry, home, *, inventory_only=False):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if inventory_only and key in ('reason', 'authority', 'list'):
+            continue
         if kind == 'runtime-copy' and key == 'reason' and key not in entry:
             continue
         if key in ('saved_to', 'kept'):
@@ -1480,7 +1482,7 @@ def validate_entry(entry, home, *, inventory_only=False):
     if (kind == 'review-clone' and not review_t3 and target.parent != kept.with_name(kept.name + '-worktrees')
             and not any(p in rel.parts[1:-1] for p in SOURCE_COPY_PARENTS)):
         raise Refused('review-clone: name a clone below a top-level .build.noindex or .build')
-    if kind in (*CLONE_KINDS, 'listed-output'):
+    if not inventory_only and kind in (*CLONE_KINDS, 'listed-output'):
         if not re.search(r'"\s*[^"\s][^"\r\n]*"|“\s*[^”\s][^”\r\n]*”', entry['authority']):
             raise Refused(f'{kind}: quote the owner’s written release in authority')
         validate_lists(entry)
@@ -6621,7 +6623,8 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
         about, raw = row.split(b'\t', 1)
         flag, mode, oid, stage = about.split()
         path = os.fsdecode(raw)
-        if flag != b'H' or stage != b'0' or mode not in (b'100644', b'100755', b'120000'):
+        if (flag != b'H' or stage != b'0' or mode not in (b'100644', b'100755', b'120000')
+                or fold(path.split('/', 1)[0]) == '.git'):
             raise Refused(f'hidden, unmerged or submodule path ({path})')
         tracked[path] = (mode, oid)
         if committed.pop(path, None) != (mode, oid):
@@ -6931,10 +6934,22 @@ def unique_fields(pairs):
     return result
 
 
+def read_list_bytes(path):
+    fd = open_parent(Path(path))
+    try:
+        name = Path(path).name
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_LIST_BYTES:
+            raise Refused('expected one regular list file with one link within the size limit')
+        return read_regular(fd, name, info, MAX_LIST_BYTES, stable=True)
+    finally:
+        os.close(fd)
+
+
 def read_owner_list(path, target, entry, entries):
     try:
         separate_proof_folder(Path(path), entries, 'list file')
-        raw = read_bound_file(path, MAX_LIST_BYTES, stable=True)
+        raw = read_list_bytes(path)
         digest = sha256_bytes(raw)
         quotes = re.findall(r'"([^"\r\n]*)"|“([^”\r\n]*)”', entry['authority'])
         if not any(re.search(r'(?<!\w)' + digest + r'(?!\w)', straight or curly) for straight, curly in quotes):
@@ -6951,14 +6966,24 @@ def read_owner_list(path, target, entry, entries):
 
 # Avoid running multiple look-behinds at every byte of a multi-GB database.
 # These are the mandatory prefixes of SCRATCH_CREDENTIALS and CLEARED_TOKENS.
-LISTED_MARKERS = (b'"private_key"', b'-----BEGIN ', b'PuTTY-User-Key-File-', b'sk-', b'ghp_', b'gho_', b'ghu_',
-                  b'ghs_', b'ghr_', b'github_pat_', b'sbp_', b'xoxb-', b'xoxa-', b'xoxp-', b'xoxr-', b'xoxs-',
-                  b'AKIA', b'ASIA', b'sk_live_', b'rk_live_', b'npm_', b'hf_')
+LISTED_MARKERS = (b'sk-', b'ghp_', b'gho_', b'ghu_', b'ghs_', b'ghr_', b'github_pat_', b'sbp_', b'xoxb-',
+                  b'xoxa-', b'xoxp-', b'xoxr-', b'xoxs-', b'AKIA', b'ASIA', b'sk_live_', b'rk_live_', b'npm_', b'hf_')
+LISTED_ARMOR = re.compile(rb'----[- ]*BEGIN [A-Z0-9 -]*PRIVATE[ _-]+KEY', re.I)
 
 
 def listed_hit(data, pos=0):
-    if any(marker in data for marker in LISTED_MARKERS):
-        return cleared_credential(data, pos)
+    if b'----' in data and LISTED_ARMOR.search(data, pos):
+        return 'armored private key'
+    for label, pattern in SCRATCH_CREDENTIALS:
+        if label != 'provider token' and pattern.search(data, pos):
+            return label
+    for marker in LISTED_MARKERS:
+        start = data.find(marker, pos)
+        while start >= 0:
+            for label, pattern in SCRATCH_CREDENTIALS + CLEARED_TOKENS:
+                if label == 'provider token' and pattern.match(data, start):
+                    return label
+            start = data.find(marker, start + 1)
     return None
 
 
@@ -7016,6 +7041,8 @@ def check_live_databases(home, pages):
                 continue
             for name in os.listdir(fd):
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISLNK(info.st_mode) and never_exempt(name, True) == 'database':
+                    raise Refused(f'cannot compare linked live database ({folder / name})')
                 if not stat.S_ISREG(info.st_mode) or info.st_size not in pages:
                     continue
                 handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
@@ -7124,8 +7151,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
 
 
 def list_output(path, home):
-    target = validate_entry(dict(kind='listed-output', path=path, reason='inventory', authority='"inventory"',
-                                 list=str(home / 'inventory.json')), home, inventory_only=True)
+    target = validate_entry(dict(kind='listed-output', path=path), home, inventory_only=True)
     with check_path(target, home, listed=True) as bound:
         doc, keys, _, _ = inventory(bound)
         confirm_root(bound)
@@ -7142,7 +7168,7 @@ def recheck_lists(home, hashes, pages):
     check_live_databases(home, pages)
     for path, digest in hashes.items():
         try:
-            if sha256_bytes(read_bound_file(path, MAX_LIST_BYTES, stable=True)) != digest:
+            if sha256_bytes(read_list_bytes(path)) != digest:
                 raise Refused('SHA-256 changed')
         except (OSError, Refused, ValueError) as error:
             raise Refused(f'list file {path}: {error}') from None

@@ -54,7 +54,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 ## Manifest
 
 A JSON list. Each entry names one directory, except for `verified-archive`, `drive-verified-raw` and
-`model-graph` (one file each) and `worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one
+`model-graph` (one file each) and `worktree-scratch`, `ignored-eval-run`, `listed-output` and `archive-work-copy` (one directory or one
 regular file each).
 
 ```json
@@ -77,7 +77,7 @@ from the stored name (case or Unicode normalisation) is refused. An entry that i
 duplicate of, or nests inside, another entry is refused, compared the way APFS compares
 names (case-folded, NFC), so a parent folder can never sweep the entries below it.
 
-A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
+A manifest may mix kinds. Some rows keep proof files, including every [owner list](#listed-output), a `retired-checkout` row's bundles and
 patches, a `verified-archive` or `archive-work-copy` row's six receipt files and its `receipt_dir`, an
 `unreleased-bundle` row's `authority_file`, and the `ruling_file` of any `ruled-folder`, `ignored-eval-run`,
 `drive-verified-raw`, `hub-model`, `store-work-copy` or `archive-work-copy` row. A `store-work-copy`
@@ -103,7 +103,8 @@ refused for another reason still refuses the rows it conflicts with.
 | `old-keg` | One unused older Homebrew release with a newer rollback version still installed. [Old kegs](#old-kegs) |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
-| `review-clone` | A [finished review clone](#review-clone) in an ignored build folder or directly under `~/.t3/worktrees/<repo>/`. Name the checkout that stays and any bundles that preserve local history. |
+| `review-clone` | A [finished review clone](#review-clone) in an ignored build folder, directly under `~/.t3/worktrees/<repo>/` or beside the keeper with a local or missing origin. Name the checkout that stays and any bundles that preserve local history. |
+| `listed-output` | One ignored file or folder below a checkout's top-level `.build.noindex`, `.build` or `.test-tmp`. The owner releases the [exact inventory](#listed-output) by hash. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `store-work-copy` | One [listed database rehearsal folder](#store-work-copy) in Library/Caches or a checkout's .build.noindex, with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -886,17 +887,19 @@ who wrote it and that it releases this clone.
   lightweight tag names, unreferenced blobs and trees, hooks, config and exclude rules
   go with the clone without separate approval.
 - **Clean and unused.** The index must match HEAD. By default each tracked file or link must
-  match its Git blob and any untracked file refuses. The only ignored paths allowed are
+  match its Git blob and any untracked file refuses. Apart from [listed paths](#listed-paths-in-a-clone), the only ignored paths allowed are
   real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),
   including the manifest or lockfile beside `node_modules` and `.next`. Only inside a proven
   ignored `node_modules` does the [build-output name rule](#names-judged-by-place-build-output-and-cache)
   apply. For example, a package's `basic-credentials.d.mts` needs a package manifest and a
-  full credential scan. The common deny lists still apply elsewhere. Archives, certificates and
-  session files refuse even when tracked. Audio and video files must be regular files whose raw
-  bytes match a regular Git blob in the exact HEAD proven on origin. This covers a tracked demo
-  and its copy in an ignored build folder. A staged file, an older commit or a Git LFS pointer
-  cannot prove the recording's bytes. An open file or a process running
-  from the clone refuses it.
+  full credential scan. An open file or a process running from the clone refuses it.
+- **Tracked names.** A tracked file or link can have any name, including `backup/SessionTest.py`.
+  The index, Git mode and raw bytes or link text must match that exact path in HEAD. Origin
+  must prove HEAD, or a review clone's verified bundle must preserve it. A denied folder
+  needs proof for every child, including nested folders. A [listed path](#listed-paths-in-a-clone)
+  can supply proof for loose output. Git metadata keeps its checks.
+  The old media rule still covers a loose regular copy of a demo when its bytes match a
+  regular blob in HEAD on origin. A Git LFS pointer cannot prove a recording's bytes.
 - **Optional saved copies.** To release unstaged edits or untracked files, first save them
   yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.
   For example, `logs/run.log` in the clone needs `logs/run.log` under that folder. Use a
@@ -947,11 +950,16 @@ Name the clone itself and the main checkout you keep. Quote the owner's written 
 }]
 ```
 
-Use either `~/.t3/worktrees/<repo>/<name>` or a clone below the keeper's top-level ignored
+Use `~/.t3/worktrees/<repo>/<name>` or a clone below the keeper's top-level ignored
 `.build.noindex` or `.build`. In a build folder, the keeper must be the nearest checkout.
 No enclosing checkout may track the clone. Both the clone and `Gits/<repo>` need real `.git`
 directories. The clone's origin can be the keeper's GitHub repository, the keeper's absolute
-path, or absent. It may borrow objects only from the keeper.
+path, an absolute path to a local Git bundle, or absent. It may borrow objects only from the keeper.
+
+A sibling such as `Gits/sample-worktrees/finished` can use this kind when its origin is
+the exact keeper path, a local bundle file or absent. Use `released-clone` for a sibling
+with a GitHub origin. A bundle named as the origin proves no history by itself. Include
+it in `bundles` to prove local commits or a stash.
 
 The [released-clone](#released-clone) checks apply, including `saved_to`, `release_tags` and the
 exact `reflog_only` count. The live listing comes from the keeper's GitHub origin. For local
@@ -960,6 +968,80 @@ Omit `bundles` when none are needed. An ignored symlink with a build-output name
 is unlinked without following it, even if its destination is missing. The receipt names these
 links in `unlinked_links`. Preview and receipt count unpublished commits held in the borrowed
 store that no ref or reflog in either checkout reaches (`unreferenced_in_keeper`). Git may prune them.
+
+## `listed-output`
+
+Choose one regular file or folder **below** the nearest checkout's top-level `.build.noindex`,
+`.build` or `.test-tmp`. Git must ignore it. No enclosing checkout may track it in the
+index or HEAD. The build or test folder itself stays.
+
+Write the inventory outside every removal target. This command reads the target and prints
+JSON. It makes no preview or receipt.
+
+```sh
+guarded-remove --list "$HOME/Gits/sample/.test-tmp/run" > "$HOME/run-list.json"
+shasum -a 256 "$HOME/run-list.json"
+```
+
+Read the summary and entries before asking the owner to release them. The summary groups
+files and links by first folder and ending, counts logical bytes, shows the ten largest
+regular files and gives the oldest and newest change times in Unix nanoseconds. A dot
+means the root. Each entry gives its type, size and SHA-256. A link contributes its text.
+A directory has zero data bytes and the empty digest. Its children have their own entries.
+
+```json
+[{
+  "kind": "listed-output",
+  "path": "/Users/<you>/Gits/sample/.test-tmp/run",
+  "list": "/Users/<you>/run-list.json",
+  "large": ["trial/results.db"],
+  "reason": "Finished test run",
+  "authority": "\"Release the test output in list <full lowercase SHA-256>\""
+}]
+```
+
+Use the owner's actual quotation with the full digest of the final list file. The tool
+checks the digest inside the quotation. The caller checks who wrote it. Name every
+regular file of 1 GiB or more in `large`, relative to the target. For a single file use
+its basename. Omit `large` when none qualify. Each list covers at most 50,000 entries
+and 10 GiB, with a 32 MiB limit on the list itself.
+
+### Listed paths in a clone
+
+Add `listed` to a review or released clone row. Each key is an exact untracked or ignored
+path relative to the clone. Generate one list for each path. Quote every digest in
+`authority` and give any `large` names relative to the clone.
+
+```json
+{
+  "listed": {".build.noindex/tests": "/Users/<you>/test-list.json"},
+  "large": [".build.noindex/tests/seed.db"],
+  "authority": "\"Release this clone and the files in list <full lowercase SHA-256>\""
+}
+```
+
+This cannot release a tracked edit. A listed path in a clone still refuses recordings
+and archives. A standalone ignored zip can use `listed-output`.
+
+### What a list can release
+
+Database, backup, model and session names can pass. Key, credential and certificate
+names still refuse. The scan checks regular files and link text for credential content.
+For a provider-token example only, add a top-level field such as
+`"accept": {"assets/demo.js": "<file SHA-256>"}` to the list before hashing it.
+Only the [ruled-folder](#ruled-folder) web endings qualify. A private key, a denied
+credential name, an unnecessary acceptance or a mismatched hash refuses the row.
+
+The tool checks for open files, running programs, links outside the hard-link group,
+other owners, mount points, special files and Git metadata. It never follows listed
+links. A matching size and first page of a database directly in `~/.local/share` or
+`~/.t3/userdata` refuses the row. SQLite supplies the page size. Otherwise the check
+uses the first 4 KiB. A changed first page can hide a copy. Stop writers before preview.
+
+Preview and apply compare the complete tree and summary to the list. The last check
+before removal repeats the scan and checks the list file again. Keep the list as a
+regular file with one link. Preview and receipts record its path and SHA-256 in
+`list_sha256`. A changed entry needs a fresh list and release.
 
 ## `worktree-scratch`
 
@@ -1260,11 +1342,11 @@ commits its files come from.
 - **Forks and attributes.** A resource fork, or any extended attribute other than
   macOS's own quarantine, provenance, privacy and last-used marks, refuses the row,
   because no commit holds it.
-- **Names.** The database, model, backup and secret [name lists](#refusals-the-whole-entry-nothing-removed)
-  do not apply to a file or folder that a commit proves. They do apply to the copy's
+- **Names.** The [name lists](#refusals-the-whole-entry-nothing-removed), including session history,
+  do not apply to a file that a commit proves, such as `sessions/sample.jsonl`. A denied
+  folder must be in a listed commit and contain only proven entries. The lists apply to the copy's
   own name and to files in no commit, except the bytecode described above. If its `.py`
-  is missing or edited, the lists apply. Session history refuses even when a commit
-  has it.
+  is missing or edited, the lists apply.
 - **Links and use.** A file with a second hard link refuses. Preview and apply check
   open files and running programs. Every entry must be unchanged from the preview
   until its removal.
@@ -1858,7 +1940,8 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout`, `released-clone` and `review-clone` (except names judged by place inside its proven ignored
+`retired-checkout`, `released-clone` and `review-clone` (except [proven tracked names](#released-clone),
+[listed paths](#listed-paths-in-a-clone) and names judged by place inside proven ignored
 `node_modules`) and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and

@@ -6987,6 +6987,82 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         for data in (b'"private_key": "x"', b'-----BEGIN ' + b'PRIVATE KEY-----', b'PuTTY-User-Key-File-2: '):
             self.assertIn('private key', self.module.listed_hit(data))
 
+    def test_listed_private_key_disguised_as_example(self):
+        folder = self.listed_tree()
+        name = 'test.js'
+        (folder / name).write_bytes(b'ghp_' + b'x' * 20 + b'\n---- BEGIN SSH2 ENCRYPTED ' + b'PRIVATE KEY ----')
+        doc = self.list_fixture(folder)
+        doc['accept'] = {name: doc['entries'][name]['sha256']}
+        self.assert_refused(self.listed_release(folder, doc), 'private key')
+
+    def test_listed_process_during_read(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        def start():
+            self.processes.append((987, str(folder / 'running')))
+        # Three files per pass. Fire on the first file of the last scan.
+        result = self.apply_with([row], patches=[self.after_call('listed_file', 4, start)])
+        self.assertIn('987', result.stderr)
+        self.assertTrue(folder.exists())
+
+    def test_listed_hardlinked_proof(self):
+        row = self.released_clone()
+        folder = self.put_tree(self.repo / 'notes', {'test.db': 'fixture'})
+        proof = self.listed_release(folder)
+        row.update(listed={'notes': proof['list']}, authority=proof['authority'])
+        (self.repo / 'dist').mkdir()
+        os.link(proof['list'], self.repo / 'dist/proof')
+        self.assert_refused(row, 'list file')
+
+    def test_listed_single_large(self):
+        file = self.listed_tree() / 'model.safetensors'
+        row = self.listed_release(file)
+        with mock.patch.object(self.module, 'LISTED_LARGE', 7):
+            self.assert_refused(row, 'large')
+            self.eligible(dict(row, large=[file.name]))
+
+    def test_listed_linked_live_store(self):
+        folder = self.listed_tree()
+        live = self.home / '.local/share/store.db'
+        live.parent.mkdir(parents=True)
+        live.symlink_to(folder / 'backup/tagged.db')
+        self.assert_refused(self.listed_release(folder), 'store.db')
+
+    def test_listed_final_single_swap(self):
+        file = self.listed_tree() / 'model.safetensors'
+        row = self.listed_release(file)
+        def change():
+            file.rename(self.home / 'keep')
+            file.symlink_to(self.home / 'keep')
+        result = self.apply_with([row], patches=[self.after_call('check_no_process', 2, change)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(file.is_symlink())
+
+    def test_listed_edited_clone(self):
+        row = self.saved_clone()
+        self.tracked.write_text('edit')
+        self.put_tree(self.saved, {'file': 'edit'})
+        proof = self.listed_release(self.tracked)
+        row.update(listed={'file': proof['list']}, authority=proof['authority'])
+        self.assert_refused(row, 'tracked')
+
+    def test_listed_directory_names(self):
+        folder = self.listed_tree()
+        for name in ('backup/.env', 'secrets', 'session/password'):
+            self.put_tree(folder, {name + '/data': 'fixture'})
+            self.assert_refused(self.listed_release(folder), 'credential')
+            (folder / name / 'data').unlink()
+            (folder / name).rmdir()
+
+    def test_listed_git_after_read(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        def add():
+            self.repo_git('add', '-f', '.build.noindex/run/backup/tagged.db')
+        result = self.apply_with([row], patches=[self.unused_hook(2, add)])
+        self.assertIn('Git tracks', result.stderr)
+        self.assertTrue(folder.is_dir())
+
     def test_clone_manifest(self):
         entry = self.released_clone(manifest=False)
         self.put_tree(self.repo, {'node_modules/pkg/index.js': 'work'})
