@@ -5708,6 +5708,125 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         alternate.write_text(os.path.relpath(self.repo / '.git/objects', alternate.parent.parent) + '\n')
         self.assert_refused(entry, 'borrows')
 
+    def borrower_file(self, lines):
+        other = self.peer / 'project/.build/checkouts/other'
+        self.repo_git('clone', '--shared', '.', str(other))
+        alternate = other / '.git/objects/info/alternates'
+        alternate.write_text('\n'.join(lines) + '\n')
+        return alternate
+
+    def test_clone_borrower_dead_nested(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['../gone', '# ignored', '', 'missing'])
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertIn('dangling_alternates=2', preview.stdout)
+        alternate.write_text('../gone\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r.get('dangling_alternates') for r in self.receipts()], [2, 2, 1])
+
+    def deep_borrower_folder(self, borrower=False):
+        root = self.peer / '.build.noindex'
+        root.mkdir(exist_ok=True)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            name = 'x' * 200
+            for _ in range(8):
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            if borrower:
+                other = self.base / 'other'
+                self.repo_git('clone', '--shared', '.', str(other))
+                os.rename(other, 'other', dst_dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    def test_clone_borrower_long_empty(self):
+        entry = self.review_clone()
+        self.deep_borrower_folder()
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+
+    def test_clone_borrower_long_live(self):
+        entry = self.review_clone()
+        self.deep_borrower_folder(borrower=True)
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_mixed_lines(self):
+        entry = self.review_clone()
+        self.borrower_file(['missing', str(self.repo / '.git/objects')])
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_normalize_first(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file([])
+        relative = os.path.relpath(self.repo / '.git/objects', alternate.parent.parent)
+        alternate.write_text('missing/../' + relative + '\n')
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_denied(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['blocked'])
+        blocked = alternate.parent.parent / 'blocked'
+        blocked.mkdir()
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o700)
+        self.assert_refused(entry, str(alternate))
+
+    def test_clone_borrower_loop(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['loop'])
+        (alternate.parent.parent / 'loop').symlink_to('loop')
+        self.assert_refused(entry, str(alternate))
+
+    def test_clone_borrower_ordinary_objects(self):
+        entry = self.review_clone()
+        self.repo_git('clone', '--shared', '.', str(self.peer / 'objects/ab/other'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_bare_fanout(self):
+        entry = self.review_clone()
+        bare = self.peer / 'mirror.git'
+        self.repo_git('clone', '--bare', '--no-local', '.', str(bare))
+        for name in ('ab', 'pack', 'info'):
+            self.put_tree(bare / 'objects' / name, {'objects/info/alternates': '"unresolved"'})
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+        self.put_tree(bare, {'objects/info/alternates': str(self.repo / '.git/objects')})
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_shared_search(self):
+        entries, left, right = self.clone_pair()
+        right.write_bytes(left.read_bytes())
+        marker = self.peer / 'probe'
+        marker.mkdir()
+        scan, visits = os.scandir, []
+
+        def count(path):
+            if os.path.samefile(path, marker):
+                visits.append(right.exists())
+            return scan(path)
+
+        with mock.patch.object(os, 'scandir', count):
+            preview = self.run_tool(entries)
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
+            self.assertEqual(len(visits), 1)
+            visits.clear()
+            result = self.run_tool(entries, '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(visits), 2)
+
+    def test_clone_borrower_second_row(self):
+        entries, left, right = self.clone_pair()
+        right.write_bytes(left.read_bytes())
+        self.borrower_file([str(Path(entries[1]['path']) / '.git/objects')])
+        result = self.run_tool(entries)
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE', 'REFUSED'], result.stdout)
+        self.assertIn('borrows this clone', result.stdout)
+
     def test_clone_main_build_borrower(self):
         entry = self.released_clone()
         self.repo_git('clone', '--shared', '.', str(self.peer / 'sub/.build/borrower'))
