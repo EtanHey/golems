@@ -16,8 +16,7 @@ function restoreEnv(name: string, value: string | undefined): void {
 }
 
 function mockProviderFailure(errorBody: object): typeof globalThis.fetch {
-  return mock(async (input: RequestInfo | URL) => {
-    if (String(input).includes("axiom")) return Response.json({});
+  return mock(async () => {
     return Response.json(errorBody, { status: 400 });
   }) as unknown as typeof globalThis.fetch;
 }

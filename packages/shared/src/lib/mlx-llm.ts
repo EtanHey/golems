@@ -11,7 +11,6 @@
 import { join } from "path";
 import { homedir } from "os";
 import { logCost } from "./cost-tracker";
-import { logLLMCall, logError } from "./axiom";
 
 export function resolveMLXBaseURL(
   env: Record<string, string | undefined> = process.env,
@@ -32,7 +31,6 @@ function trackUsage(
   source: string,
   inputTokens: number,
   outputTokens: number,
-  durationMs = 0,
 ) {
   const timestamp = new Date().toISOString();
   try {
@@ -48,19 +46,6 @@ function trackUsage(
   } catch {
     // Don't let logging failures break the main flow
   }
-
-  // Send to Axiom (fire-and-forget)
-  logLLMCall({
-    model: `mlx-${MODEL}`,
-    source,
-    backend: "mlx",
-    input_tokens: inputTokens,
-    output_tokens: outputTokens,
-    cost_usd: 0,
-    duration_ms: durationMs,
-    tier: "free",
-    success: true,
-  });
 }
 
 /**
@@ -70,7 +55,6 @@ export async function runMLX(
   prompt: string,
   source = "unknown",
 ): Promise<string | null> {
-  const startMs = Date.now();
   try {
     const resp = await fetch(MLX_CHAT_URL, {
       method: "POST",
@@ -87,12 +71,6 @@ export async function runMLX(
         `[MLX] API error ${resp.status} (source: ${source}):`,
         errBody,
       );
-      logError({
-        service: source,
-        error_message: `MLX API ${resp.status}: ${errBody.slice(0, 200)}`,
-        error_type: "mlx_api_error",
-        status_code: resp.status,
-      });
       return null;
     }
 
@@ -104,17 +82,11 @@ export async function runMLX(
     const text = data.choices?.[0]?.message?.content?.trim() ?? "";
     const inputTokens = data.usage?.prompt_tokens ?? 0;
     const outputTokens = data.usage?.completion_tokens ?? 0;
-    const durationMs = Date.now() - startMs;
 
-    trackUsage(source, inputTokens, outputTokens, durationMs);
+    trackUsage(source, inputTokens, outputTokens);
     return text;
   } catch (err) {
     console.error(`[MLX] Error (source: ${source}):`, err);
-    logError({
-      service: source,
-      error_message: (err as Error).message,
-      error_type: "mlx_connection_error",
-    });
     return null;
   }
 }

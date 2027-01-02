@@ -69,16 +69,6 @@ export interface GolemsConfig {
     codex: string;
   };
 
-  /** Observability (Axiom log drain) */
-  observability: {
-    /** Axiom dataset name (set after creating account at axiom.co) */
-    axiomDataset?: string;
-    /** Axiom API token (prefer AXIOM_TOKEN in ~/.config/golems/axiom.env) */
-    axiomToken?: string;
-    /** Enable log drain to Axiom */
-    enabled: boolean;
-  };
-
   /** Cost tracking */
   costs: {
     /** Path to JSONL cost log */
@@ -272,9 +262,6 @@ const DEFAULTS: GolemsConfig = {
     gh: "/usr/local/bin/gh",
     cursor: `${HOME}/.local/bin/cursor`,
     codex: `${HOME}/.nvm/versions/node/v22.0.0/bin/npx`,
-  },
-  observability: {
-    enabled: false,
   },
   costs: {
     logPath: `${HOME}/.golems-zikaron/api_costs.jsonl`,
@@ -694,13 +681,6 @@ tools:
   gh: "/usr/local/bin/gh"
   cursor: "${HOME}/.local/bin/cursor"
   codex: "${HOME}/.nvm/versions/node/v22.0.0/bin/npx"
-
-# Observability (Axiom log drain)
-# Sign up at axiom.co (free tier: 500MB/day)
-# Then put AXIOM_TOKEN (and AXIOM_DATASET) in ~/.config/golems/axiom.env (mode 600)
-observability:
-  enabled: false
-  # axiomDataset: "golems"
 
 # API cost tracking
 costs:

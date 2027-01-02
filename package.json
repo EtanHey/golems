@@ -15,7 +15,6 @@
     "test:spine-gates": "bun test skills/golem-powers/*-gate/evals/ skills/golem-powers/_shared/stop-hook-runtime/evals/ skills/golem-powers/html-dashboard/evals/ skills/golem-powers/research-lifecycle/evals/ skills/golem-powers/golem-install/scripts/"
   },
   "dependencies": {
-    "@axiomhq/js": "^1.4.0",
     "ajv": "^8.18.0",
     "canonicalize": "5.1.0",
     "parse5": "8.1.1",

@@ -76,9 +76,6 @@ describe("doctor without HOME", () => {
     expect(result.stdout).toContain("doctor loaded");
   });
 
-  // Axiom's import of the config module throws first; Bun then hands the
-  // seat-registry import a half-initialized module, so without a HOME
-  // pre-check the row read "Cannot access 'cachedConfig' before initialization".
   it("reports HOME not set on the seat-registry row", () => {
     const env = { ...process.env };
     delete env.HOME;
