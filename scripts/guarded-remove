@@ -6255,64 +6255,141 @@ def review_alternates(repo, keeper, keys):
     return True
 
 
-def check_clone_borrowers(bound, home, keeper=None):
-    """Look for object directories, including bare stores and submodules. Relative alternates start at objects/."""
-    def fail(error):
-        if not isinstance(error, FileNotFoundError):
-            raise error
-
-    def check_store(path, source):
-        if inside_by_identity(os.path.join(path, 'info'), bound.info):
-            raise Refused(f'another repository borrows this clone’s objects ({source})')
-
-    main = keeper or clone_peer(bound.target)
+def scan_clone_borrowers(home, main):
+    """Index store ancestors by identity once. A source inside one clone can still borrow from another."""
+    sources = {}
+    dangling = 0
     worktrees = home / '.t3/worktrees'
+    follow = os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC
 
-    def descend(path, name):
-        if name == 'node_modules':
-            return False
-        if not name.startswith('.build'):
-            return True
-        return name in SOURCE_COPY_PARENTS and (path.is_relative_to(main) or path.is_relative_to(worktrees))
+    def index_store(store_fd, source):
+        # Climb from the actual store, including when a link or a firmlink aliases a target.
+        fd = os.dup(store_fd)
+        try:
+            info = os.fstat(fd)
+            for _ in range(MAX_ANCESTORS):
+                sources.setdefault((info.st_dev, info.st_ino), []).append(source)
+                parent = os.open('..', follow, dir_fd=fd)
+                os.close(fd)
+                fd = parent
+                previous, info = info, os.fstat(fd)
+                if os.path.samestat(info, previous):
+                    return
+            raise Refused(f'too many ancestors ({source})')
+        finally:
+            os.close(fd)
+
+    def alternate_store(path):
+        # Git cancels ".." in the text before looking up any component, even a missing one.
+        # Follow links in the destination, never in the walk or when reading the proof file.
+        fd = os.open('/', follow)
+        try:
+            for part in Path(os.path.normpath(path)).parts[1:]:
+                child = os.open(part, follow, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def inspect_store(parent, store):
+        nonlocal dangling
+        alternate = store / 'info/alternates'
+        try:
+            try:
+                fd = os.open(store.name, follow, dir_fd=parent)
+            except FileNotFoundError:
+                return
+            try:
+                index_store(fd, store)
+                try:
+                    os.stat('info/alternates', dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    return
+            finally:
+                os.close(fd)
+            data = read_bound_file(alternate, stable=True)
+            for raw in data.split(b'\n'):
+                if not raw or raw.startswith(b'#'):
+                    continue
+                if raw.startswith(b'"'):
+                    raise Refused('cannot verify quoted alternate')
+                if b'\0' in raw:
+                    raise Refused('invalid alternate path')
+                try:
+                    fd = alternate_store(store / os.fsdecode(raw))
+                except FileNotFoundError:
+                    dangling += 1
+                    continue
+                try:
+                    index_store(fd, alternate)
+                finally:
+                    os.close(fd)
+        except (OSError, ValueError, Refused) as error:
+            raise Refused(f'cannot check {alternate}: {error}') from None
+
+    def visit(path, name, parent=None, *, git_store=False):
+        try:
+            fd = os.open(name, DIR_FLAGS, dir_fd=parent)
+            try:
+                children = []
+                head = refs = False
+                metadata = fold(path.name) == '.git'
+                with os.scandir(fd) as items:
+                    for item in items:
+                        if item.name == 'HEAD':
+                            head = item.is_file(follow_symlinks=False)
+                        directory = item.is_dir(follow_symlinks=False)
+                        if item.name == 'objects' and (directory or item.is_dir()):
+                            inspect_store(fd, path / item.name)
+                        if not directory:
+                            continue
+                        if item.name == 'refs':
+                            refs = True
+                        key = fold(item.name)
+                        if metadata and key not in ('modules', 'worktrees'):
+                            continue
+                        if git_store and (key in ('pack', 'info') or re.fullmatch('[0-9a-f]{2}', key)):
+                            continue
+                        if key == 'node_modules':
+                            continue
+                        if key.startswith('.build') and not (key in SOURCE_COPY_PARENTS and
+                                (path.is_relative_to(main) or path.is_relative_to(worktrees))):
+                            continue
+                        children.append(item.name)
+                for child in children:
+                    visit(path / child, child, fd, git_store=child == 'objects' and head and refs)
+            finally:
+                os.close(fd)
+        except FileNotFoundError:
+            return  # The folder disappeared. Errors checking an alternate are handled at its file.
+        except (OSError, RecursionError) as error:
+            raise Refused(f'cannot search {path}: {error}') from None
 
     for root in (home / 'Gits', worktrees):
-        for folder, dirs, _ in os.walk(root, onerror=fail):
-            path = Path(folder)
-            if path == bound.target:
-                dirs.clear()
-                continue
-            # Check objects/info at the parent. Never list the object fan-out in Git metadata.
-            has_objects = 'objects' in dirs
-            if fold(path.name) == '.git':
-                dirs[:] = [d for d in dirs if fold(d) in ('modules', 'worktrees')]
-            else:
-                dirs[:] = [d for d in dirs if descend(path, fold(d))]
-            if not has_objects:
-                continue
-            store = path / 'objects'
-            alternate = store / 'info/alternates'
-            try:
-                check_store(store, store)
-            except Refused:
-                try:
-                    os.lstat(store)
-                except FileNotFoundError:
-                    continue
-                raise
-            try:
-                os.lstat(alternate)
-                try:
-                    data = read_bound_file(alternate, stable=True)
-                except Refused:
-                    os.lstat(alternate)  # did its folder disappear during the no-follow open?
-                    raise
-            except FileNotFoundError:
-                continue
-            for raw in data.split(b'\n'):
-                if raw and not raw.startswith(b'#'):
-                    if raw.startswith(b'"'):
-                        raise Refused(f'cannot verify quoted alternate ({alternate})')
-                    check_store(store / os.fsdecode(raw), alternate)
+        visit(root, root)
+    return sources, dangling
+
+
+def check_clone_borrowers(bound, home, keeper=None, *, cache=None, receipt=None):
+    main = keeper or clone_peer(bound.target)
+    if cache is None:
+        cache = {}
+    if main not in cache:
+        try:
+            cache[main] = scan_clone_borrowers(home, main)
+        except Refused as error:
+            cache[main] = str(error)
+    result = cache[main]
+    if isinstance(result, str):
+        raise Refused(result)
+    sources, dangling = result
+    if receipt is not None:
+        receipt['dangling_alternates'] = dangling
+    for source in sources.get((bound.info.st_dev, bound.info.st_ino), ()):
+        if not source.is_relative_to(bound.target):
+            raise Refused(f'another repository borrows this clone’s objects ({source})')
 
 
 CLONE_REFS = """query($owner:String!, $name:String!, $prefix:String!, $after:String) {
@@ -6618,7 +6695,8 @@ def recheck_clone_copies(folder, copies):
 
 
 @contextmanager
-def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=None, index=None, check_borrowers=True):
+def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=None, index=None,
+                 check_borrowers=True, borrower_cache=None, final_receipt=None):
     target = validate_entry(entry, home)
     keeper = Path(entry['kept']) if entry['kind'] == 'review-clone' else None
     borrower_args = (keeper,) if keeper else ()
@@ -6646,7 +6724,7 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         ids, loose, media, ignored_links = clone_files(bound, keys, modules, removing=plan is not None,
                                                       saving='saved_to' in entry, review=bool(keeper))
         if check_borrowers and plan is None:
-            check_clone_borrowers(bound, home, *borrower_args)
+            check_clone_borrowers(bound, home, *borrower_args, cache=borrower_cache, receipt=receipt)
         confirm_root(bound)
     unused(target)
     with check_path(target, home, released=entry['kind']) as bound:
@@ -6660,7 +6738,7 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
             receipt.update(kept=str(keeper), bundles=entry.get('bundles', []), unlinked_links=ignored_links)
         check_clone_media(target, receipt['head'], media)
         if plan is not None:
-            check_clone_borrowers(bound, home, *borrower_args)
+            check_clone_borrowers(bound, home, *borrower_args, receipt=final_receipt)
         confirm_root(bound)
         parent = os.fstat(bound.parent_fd)
     # Close our own descriptors before the last lsof, then rebind and compare the whole tree.
@@ -6679,7 +6757,9 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         if 'saved_to' in entry:
             copies = clone_saved_files(bound, keys, entry['saved_to'], loose, entries)
             receipt.update(saved_to=entry['saved_to'], saved_files=loose)
-        evidence = [tree, keys, scans['digest'], receipt, copies]
+        # Observations about other repositories are not part of this clone's tree identity.
+        proof = {k: v for k, v in receipt.items() if k != 'dangling_alternates'}
+        evidence = [tree, keys, scans['digest'], proof, copies]
         if stamps:
             evidence.append(stamps)
         digest = sha256_bytes(canonical_json(evidence))
@@ -7333,6 +7413,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results, home)
     runtime_hashes, kept_indexes = {}, {}
+    borrower_cache = {}
     clone_links = {} if sum(r['kind'] in CLONE_KINDS for r in results) > 1 else None
     for index, result in enumerate(results):
         if progress:
@@ -7370,7 +7451,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if entry['kind'] in CLONE_KINDS:
                 receipt = result['clone'] = {}
                 with proven_clone(entry, home, receipt, entries, releases.work_root, idents=idents, index=index,
-                                  check_borrowers=not applying) as (bound, size, digest, _, keys):
+                                  check_borrowers=not applying, borrower_cache=borrower_cache) as (
+                                      bound, size, digest, _, keys):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
                     if clone_links is not None:
@@ -7712,7 +7794,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         elif entry['kind'] == 'store-work-copy':
             proof = proven_store_copy(entry, home, entries, plan=plan, retry=bool(plan.get('retry_of')))
         else:
-            proof = proven_clone(entry, home, {}, entries, work_root, plan=plan)
+            proof = proven_clone(entry, home, {}, entries, work_root, plan=plan,
+                                 final_receipt=bundle_result['clone'] if bundle_result is not None else None)
         with ExitStack() as checks:
             try:
                 bound, _, _, ids, *_ = checks.enter_context(proof)
@@ -8793,7 +8876,7 @@ def print_results(results):
         if r.get('clone'):
             why += ', ' + ', '.join(clone_field(key, r['clone'][key])
                                     for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits',
-                                                'unreferenced_in_keeper') if key in r['clone'])
+                                                'unreferenced_in_keeper', 'dangling_alternates') if key in r['clone'])
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{why}')
 
 
@@ -8954,6 +9037,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 print(f'SKIPPED\t{result["path"]}\trefused at preview')
                 status = 1
                 continue
+            if entry['kind'] in CLONE_KINDS:
+                result['clone']['dangling_alternates'] = plan['dangling_alternates']
             try:
                 if 'root_birth_ns' in result:
                     started = dict(result, verdict='STARTED', why='starting final checks and removal in place')

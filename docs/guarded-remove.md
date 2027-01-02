@@ -854,12 +854,16 @@ who wrote it and that it releases this clone.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from
-  the borrowing object directory. The walk skips folders that disappear. Other read errors
-  and unresolved alternates refuse. Each row walks both roots once in preview and once just
-  before removal, after the final GitHub lookup and before the final open-file check.
+  the borrowing object directory. It simplifies `..` before checking whether the path exists.
+  Preview and receipt count missing destinations as `dangling_alternates`. The walk skips
+  folders that disappear. Other read errors refuse and name the file or folder.
+  One search took about 2½ minutes on a Mac with two million folders.
+  Preview shares one search across rows with the same main checkout. Apply searches again
+  for each clone after the final GitHub lookup and before the final open-file check.
   It searches `.build` and `.build.noindex` at any depth under the main checkout and
-  `~/.t3/worktrees`. It skips other `.build*` folders and `node_modules`. Inside `.git`
-  it checks only the object store, `modules` and `worktrees`. It never follows folder links,
+  `~/.t3/worktrees`. Build folders of other checkouts in `Gits` are not searched.
+  It skips `node_modules` and other `.build*` names. Inside `.git` it checks only the
+  object store, `modules` and `worktrees`. It never follows folder links on the walk,
   searches other roots or inspects object paths supplied to other processes in their environment.
 - **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
   for the checked origin, public or private. Sign in to `gh` with access to that repository.

@@ -5758,7 +5758,9 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
     def test_clone_borrower_mixed_lines(self):
         entry = self.review_clone()
         self.borrower_file(['missing', str(self.repo / '.git/objects')])
-        self.assert_refused(entry, 'borrows this clone')
+        result = self.assert_refused(entry, 'borrows this clone')
+        self.assertIn('dangling_alternates=1', result.stdout)
+        self.assertEqual(self.receipts()[-1].get('dangling_alternates'), 1)
 
     def test_clone_borrower_normalize_first(self):
         entry = self.review_clone()
@@ -5807,7 +5809,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 
         def count(path):
             if os.path.samefile(path, marker):
-                visits.append(right.exists())
+                visits.append(left.exists())
             return scan(path)
 
         with mock.patch.object(os, 'scandir', count):
@@ -5817,7 +5819,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             visits.clear()
             result = self.run_tool(entries, '--apply', '--preview', self.preview_id(preview))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(len(visits), 2)
+            self.assertEqual(visits, [True, False])
 
     def test_clone_borrower_second_row(self):
         entries, left, right = self.clone_pair()
@@ -5869,8 +5871,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             seen.append(slug)
             return lookup(slug)
 
-        def walk(bound, home):
-            real(bound, home)
+        def walk(bound, home, **kwargs):
+            real(bound, home, **kwargs)
             if len(seen) == 2:
                 self.stub('lsof', 'echo busy; exit 0')
 
@@ -5909,7 +5911,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         problem = FileNotFoundError(2, 'gone')
 
         def changed(path):
-            if not isinstance(path, int) and Path(path) == self.peer:
+            if isinstance(path, int) and os.path.samefile(path, self.peer):
                 raise problem
             return scan(path)
 
@@ -5917,7 +5919,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             result = self.run_tool([entry])
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             problem = PermissionError(13, 'fixture read failure')
-            self.assert_refused(entry, 'fixture read failure')
+            result = self.assert_refused(entry, 'fixture read failure')
+            self.assertIn(str(self.peer), result.stdout)
 
     def test_clone_quoted_alternate(self):
         entry = self.released_clone()
