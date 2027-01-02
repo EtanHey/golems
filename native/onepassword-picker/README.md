@@ -15,6 +15,9 @@ The keyboard is enough: type to search, Up and Down to move, Return to pick the 
 Command-Return to skip the remaining keys, Escape to clear the search, then step back, then cancel. If a
 key already has a value, Left keeps the old one and Right replaces it. Return saves once nothing is open.
 
+To save more than one field of an item, such as a login's username and password, ask for two names, for example
+`ACME_USERNAME ACME_PASSWORD`. The owner picks the same item for both and chooses each field from the menu on its row.
+
 A skipped key, and a key that keeps its old value, is not saved and is reported as `cancelled:`.
 
 **Run it only with the owner there**, never from a loop, hook or schedule: 1Password asks for approval.
