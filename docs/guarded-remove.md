@@ -1067,7 +1067,8 @@ needs only its normal list and release.
 ### What a list can release
 
 Both listing and verification refuse Git stores, including a `HEAD` file beside an
-`objects` folder, `objects/info/alternates`, loose Git objects under `objects` and
+`objects` folder, any `info/alternates` file, loose Git object names (38 or 62 hex
+digits directly inside a folder named with two hex digits) and
 `.pack`, `.idx` or `.midx` files under `objects` or `pack`. Case does not matter.
 
 Database, backup, model and session names can pass. Names containing token, secret,

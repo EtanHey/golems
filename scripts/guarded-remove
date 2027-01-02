@@ -7302,9 +7302,9 @@ def check_listed_store(fd, name, kind, where):
         return
     parts = fold(where).split('/')
     parents = parts[:-1]
-    if (parts[-3:] == ['objects', 'info', 'alternates']
+    if (parts[-2:] == ['info', 'alternates']
             or (key.endswith(('.pack', '.idx', '.midx')) and ('objects' in parents or 'pack' in parents))
-            or ('objects' in parents and re.fullmatch('[0-9a-f]{2}', parents[-1])
+            or (parents and re.fullmatch('[0-9a-f]{2}', parents[-1])
                 and re.fullmatch('[0-9a-f]{38}(?:[0-9a-f]{24})?', key))):
         raise Refused(f'listed: Git store file ({where})')
 
