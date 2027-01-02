@@ -27,15 +27,16 @@
 // fails OPEN with a ledger reason; nothing is decided silently.
 //
 // A T3 captain has no Skill tool and no file tools, so it can never load the skill.
-// T3 Code starts a captain's Claude process with both variables of CAPTAIN_ENV set to
-// "false". That is a sign, not proof of identity: a lead whose owner turned both off
-// reads the same. Either way the only thing it opens is delegate_task, and only when
+// The gate takes a thread for a possible captain when both variables of CAPTAIN_ENV
+// equal the string "false". That is a sign, not proof of identity: a lead whose owner
+// turned both off reads the same. Either way the only thing it opens is delegate_task, and only when
 // CAPTAIN_LINE stands in the dispatched task, so the rules travel with the work. A
 // captain that reaches the hook without both variables is denied as before.
 //
 // evaluate() returns { verdict, reason, scope, detail }:
 //   SKIP      - not a dispatch tool; the hook prints {}.
-//   ALLOW     - a load was found in the current context.
+//   ALLOW     - a load was found in the current context, or a possible captain's
+//               delegate_task carries CAPTAIN_LINE (scope "captain").
 //   DENY      - no load in the current context.
 //   FAIL_OPEN - the gate could not decide; allowed, and the hook writes a ledger line.
 
