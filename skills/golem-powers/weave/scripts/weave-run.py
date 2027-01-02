@@ -101,13 +101,13 @@ def _unique_fields(pairs):
 
 def _tracking_evidence(metadata, config, receipt, cutoff):
     """Index every export key, intersecting half-open folder and domain intervals."""
-    from condense import native_key
+    from condense import domain_map_digest, native_key, scoped_value
 
     domain = json.loads(config.read_text(), object_pairs_hook=_unique_fields)
     if (type(domain["schema_version"]) is not int or domain["schema_version"] != 1 or
             domain["domain"] != receipt["domain"] or not isinstance(domain["paths"], list) or
             not isinstance(domain.get("aliases", []), list) or
-            hashlib.sha256(json.dumps(domain, sort_keys=True).encode()).hexdigest() != receipt["map_sha256"]):
+            domain_map_digest(domain, receipt.get("mac"), receipt.get("roots")) != receipt["map_sha256"]):
         raise ValueError("mismatched census inputs")
 
     def interval(spec):
@@ -127,8 +127,17 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
             raise ValueError("invalid export identity")
         return native_key(row["provider"], row["session_id"], row.get("agent_id"))
 
-    roots = [interval(entry if isinstance(entry, dict) else {"path": entry})
-             for entry in domain["paths"] + domain.get("aliases", [])]
+    # Older inventories identify the host only in admitted groups.
+    mac = receipt.get("mac")
+    if receipt["groups"]:
+        mac = receipt["groups"][0]["mac"] if mac is None else mac
+        if any(group["mac"] != mac for group in receipt["groups"]):
+            raise ValueError("inconsistent domain host")
+    roots = []
+    for entry in domain["paths"] + domain.get("aliases", []):
+        spec = entry if isinstance(entry, dict) else {"path": entry}
+        active = scoped_value(spec, "path", mac)[1] if mac is not None else None
+        roots.append((*interval(spec), active))
     if metadata is None:
         return {}, {}
     export = json.loads(metadata.read_text(), object_pairs_hook=_unique_fields)
@@ -149,12 +158,12 @@ def _tracking_evidence(metadata, config, receipt, cutoff):
             path, start, end = interval(folder)
             if start is None or folder.keys() - {"path", "start", "end"}:
                 raise ValueError("invalid tracking folder")
-            for root, lower, upper in roots:
+            for root, lower, upper, active in roots:
                 if not path.is_relative_to(root):
                     continue
                 lo = max(start, lower) if lower else start
                 hi = min(end, upper) if end and upper else end or upper
-                if lo < cutoff and (hi is None or lo < hi):
+                if lo < cutoff and (hi is None or lo < hi) and (active is None or active(lo, lo)):
                     intervals.append((lo, hi))
     return tracking, delegates
 
@@ -400,6 +409,26 @@ def _check_edges(edges, known, admitted, delegates):
             raise ValueError("unexplained domain ancestry")
 
 
+class ClaudeRootMismatch(ValueError):
+    """An explicit source override disagrees with the census."""
+
+
+def _census_claude_roots(receipt, override):
+    supplied = [path.expanduser().resolve() for path in override or []]
+    if "roots" not in receipt:
+        return supplied or [CLAUDE_PROJECTS.expanduser().resolve()]
+    roots = receipt["roots"]
+    if (not isinstance(roots, dict) or set(roots) != {"claude", "codex"} or
+            not any(roots.values()) or not isinstance(receipt["mac"], str) or not receipt["mac"].strip() or
+            any(not isinstance(paths, list) or any(not Path(p).is_absolute() for p in paths)
+                for paths in roots.values())):
+        raise ValueError("invalid census roots")
+    recorded = list(map(Path, roots["claude"]))
+    if supplied and set(supplied) != set(recorded):
+        raise ClaudeRootMismatch(f"--claude-root {list(map(str, supplied))!r} disagrees with census {roots['claude']!r}")
+    return recorded
+
+
 def _domain_inventory(path, metadata, config, *, partition=None, partition_sha256=None, unavailable=False,
                       claude_roots=None):
     """Reconcile the v1 census before choosing any sources or touching the workdir.
@@ -455,7 +484,7 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
     with path.with_name("exclusions.jsonl").open() as exclusions:
         exclusions_iter = (json.loads(line, object_pairs_hook=_unique_fields) for line in exclusions)
         excluded_units = list(exclusions_iter) if partition is not None else exclusions_iter
-        roots = [root.expanduser().resolve() for root in claude_roots or [CLAUDE_PROJECTS]]
+        roots = _census_claude_roots(receipt, claude_roots)
         known, hits, excluded = _check_dispositions(
             units, excluded_units, receipt, tracking, cutoff, claude_roots=roots, partitioned=partition is not None)
     for unit in units:
@@ -514,6 +543,8 @@ def discover_domain(args):
             args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,
             partition_sha256=args.partition_sha256, unavailable=args.t3 == "unavailable",
             claude_roots=args.claude_root)
+    except ClaudeRootMismatch:
+        raise
     except SourceError:
         if args.partition is None:
             raise
@@ -821,7 +852,7 @@ def main() -> int:
                    help="required with --partition, SHA-256 pinned by the selection lead")
     d.add_argument("--domain-config", type=Path, help="domain map used for the domain census")
     d.add_argument("--claude-root", type=Path, action="append",
-                   help="repeat the census Claude roots for shared child IDs (default ~/.claude/projects)")
+                   help="confirm census Claude roots (legacy inventories default to ~/.claude/projects)")
     d.add_argument("--hours", type=float, default=24)
     d.add_argument("--workdir", required=True)
     d.add_argument("--centerpiece-repo", default="orchestrator")

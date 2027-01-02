@@ -1366,14 +1366,20 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
                 yield "adjudicate"
 
 
+class MacMismatch(ValueError):
+    """The supplied Mac differs from a configured name only by case."""
+
+
 def scoped_value(entry, field, mac):
     """Compile one rule against this host and an inclusive evidence span."""
     spec = entry if isinstance(entry, dict) else {field: entry}
     if spec.keys() - {field, "mac", "start", "end"}:
         raise ValueError("unknown scope field")
     host = spec.get("mac", mac)
-    if not (string(host) or "").strip() or (host != mac and host.casefold() == mac.casefold()):
+    if not (string(host) or "").strip():
         raise ValueError("invalid mac")
+    if host != mac and host.casefold() == mac.casefold():
+        raise MacMismatch(f"--mac {mac!r} must match the configured spelling {host!r}")
     lo = utc(spec["start"]) if spec.get("start") is not None else None
     hi = utc(spec["end"]) if spec.get("end") is not None else None
     if lo and hi and lo >= hi:
@@ -1784,6 +1790,12 @@ def adjudication_report(grouped, gaps, tracked_gaps, unit_key):
     return dict(units=units, totals=diagnostic_counts(totals))
 
 
+def domain_map_digest(config, mac, roots):
+    # Legacy receipts hashed only the domain map.
+    inputs = config if roots is None else dict(config=config, mac=mac, roots=roots)
+    return digest(json.dumps(inputs, sort_keys=True))
+
+
 def domain_census(args, roots, out, stage, state):
     config = json.loads(args.domain_config.read_text(), object_pairs_hook=unique_fields)
     cutoff = utc(args.as_of)
@@ -1879,7 +1891,9 @@ def domain_census(args, roots, out, stage, state):
     valid = not counts["parse_errors"]
     unmatched = tracked.keys() - grouped.keys()
     future = sum(bool(outside_dates.get(key)) for key in unmatched)
-    coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, **counts,
+    sources = {provider: [str(path) for path, kind in roots if kind == provider]
+               for provider in ("claude", "codex")}
+    coverage = dict(schema_version=1, as_of=cutoff.isoformat(), domain=args.domain, mac=args.mac, **counts,
                     complete=valid and bool(args.t3_metadata) and not counts["uncertain_units"]
                     and not counts["unresolved_edges"] and not outside and not unmatched,
                     unresolved_edge_reasons=dict(sorted(unresolved.items())), reconciliation_required=True,
@@ -1888,7 +1902,8 @@ def domain_census(args, roots, out, stage, state):
                     unmatched=len(unmatched) if args.t3_metadata else None,
                     future_only=future if args.t3_metadata else None,
                     unexplained=len(unmatched) - future if args.t3_metadata else None,
-                    decoders=["jsonl", "jsonl.gz"], map_sha256=digest(json.dumps(config, sort_keys=True)),
+                    decoders=["jsonl", "jsonl.gz"], roots=sources,
+                    map_sha256=domain_map_digest(config, args.mac, sources),
                     sha256=digest((stage / "domain-units.jsonl").read_text()),
                     groups=[dict(mac=args.mac, provider=p, kind=k, month=m, count=n)
                             for (p, k, m), n in sorted(groups.items())])
@@ -2046,8 +2061,8 @@ def main():
         if not (args.mode == "inventory-census" and args.domain and args.domain_config and args.as_of
                 and (args.claude_root or args.codex_root)):
             parser.error("domain inventory requires explicit roots, domain, config and cutoff")
-        if not args.mac.strip():
-            parser.error("--mac must not be empty")
+        if not args.mac.strip() or args.mac != args.mac.strip():
+            parser.exit(2, f"--mac must not be empty or padded with whitespace (got {args.mac!r})\n")
     # Explicit roots select just those sources; absent roots select all defaults.
     if args.claude_root is None and args.codex_root is None:
         args.claude_root = [Path.home() / ".claude/projects"]
@@ -2059,6 +2074,8 @@ def main():
         return 2
     try:
         return run(args)
+    except MacMismatch as error:
+        parser.exit(2, f"{error}\n")
     except (OSError, EOFError, ValueError, sqlite3.Error, KeyError, TypeError, AttributeError, OverflowError):
         print('{"run_errors":1}')
         return 1

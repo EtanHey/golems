@@ -182,7 +182,23 @@ class Domain(unittest.TestCase):
                     session, = manifest["sessions"]
                     self.assertEqual(session["src"], str(self.c / "keep.jsonl"))
 
-    def test_untyped_child_uses_explicit_census_root(self):
+    def test_tracking_alias_respects_census_mac(self):
+        self.x.mkdir(parents=True)
+        config = json.loads(self.config.read_text())
+        config["aliases"] = [dict(path="/legacy", mac="east")]
+        self.write(self.config, config)
+        self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[
+            dict(provider="claude", session_id="other", tracked=[dict(path="/legacy", start=START)])]))
+        self.write(self.c / "other.jsonl", dict(type="user", sessionId="other", timestamp=END, cwd="/other"))
+        self.write(self.c / "keep.jsonl", dict(type="user", sessionId="keep", timestamp=END, cwd="/plugin"))
+        self.assertIs(self.select()["complete"], True)
+        self.assertEqual([u["copies"][0]["src"] for u in self.rows()], [str(self.c / "keep.jsonl")])
+        self.discover()
+        self.write(self.c / "keep.jsonl", dict(type="user", sessionId="keep", timestamp=END, cwd="/other"))
+        self.assertEqual(self.select()["groups"], [])
+        self.discover()
+
+    def custom_child_census(self):
         self.c = self.home / "custom"
         self.x.mkdir(parents=True)
         self.write(self.export, dict(schema_version=1, as_of=CUTOFF, sessions=[]))
@@ -190,8 +206,33 @@ class Domain(unittest.TestCase):
         self.write(self.c / "parent.jsonl", row)
         self.write(self.c / "child.jsonl", dict(row, is_subagent=True, parentSessionId="parent"))
         self.write(self.c / "keep.jsonl", dict(row, session_id="keep", cwd="/plugin"))
-        self.assertIs(self.select()["complete"], True)
+        receipt = self.select()
+        self.assertIs(receipt["complete"], True)
         self.partition_ledger(["keep"])
+        return receipt
+
+    def test_discovery_uses_recorded_roots(self):
+        receipt = self.custom_child_census()
+        self.discover()
+        self.partition_discover("--t3-metadata", self.export)
+        self.partition_discover("--t3-metadata", self.export, "--claude-root", self.c)
+        self.assertEqual(receipt["roots"], {"claude": [str(self.c)], "codex": [str(self.x)]})
+        result = self.cli("weave-run.py", "discover", "--workdir", self.work, "--domain-manifest",
+                          self.manifest, "--t3-metadata", self.export, "--domain-config", self.config,
+                          "--claude-root", self.x, code=2)
+        for value in ("--claude-root", str(self.c), str(self.x)):
+            self.assertIn(value, result.stderr)
+        receipt["roots"]["codex"] = []
+        self.write(self.out / "coverage.json", receipt)
+        self.discover(code=2)
+
+    def test_untyped_child_uses_explicit_census_root(self):
+        receipt = self.custom_child_census()
+        receipt.pop("roots", None)
+        receipt.pop("mac", None)
+        config = json.loads(self.config.read_text())
+        receipt["map_sha256"] = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+        self.write(self.out / "coverage.json", receipt)
         for partition in (False, True):
             with self.subTest(partition=partition):
                 extra = ["--claude-root", self.c]
