@@ -5088,14 +5088,15 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         bundle = self.home / 'trial.bundle'
         bundle.write_text('plain')
         self.repo_git('remote', 'set-url', 'origin', str(bundle))
-        self.assert_refused(row, 'bundle')
+        self.eligible(row)
         bundle.unlink()
         self.repo_git('bundle', 'create', str(bundle), '--all')
         self.eligible(row)
         alias = self.home / 'alias.bundle'
         alias.symlink_to(bundle)
         self.repo_git('remote', 'set-url', 'origin', str(alias))
-        self.assert_refused(row, 'bundle')
+        self.eligible(row)
+        self.assert_refused(dict(row, bundles=[str(alias)]), 'without symlinks')
 
     def test_review_clone_tracked_by_parent(self):
         entry = self.review_clone()
@@ -5125,7 +5126,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 
     def test_review_clone_origin(self):
         entry = self.review_clone()
-        for url in ('https://github.com/Another/sample.git', str(self.home / 'other/sample'), 'file:///sample'):
+        for url in ('https://github.com/Another/sample.git', '../other/sample', 'file:///sample'):
             self.repo_git('remote', 'set-url', 'origin', url)
             self.assert_refused(entry, 'origin')
         self.repo_git('remote', 'set-url', 'origin', 'ssh://git@github.com/fixture/SAMPLE.git')
@@ -5145,6 +5146,9 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                       'commit', '--allow-empty', '-m', 'trial')
         oid = self.repo_git('-C', str(self.peer), 'rev-parse', 'HEAD').decode().strip()
         self.repo_git('checkout', '--detach', oid)
+        self.eligible(entry)
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 1)
+        self.repo_git('-C', str(self.peer), 'update-ref', 'refs/heads/main', self.tip)
         self.assert_refused(dict(entry, reflog_only=1), 'HEAD is not proven')
 
     def test_review_clone_invalid_target(self):
@@ -5265,6 +5269,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.new_tip()
         self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
         self.repo_git('reset', '--hard', self.tip)
+        self.eligible(entry)
+        self.repo_git('-C', str(self.peer), 'update-ref', '-d', 'refs/heads/trial')
         self.assert_refused(entry, 'expected reflog_only=1')
         self.eligible(dict(entry, reflog_only=1))
 
@@ -6674,6 +6680,255 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         return self.put_tree(self.repo / parent / 'run', {
             'backup/tagged.db': 'data', 'sessions/history.jsonl': '{}', 'model.safetensors': 'example'})
 
+    def dead_socket(self, path):
+        # The fixture's full path can exceed sockaddr_un.sun_path.
+        with contextlib.chdir(path.parent), socket.socket(socket.AF_UNIX) as sock:
+            sock.bind(path.name)
+
+    def listed_part(self, row, prefix):
+        proof = self.listed_release(self.repo / prefix)
+        return dict(row, listed={prefix: proof['list']}, authority=proof['authority'])
+
+    def test_repair_keeper_config(self):
+        row = self.review_clone()
+        self.repo_git('-C', str(self.peer), 'config', 'core.hooksPath', '.husky/_')
+        self.eligible(row)
+        for repo, key in ((self.peer, 'core.fsmonitor'), (self.repo, 'core.hooksPath'),
+                          (self.repo, 'diff.external')):
+            self.repo_git('-C', str(repo), 'config', key, 'example')
+            result = self.assert_refused(row, str(repo / '.git/config'))
+            self.assertIn(key.lower(), result.stdout.lower())
+            self.repo_git('-C', str(repo), 'config', '--unset', key)
+
+    def test_repair_fsmonitor(self):
+        row = self.released_clone()
+        folder = self.repo / '.git/fsmonitor--daemon'
+        cookies = folder / 'cookies'
+        cookies.mkdir(parents=True)
+        ipc = folder.with_suffix('.ipc')
+        ipc.touch()
+        self.assert_refused(row, ipc.name)
+        ipc.unlink()
+        self.dead_socket(ipc)
+        self.eligible(row)
+        for bad in (folder / 'other', cookies / 'cookie'):
+            bad.write_text('not empty')
+            self.assert_refused(row, bad.name)
+            bad.unlink()
+        (cookies / 'cookie').mkdir()
+        self.assert_refused(row, 'cookie')
+        (cookies / 'cookie').rmdir()
+        (cookies / 'cookie').touch()
+        self.stub('lsof', f'echo "n{ipc}"; exit 0')
+        self.assert_refused(row, 'fsmonitor--daemon stop')
+        self.stub('lsof', 'exit 1')
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(ipc.exists())
+
+    def test_repair_socket(self):
+        folder = self.listed_tree()
+        path = folder / 'fixture.sock'
+        self.dead_socket(path)
+        doc = self.list_fixture(folder)
+        self.assertEqual(doc['entries'][path.name], {'type': 'socket', 'size': 0})
+        row = self.listed_release(folder, doc)
+        self.stub('lsof', f'test "$2" = -U || exit 1\necho "n{path}"')
+        self.assert_refused(row, path.name)
+        self.stub('lsof', 'exit 1')
+        self.eligible(row)
+        path.unlink()
+        path.touch()
+        self.assert_refused(row, path.name)
+        path.unlink()
+        self.dead_socket(path)
+        self.assertEqual(self.apply_with([self.listed_release(folder)]).returncode, 0)
+        self.assertFalse(path.exists())
+
+    def test_repair_socket_in_clone(self):
+        row = self.review_clone()
+        folder = self.put_tree(self.repo / 'dist', {'result': 'test'})
+        self.dead_socket(folder / 'h.sock')
+        self.assert_refused(row, 'h.sock')
+        row = self.listed_part(row, 'dist')
+        self.eligible(row)
+        self.stub('lsof', 'test "$2" = -U || exit 1\necho "nh.sock"')
+        self.assert_refused(row, 'h.sock')
+
+    def test_repair_sidecars(self):
+        folder = self.listed_tree()
+        data = b'SQLite format 3\0\x10\x00'.ljust(32768, b'\0')
+        for suffix in ('-shm', '-wal', '-journal', ''):
+            contents = data if suffix else b'\0' * 32768
+            self.put_tree(self.home / '.local/share', {'state.sqlite' + suffix: contents})
+            (folder / ('trial.db' + suffix)).write_bytes(contents)
+        self.eligible(self.listed_release(folder))
+        (folder / 'trial.db').write_bytes(data)
+        self.eligible(self.listed_release(folder))
+        (self.home / '.local/share/state.sqlite').write_bytes(data)
+        self.assert_refused(self.listed_release(folder), 'trial.db')
+
+    def test_repair_macho(self):
+        folder = self.listed_tree()
+        header = bytes.fromhex('cffaedfe 0c000001 00000000 02000000') + bytes(16)
+        sample = header + b' ghp_' + b'x' * 24
+        for name, data, ok in [('tool', sample, True), ('tool', sample[4:], False),
+                               ('tool', sample + b'\n-----BEGIN ' + b'PRIVATE KEY-----', False),
+                               ('auth.json', sample, False), ('password', sample, False)]:
+            path = folder / name
+            path.write_bytes(data)
+            doc = self.list_fixture(folder)
+            self.assert_refused(self.listed_release(folder, doc), name)
+            doc['accept'] = {name: '0' * 64}
+            self.assert_refused(self.listed_release(folder, doc), name)
+            doc['accept'][name] = doc['entries'][name]['sha256']
+            row = self.listed_release(folder, doc)
+            if ok:
+                self.eligible(row)
+            else:
+                self.assert_refused(row, name)
+            path.unlink()
+
+    def test_repair_origin_label(self):
+        row = dict(self.released_clone(), kind='review-clone', kept=str(self.peer))
+        for origin in (self.home / 'gone.bundle', self.repo.parent / 'other'):
+            self.repo_git('remote', 'set-url', 'origin', str(origin))
+            self.eligible(row)
+        self.new_tip()
+        self.assert_refused(row, 'not proven')
+
+    def test_repair_keeper_refs(self):
+        row = self.review_clone(build=None)
+        tip = self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/remotes/local/trial')
+        self.eligible(row)
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 1)
+        self.repo_git('-C', str(self.peer), 'update-ref', '-d', 'refs/remotes/local/trial')
+        for ref in ('refs/stash', 'refs/other/branch'):
+            self.repo_git('-C', str(self.peer), 'update-ref', ref, tip)
+            self.assert_refused(row, 'not proven')
+        self.repo_git('-C', str(self.peer), 'tag', 'keep', tip)
+        self.eligible(row)
+        self.repo_git('-C', str(self.peer), 'tag', '-d', 'keep')
+        self.repo_git('-C', str(self.peer), 'checkout', '--detach', tip)
+        self.eligible(row)
+
+    def test_repair_keeper_race(self):
+        row = self.review_clone(build=None)
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        def rename():
+            self.repo_git('-C', str(self.peer), 'branch', '-m', 'trial', 'different')
+        result = self.apply_with([row], patches=[self.unused_hook(3, rename)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('keeper', result.stderr)
+        self.assertTrue(self.tracked.exists())
+        def drop():
+            self.repo_git('-C', str(self.peer), 'branch', '-D', 'different')
+        result = self.apply_with([row], patches=[self.unused_hook(3, drop)])
+        self.assertIn('keeper', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_repair_keeper_tag(self):
+        row = self.review_clone(build=None)
+        self.repo_git('tag', '-a', 'trial', '-m', 'kept')
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'tag', 'trial')
+        self.eligible(row)
+        self.repo_git('-C', str(self.peer), 'tag', '-f', 'trial', self.tip)
+        self.assert_refused(row, 'release_tags')
+        self.eligible(dict(row, release_tags=['trial']))
+
+    def test_repair_released_needs_origin(self):
+        row = self.released_clone()
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.assert_refused(row, 'not proven')
+
+    def test_repair_listed_media(self):
+        folder = self.listed_tree()
+        self.put_tree(folder, {'a.wav': 'recording', 'pkg/data.zip': 'archive'})
+        row = self.listed_release(folder)
+        self.assert_refused(row, 'a.wav')
+        paths = ['a.wav', 'pkg/data.zip']
+        for wrong in ('', 'prerecordings', 'recordings" "other'):
+            self.assert_refused(dict(row, media=paths, authority=row['authority'].replace('release', wrong)), 'recordings')
+        row['authority'] = row['authority'].replace('release', 'release recordings')
+        self.assert_refused(dict(row, media=['a.wav']), 'pkg/data.zip')
+        self.assert_refused(dict(row, media=paths + ['missing']), 'missing')
+        self.assert_refused(dict(row, media=['../a.wav']), 'media')
+        self.eligible(dict(row, media=paths))
+
+    def test_repair_demo_history(self):
+        row = self.released_clone()
+        self.publish_media({'demo.mp3': 'old'})
+        self.publish_media({'demo.mp3': 'new'})
+        copy = self.put_tree(self.repo / 'dist', {'copy.mp3': 'old'}) / 'copy.mp3'
+        self.eligible(self.listed_part(row, 'dist'))
+        copy.write_text('unique')
+        row = self.listed_part(row, 'dist')
+        self.assert_refused(row, 'dist/copy.mp3')
+        row.update(media=['dist/copy.mp3'], authority=row['authority'].replace('release', 'recordings'))
+        self.eligible(row)
+
+    def test_repair_bytecode(self):
+        row = self.released_clone()
+        self.publish_media({'src/session_data.py': 'pass', '.gitignore': '__pycache__/\n'})
+        folder = self.put_tree(self.repo / 'src/__pycache__', {'session_data.cpython-312.pyc': b'cache'})
+        self.eligible(row)
+        for name in ('session_missing.cpython-312.pyc', 'session_data.other.pyc'):
+            (folder / name).touch()
+            self.assert_refused(row, name)
+            (folder / name).unlink()
+        (self.repo / 'src/session_data.py').write_text('edit')
+        self.assert_refused(row, 'session_data.py')
+
+    def test_repair_loose_names(self):
+        folder = self.listed_tree()
+        self.put_tree(folder, {'tokenizer.json': '{}', 'credentials/password.txt': 'fixture', 'secrets.txt': 'test'})
+        self.eligible(self.listed_release(folder))
+        for name in ('id_example', 'sign.pem', 'foo.key', '.env.dev', 'auth.json', 'live.keychain'):
+            (folder / name).touch()
+            self.assert_refused(self.listed_release(folder), name)
+            (folder / name).unlink()
+        (folder / 'tokenizer.json').write_bytes(b' ' * self.module.SCAN_CHUNK + b'ghp_' + b'x' * 24)
+        self.assert_refused(self.listed_release(folder), 'provider token')
+
+    def test_repair_combined(self):
+        row = self.review_clone(saved=True)
+        self.publish_media({'src/backup_job.py': 'pass', 'src/session_data.py': 'pass', 'demo.mp3': 'demo',
+                            '.gitignore': '__pycache__/\n.build.noindex/\n'})
+        self.repo_git('commit', '--allow-empty', '-m', 'private branch')
+        self.repo_git('tag', '-a', 'local', '-m', 'trial')
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/archive/trial', 'tag', 'local')
+        self.repo_git('update-ref', 'refs/remotes/origin/archive/trial', self.repo_git('rev-parse', 'HEAD').strip())
+        self.repo_git('remote', 'set-url', 'origin', str(self.home / 'gone.bundle'))
+        self.repo_git('-C', str(self.peer), 'config', 'core.hooksPath', '.husky/_')
+        self.put_tree(self.repo, {'.git/fsmonitor--daemon/cookies/empty': '', 'file': 'edited',
+                                  'src/__pycache__/backup_job.cpython-312.pyc': 'cache',
+                                  'src/__pycache__/session_data.cpython-312.pyc': 'cache'})
+        self.dead_socket(self.repo / '.git/fsmonitor--daemon.ipc')
+        self.put_tree(self.saved, {'file': 'edited'})
+        prefix = '.build.noindex/pytest'
+        folder = self.put_tree(self.repo / prefix, {'test.db': b'SQLite format 3\0\x10\x00',
+                               'test.db-shm': bytes(32768), 'model.safetensors': 'test',
+                               'tokenizer.json': '{}', 'copy.mp3': 'demo', 'trial.zip': 'archive'})
+        self.dead_socket(folder / 'h.sock')
+        self.put_tree(self.home, {'.local/share/other.db-shm': bytes(32768)})
+        row = self.listed_part(row, prefix)
+        row.update(media=[prefix + '/trial.zip'], authority=row['authority'].replace('release', 'release recordings'))
+        self.eligible(row)
+        self.assert_refused(dict(row, media=[]), 'trial.zip')
+        for path, wrong in ((self.saved / 'file', 'changed'), (self.repo / 'src/backup_job.py', 'edit'),
+                            (self.repo / '.git/fsmonitor--daemon/cookies/empty', 'data')):
+            before = path.read_bytes()
+            path.write_text(wrong)
+            self.assert_refused(row, path.name)
+            path.write_bytes(before)
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 1)
+        self.assertEqual((self.saved / 'file').read_text(), 'edited')
+
     def test_listed_summary_and_remove(self):
         folder = self.listed_tree()
         outside = self.home / 'outside'
@@ -6817,11 +7072,12 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         for root in ('.local/share', '.t3/userdata'):
             live = self.home / root / 'live.db'
             live.parent.mkdir(parents=True)
-            live.write_bytes(b'x' * 4096 + b'old')
-            (folder / 'backup/tagged.db').write_bytes(b'x' * 4096 + b'new')
+            header = b'SQLite format 3\0\x10\x00'
+            live.write_bytes(header.ljust(4096, b'x') + b'old')
+            (folder / 'backup/tagged.db').write_bytes(header.ljust(4096, b'x') + b'new')
             row = self.listed_release(folder)
             self.assert_refused(row, 'live.db')
-            live.write_bytes(b'y' * 4096 + b'old')
+            live.write_bytes(header.ljust(4096, b'y') + b'old')
             self.eligible(row)
 
     def test_listed_busy(self):
@@ -6840,11 +7096,12 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         folder = self.listed_tree()
         db = folder / 'backup/tagged.db'
         for race in ('replace', 'proof', 'live', 'write'):
+            db.write_bytes(b'SQLite format 3\0\x10\x00' + b'x' * 4096)
             row = self.listed_release(folder)
             def change():
                 if race == 'replace':
                     db.rename(self.home / 'old')
-                    db.write_text('data')
+                    db.write_bytes((self.home / 'old').read_bytes())
                 elif race == 'proof':
                     Path(row['list']).unlink()
                     Path(row['list']).symlink_to(db)
@@ -7048,7 +7305,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 
     def test_listed_directory_names(self):
         folder = self.listed_tree()
-        for name in ('backup/.env', 'secrets', 'session/password'):
+        for name in ('backup/.env', 'secrets/id_store', 'session/password.key'):
             self.put_tree(folder, {name + '/data': 'fixture'})
             self.assert_refused(self.listed_release(folder), 'credential')
             (folder / name / 'data').unlink()
