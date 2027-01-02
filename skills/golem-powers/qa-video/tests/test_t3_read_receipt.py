@@ -648,16 +648,21 @@ def test_item_order_comes_from_the_items_own_rows(tmp_path):
     assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
 
 
-def test_a_leftover_positions_table_is_never_read(tmp_path):
-    """A database last written by an older T3 still has the dropped table; the items' own rows decide."""
+@pytest.mark.parametrize('order', ['ordinal', '-ordinal'], ids=['same_order', 'other_order'])
+def test_a_leftover_positions_table_is_refused_before_any_row_query(tmp_path, monkeypatch, order):
+    """An older T3 ordered items by this table, so a database that still has it is not read at all."""
     window = fixture(tmp_path)
     with closing(sqlite3.connect(state_db(tmp_path))) as db:
         db.execute('CREATE TABLE orchestration_v2_turn_item_positions'
                    ' (thread_id TEXT, turn_item_id TEXT, ordinal INTEGER, PRIMARY KEY (thread_id, turn_item_id))')
         db.execute('INSERT INTO orchestration_v2_turn_item_positions'
-                   ' SELECT thread_id, turn_item_id, -ordinal FROM orchestration_v2_projection_turn_items')
+                   f' SELECT thread_id, turn_item_id, {order} FROM orchestration_v2_projection_turn_items')
         db.commit()
-    assert json.loads(record(tmp_path, window).read_text())['read_count'] == 1
+    statements = traced(monkeypatch)
+    with pytest.raises(ValueError, match='T3_SCHEMA_CHANGED: orchestration_v2_turn_item_positions is present'):
+        record(tmp_path, window)
+    assert any('sqlite_master' in s for s in statements) and row_queries(statements) == []
+    assert not (tmp_path/'helper-receipts').exists()
 
 
 def test_a_missing_or_locked_database_fails_closed(tmp_path):

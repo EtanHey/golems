@@ -128,7 +128,8 @@ its tools, hooks, host instructions or memory. No approval-required/pausing mode
    tables the receipt reads are pinned whole: each must be a table, not a
    view, with exactly the pinned columns and declared types. Any missing,
    added, renamed or retyped column stops `T3_SCHEMA_CHANGED` before any row
-   is queried. A query that reads a column outside the allowlist (non-text
+   is queried, and so does a database that still has the item-positions table
+   of an older T3. A query that reads a column outside the allowlist (non-text
    metadata of the child's own rows) is refused by SQLite's authorizer,
    `T3_READ_REFUSED`, before it returns a row. There is no fallback: the judge's own saves (an MCP
    `t3_thread_read` export, the send result) are files it could also have

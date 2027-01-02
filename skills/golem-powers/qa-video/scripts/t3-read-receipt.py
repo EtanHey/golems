@@ -58,6 +58,9 @@ ENVIRONMENT = re.compile(r'(?:/threads/|t3-thread://v2/)([0-9a-f-]{36})/')
 # with exactly these columns and declared types. Any difference (missing, added,
 # renamed or retyped column, a view in place of a table) is T3_SCHEMA_CHANGED,
 # before any row is queried.
+# An older T3 kept item order in that separate table, which can disagree with the
+# ordinal in the rows, so a database that still has it is T3_SCHEMA_CHANGED too.
+DROPPED_TABLE = 'orchestration_v2_turn_item_positions'
 STATE_SCHEMA = {
     'orchestration_v2_projection_messages': {
         'message_id': 'TEXT', 'thread_id': 'TEXT', 'run_id': 'TEXT', 'node_id': 'TEXT', 'role': 'TEXT',
@@ -151,6 +154,9 @@ class StateT3:
             with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
                 db.execute('PRAGMA query_only=ON')
                 db.execute('BEGIN')
+                if db.execute('SELECT type FROM sqlite_master WHERE name = ?', (DROPPED_TABLE,)).fetchall():
+                    raise ValueError(f'T3_SCHEMA_CHANGED: {DROPPED_TABLE} is present, expected absent '
+                                     '(an older T3 wrote this database)')
                 for table, columns in STATE_SCHEMA.items():
                     kinds = [k for (k,) in db.execute('SELECT type FROM sqlite_master WHERE name = ?', (table,))]
                     if kinds != ['table']:
