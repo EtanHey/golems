@@ -6959,7 +6959,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         file = self.listed_tree() / 'sample.py'
         expressions = ('refresh_token', 'creds.refresh_token', 'get_token()', 'data["refresh_token"]',
                        'str | None', 'os.environ["refresh_token"]', 'process.env.X', '${VAR}',
-                       'a_very_long_variable_name', 'read_remote_token_v2()', 'a' * 18 + '1')
+                       'a_very_long_variable_name', 'read_remote_token_v2()', 'settings_v2.refresh_token',
+                       'a' * 18 + '1')
         file.write_text('"refresh_token": creds.refresh_token,')
         self.eligible(self.listed_release(file))
         lines = ['"private_key": "private_key",',
@@ -6977,7 +6978,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         value = 'a' * 8
         for i, text in enumerate((f'refresh_token: "{value}"', f"'refresh_token': '{value}',",
                                   f'"refresh_token": "{value}",', f'refresh_token = "{value}"',
-                                  f"refresh_token = '{value}'", f'{{"refresh_token": "{value}"}}')):
+                                  f"refresh_token = '{value}'", f'{{"refresh_token": "{value}"}}',
+                                  f'client_secret =\nrefresh_token = "{value}"')):
             with self.subTest(form=i):
                 file.write_text(text.replace(value, 'refresh_token'))
                 self.eligible(self.listed_release(file))

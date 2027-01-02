@@ -34,6 +34,7 @@ import plistlib
 import posixpath
 import pwd
 import re
+import resource
 import shlex
 import signal
 import socket
@@ -4668,7 +4669,7 @@ UNSAFE_GIT_KEY = re.compile(
     rb'|core\.(?:sshcommand|fsmonitor|hookspath)|merge\..*\.driver)', re.DOTALL)
 
 
-def retirement_git(repo, *args, data=b'', scratch_unbundle=False):
+def retirement_git(repo, *args, data=b'', scratch_unbundle=False, alternate=None):
     """Read the selected checkout without optional index writes, replacement objects or lazy fetch."""
     env = git_env()
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_NO_REPLACE_OBJECTS='1', GIT_NO_LAZY_FETCH='1',
@@ -4677,6 +4678,9 @@ def retirement_git(repo, *args, data=b'', scratch_unbundle=False):
     # Incremental unbundle in our fresh bare store warns on an explicit graft file.
     if not scratch_unbundle:
         env['GIT_GRAFT_FILE'] = os.devnull
+    if alternate is not None:
+        # Git accepts a C-quoted entry, so a colon in a path cannot add another store.
+        env['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = json.dumps(str(alternate), ensure_ascii=False)
     try:
         result = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
                                  # Git warns even for the empty graft file at /dev/null.
@@ -6554,23 +6558,24 @@ def origin_refs(slug):
     return refs
 
 
-def clone_walk(repo, *args, data=b''):
+def clone_walk(repo, *args, data=b'', alternate=None):
     # An empty shallow-file tells Git to follow the actual parents. A missing
     # parent must fail the proof, never turn the boundary commit into a root.
     try:
-        return set(retirement_git(repo, '--shallow-file', '', 'rev-list', *args, data=data).splitlines())
+        return set(retirement_git(repo, '--shallow-file', '', 'rev-list', *args,
+                                  data=data, alternate=alternate).splitlines())
     except Refused as error:
         raise Refused(f'complete Git history not proven ({repo}): {error}') from None
 
 
-def origin_objects(repo, remote):
+def origin_objects(repo, remote, *, alternate=None):
     # Supply only locally held objects to rev-list. Git walks annotated tags through their targets.
     tips = b''.join(oid.encode() + b'\n' for oid in set(remote.values()))
     types = retirement_git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)', data=tips)
     held = b''.join(row.split()[0] + b'\n' for row in types.splitlines() if row.endswith((b' commit', b' tag')))
     if not held:
         return set()
-    return clone_walk(repo, '--objects', '--no-object-names', '--stdin', data=held)
+    return clone_walk(repo, '--objects', '--no-object-names', '--stdin', data=held, alternate=alternate)
 
 
 def keeper_refs(keeper):
@@ -6616,7 +6621,8 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
         # The clone may lack today's GitHub tip while the keeper can walk it.
         missing = {name: oid for name, oid in remote.items() if oid.encode() not in covered}
         if missing:
-            covered.update(origin_objects(keeper, missing))
+            # Only this walk from GitHub tips may fill gaps in the keeper from the clone.
+            covered.update(origin_objects(keeper, missing, alternate=repo / '.git/objects'))
     for rel, oid in (demos or {}).items():
         if oid not in covered:
             raise Refused(f'listed: {rel} absent from live origin history. Name it in media and quote recordings.')
@@ -7108,46 +7114,53 @@ LISTED_MARKERS = (b'sk-', b'ghp_', b'gho_', b'ghu_', b'ghs_', b'ghr_', b'github_
 LISTED_ARMOR = re.compile(rb'----[- ]*BEGIN [A-Z0-9 -]*PRIVATE[ _-]+KEY', re.I)
 LOGIN_LIMIT = 1 << 20
 LOGIN_KEYS = ('client_secret', 'refresh_token', 'private_key', 'aws_secret_access_key')
-LOGIN_FIELD = re.compile(r'"(' + '|'.join(LOGIN_KEYS) + r')"\s*:\s*(?=")', re.I)
 LOGIN_ASSIGNMENT = re.compile(
-    r'''(?<!\w)(['"]?)(''' + '|'.join(LOGIN_KEYS) + r''')\1[ \t]*=(?!=)[ \t]*'''
-    r'''(?:"([^"\r\n]*)"|'([^'\r\n]*)'|(<[^<>\r\n]+>(?=\s|$)|[^\s'"]+))''', re.I)
+    r'''(['"]|(?<!\w))(''' + '|'.join(LOGIN_KEYS) + r''')\1\s*(?::|=(?!=))'''
+    r'''(?:\s*"((?:[^"\\\r\n]|\\.)*)"|\s*'((?:[^'\\\r\n]|\\.)*)'|'''
+    r'''[ \t]*([^\s'",;(){}\[\]|]+)(?=[\s,;)}]|$))''', re.I)
 
 
 def listed_login(data, rel):
     """Check decoded values, including duplicate or escaped JSON fields. Never report the value."""
     def check(key, value):
-        if (key in LOGIN_KEYS and isinstance(value, str) and len(value) >= 8 and value.strip()
+        if (key.casefold() in LOGIN_KEYS and isinstance(value, str) and len(value) >= 8 and value.strip()
+                and value != key
                 and not re.fullmatch(r'<[^<>]+>', value.strip())):
-            raise Refused(f'listed: contains login field {key} ({rel})')
+            raise Refused(f'listed: contains login field {key.casefold()} ({rel})')
 
     def fields(pairs):
         for key, value in pairs:
-            check(key.casefold(), value)
+            check(key, value)
 
     try:
         text = data.decode(json.detect_encoding(data))
     except UnicodeError:
         return False
+    if ':' not in text and '=' not in text:
+        return True
     if text.lstrip().startswith(('{', '[')):
         try:
             json.loads(text, object_pairs_hook=fields)
             return True
         except (ValueError, RecursionError):
             pass
-    # Text may contain a JSON fragment or several newline-delimited records.
-    if '"' in text and ':' in text:
-        decoder = json.JSONDecoder()
-        for match in LOGIN_FIELD.finditer(text):
+    # Text can mix JSON fragments, assignments and code. Never treat a quoted
+    # key's expression (such as a field lookup) as a string literal.
+    for match in LOGIN_ASSIGNMENT.finditer(text):
+        quote, key, double, single, bare = match.groups()
+        if double is not None:
             try:
-                value, _ = decoder.raw_decode(text, match.end())
+                double = json.loads('"' + double + '"')
             except ValueError:
+                pass  # A non-JSON string still counts.
+            check(key, double)
+        elif single is not None:
+            check(key, single)
+        elif not quote and len(bare) >= 20 and re.search(r'[0-9/-]', bare):
+            if '.' in bare and all(part.isidentifier() for part in bare.split('.')):
                 continue
-            check(match[1].casefold(), value)
-    if '=' in text:
-        for match in LOGIN_ASSIGNMENT.finditer(text):
-            check(match[2].casefold(), match[3] or match[4] or match[5] or '')
-    return False
+            check(key, bare)
+    return True
 
 
 def listed_hit(data, pos=0, *, json_checked=False):
@@ -7440,8 +7453,7 @@ def listed_place(target, is_file):
 
 
 @contextmanager
-def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index=None,
-                  check_borrowers=True, borrower_cache=None):
+def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index=None, borrower_cache=None):
     target = validate_entry(entry, home)
     pages, large = {}, set(entry.get('large', []))
     with check_path(target, home, listed=True) as bound:
@@ -7460,7 +7472,9 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         tree = sha256_bytes(canonical_json([keys, hashes]))
         if plan is not None and (bound.root_id() != plan['root'] or tree != plan['tree_sha256']):
             raise Refused(f'listed-output: changed since preview ({target})')
-        if check_borrowers:
+        # Share a fresh search per checkout in each evaluation. The final inventory
+        # still checks every entry for Git stores before each removal.
+        if plan is None:
             check_clone_borrowers(bound, home, top, cache=borrower_cache, listed=True)
     if single:
         check_lsof(['--', str(target)])
@@ -8136,7 +8150,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 result.update(root=[info.st_dev, info.st_ino], root_birth_ns=store_birth_ns(info))
             if entry['kind'] == 'listed-output':
                 with proven_listed(entry, home, entries, result, idents=idents, index=index,
-                                   check_borrowers=not applying, borrower_cache=borrower_cache) as (bound, size, tree, _):
+                                   borrower_cache=borrower_cache) as (bound, size, tree, _):
                     result.update(bytes=size, tree_sha256=tree, root=bound.root_id(),
                                   verdict='ELIGIBLE', why='exact list and release verified')
                 continue
@@ -9808,7 +9822,19 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
     return status
 
 
+def raise_open_file_limit():
+    # Descriptor-relative walks hold one directory open per level. Some shells start at 256.
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        goal = 10240 if hard == resource.RLIM_INFINITY else min(hard, 10240)
+        if soft != resource.RLIM_INFINITY and soft < goal:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (goal, hard))
+    except (OSError, ValueError):
+        pass  # Keep the inherited limit. A walk that exhausts it still refuses.
+
+
 def main(argv=None):
+    raise_open_file_limit()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--manifest')
