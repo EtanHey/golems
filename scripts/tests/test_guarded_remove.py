@@ -6829,6 +6829,24 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertIn('keeper', result.stderr)
         self.assertTrue(self.tracked.exists())
 
+    def test_repair_keeper_preview_binding(self):
+        row = self.review_clone(build=None)
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        preview = self.preview_id(self.eligible(row))
+        self.repo_git('-C', str(self.peer), 'branch', '-m', 'trial', 'new-name')
+        result = self.run_tool([row], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_repair_keeper_advanced_origin(self):
+        row = self.review_clone(build=None)
+        self.repo_git('-C', str(self.peer), '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                      'commit', '--allow-empty', '-m', 'later')
+        self.repo_git('-C', str(self.peer), 'push', str(self.remote), 'main')
+        self.eligible(row)
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 0)
+
     def test_repair_keeper_tag(self):
         row = self.review_clone(build=None)
         self.repo_git('tag', '-a', 'trial', '-m', 'kept')
@@ -6870,6 +6888,14 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         row.update(media=['dist/copy.mp3'], authority=row['authority'].replace('release', 'recordings'))
         self.eligible(row)
 
+    def test_repair_demo_not_published(self):
+        row = self.review_clone()
+        self.put_tree(self.repo, {'demo.mp3': 'unpublished', 'dist/copy.mp3': 'unpublished'})
+        self.repo_git('add', 'demo.mp3')
+        self.repo_git('commit', '-m', 'private demo')
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.assert_refused(self.listed_part(row, 'dist'), 'dist/copy.mp3')
+
     def test_repair_bytecode(self):
         row = self.released_clone()
         self.publish_media({'src/session_data.py': 'pass', '.gitignore': '__pycache__/\n'})
@@ -6894,13 +6920,17 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assert_refused(self.listed_release(folder), 'provider token')
 
     def test_repair_combined(self):
-        row = self.review_clone(saved=True)
+        row = self.saved_clone()
         self.publish_media({'src/backup_job.py': 'pass', 'src/session_data.py': 'pass', 'demo.mp3': 'demo',
                             '.gitignore': '__pycache__/\n.build.noindex/\n'})
         self.repo_git('commit', '--allow-empty', '-m', 'private branch')
         self.repo_git('tag', '-a', 'local', '-m', 'trial')
         self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/archive/trial', 'tag', 'local')
-        self.repo_git('update-ref', 'refs/remotes/origin/archive/trial', self.repo_git('rev-parse', 'HEAD').strip())
+        target = self.repo.parent / 'review'
+        self.repo_git('clone', '--no-local', '--template=', str(self.peer), str(target))
+        self.repo = target
+        row.update(kind='review-clone', path=str(target), kept=str(self.peer))
+        self.repo_git('checkout', '--detach', 'origin/archive/trial')
         self.repo_git('remote', 'set-url', 'origin', str(self.home / 'gone.bundle'))
         self.repo_git('-C', str(self.peer), 'config', 'core.hooksPath', '.husky/_')
         self.put_tree(self.repo, {'.git/fsmonitor--daemon/cookies/empty': '', 'file': 'edited',
@@ -6918,11 +6948,23 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         row.update(media=[prefix + '/trial.zip'], authority=row['authority'].replace('release', 'release recordings'))
         self.eligible(row)
         self.assert_refused(dict(row, media=[]), 'trial.zip')
+        self.assert_refused(dict(row, authority=row['authority'].replace('recordings', 'files')), 'recordings')
+        self.stub('lsof', 'test "$2" = -U || exit 1\necho "nh.sock"')
+        self.assert_refused(row, 'h.sock')
+        self.stub('lsof', 'exit 1')
+        self.repo_git('config', 'core.hooksPath', '.husky/_')
+        self.assert_refused(row, 'unsafe Git config')
+        self.repo_git('config', '--unset', 'core.hooksPath')
+        live = self.home / '.local/share/current.db'
+        live.write_bytes((folder / 'test.db').read_bytes())
+        self.assert_refused(row, 'current.db')
+        live.unlink()
         for path, wrong in ((self.saved / 'file', 'changed'), (self.repo / 'src/backup_job.py', 'edit'),
                             (self.repo / '.git/fsmonitor--daemon/cookies/empty', 'data')):
             before = path.read_bytes()
             path.write_text(wrong)
-            self.assert_refused(row, path.name)
+            # The dependent bytecode may be the first name to lose its proof.
+            self.assert_refused(row, path.stem)
             path.write_bytes(before)
         result = self.apply_with([row])
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -91,9 +91,9 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
-             'released-clone': {'reflog_only', 'release_tags', 'saved_to', 'listed', 'large'},
-             'review-clone': {'kept', 'bundles', 'reflog_only', 'release_tags', 'saved_to', 'listed', 'large'},
-             'listed-output': {'list', 'large'},
+             'released-clone': {'reflog_only', 'release_tags', 'saved_to', 'listed', 'large', 'media'},
+             'review-clone': {'kept', 'bundles', 'reflog_only', 'release_tags', 'saved_to', 'listed', 'large', 'media'},
+             'listed-output': {'list', 'large', 'media'},
              'source-copy': {'commits', 'saved_to'},
              'identical-copy': {'kept', 'saved_to'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
@@ -1415,7 +1415,7 @@ def validate_entry(entry, home, *, inventory_only=False):
             if type(entry.get(key)) is not int or entry[key] < 1:
                 raise Refused('drive-verified-raw: size must be a positive integer')
             continue
-        if key in ('release', 'identity', 'bundles', 'patches', 'listed', 'large'):
+        if key in ('release', 'identity', 'bundles', 'patches', 'listed', 'large', 'media'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -2350,7 +2350,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     for rel, info, fd, name in (walk_fd(bound.root_fd) if is_directory else ()):
         mode = info.st_mode
         parts = rel.split('/')
-        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)):
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode)
+                or (clone_modules is not None and stat.S_ISSOCK(mode) and (rel == FSM_IPC or rel in proven_names))):
             raise Refused(f'contains a special file: {rel}')
         if info.st_dev != root_info.st_dev:
             raise Refused(f'contains a mount point: {rel}')
@@ -2529,6 +2530,45 @@ def compare_trees(observed, release):
 
 def unused(target):
     check_lsof(['+D', str(target)])
+
+
+def check_socket_names(target, keys):
+    """lsof +D can miss Unix sockets whose only link to the directory is a bound name."""
+    sockets = {fold(process_path(target / rel)): rel for rel, key in keys.items() if key[2] == stat.S_IFSOCK}
+    if not sockets:
+        return
+    try:
+        result = subprocess.run(['lsof', '-nP', '-U', '-F0n'], capture_output=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot check Unix sockets in {target} ({type(error).__name__})') from None
+    if result.stderr or result.returncode not in (0, 1) or bool(result.stdout) != (result.returncode == 0):
+        raise Refused(f'lsof error checking Unix sockets in {target}')
+    for field in result.stdout.split(b'\0'):
+        field = field.strip(b'\n')
+        if not field.startswith(b'n'):
+            continue
+        name = os.fsdecode(field[1:])
+        if not name or name.startswith('->'):
+            continue
+        for candidate in {name, name.partition(' ->')[0]}:
+            path = fold(process_path(os.path.normpath(candidate)))
+            if os.path.isabs(path):
+                rel = sockets.get(path)
+            else:
+                # lsof may give a relative bind name without the original working directory.
+                rel = next((rel for full, rel in sockets.items() if full.endswith('/' + path)), None)
+            if rel:
+                raise Busy(f'busy: process holds Unix socket {target / rel}')
+
+
+def unused_clone(target, keys):
+    try:
+        unused(target)
+        check_socket_names(target, keys)
+    except Busy as error:
+        if FSM_IPC in keys or FSM_DIR in keys:
+            raise Busy(f'{error}. Stop the watcher with git -C {shlex.quote(str(target))} fsmonitor--daemon stop') from None
+        raise
 
 
 class Busy(Refused):
@@ -6005,7 +6045,7 @@ def checkout_refs(repo, *, tags=None):
     return refs
 
 
-def check_checkout_config(repo, *, origin_only=False, review_keeper=None):
+def check_checkout_config(repo, *, origin_only=False, review_keeper=None, keeper=False):
     """Parse only the named file from outside the checkout. Reject includes without opening them."""
     config = repo / '.git/config'
     if not stat.S_ISREG(os.lstat(config).st_mode):
@@ -6019,34 +6059,18 @@ def check_checkout_config(repo, *, origin_only=False, review_keeper=None):
         if key == b'remote.origin.pushurl':
             pushes.add(value)
         key = key.lower()
+        if keeper and key == b'core.hookspath':
+            continue  # retirement_git overrides it, and this checkout stays.
         if UNSAFE_GIT_KEY.fullmatch(key) or (origin_only and key == b'core.worktree'):
-            raise Refused('unsafe Git config')
+            raise Refused(f'unsafe Git config: {os.fsdecode(key)} in {config}')
         if key.startswith(b'remote.') and key.endswith((b'.url', b'.pushurl')):
             urls.add(value)
     if origin_only:
         if review_keeper is not None:
             if pushes.difference(origins):
                 raise Refused('unexpected separate origin push URL')
-            if not origins or origins == [os.fsencode(review_keeper)]:
-                return None, None
-            if len(origins) == 1 and origins[0].startswith(b'/'):
-                path = os.fsdecode(origins[0])
-                try:
-                    if not clean_absolute(path) or path.startswith('//'):
-                        raise Refused('expected an absolute normalized path')
-                    fd = open_parent(Path(path))
-                    try:
-                        info = os.stat(Path(path).name, dir_fd=fd, follow_symlinks=False)
-                        if not stat.S_ISREG(info.st_mode):
-                            raise Refused('expected a regular file')
-                        # The origin is only a label. No commit counts unless the row
-                        # separately supplies a bundle to verify in an empty store.
-                        if not retirement_git('/', 'bundle', 'list-heads', path):
-                            raise Refused('no bundle heads')
-                    finally:
-                        os.close(fd)
-                except (Refused, OSError) as error:
-                    raise Refused(f'review-clone: invalid local bundle origin ({path}): {error}') from None
+            # Only a label. Never open it or credit it as a bundle.
+            if not origins or (len(origins) == 1 and os.path.isabs(origins[0])):
                 return None, None
         if len(origins) != 1:
             raise Refused('expected one origin URL')
@@ -6057,7 +6081,7 @@ def check_checkout_config(repo, *, origin_only=False, review_keeper=None):
                              rb'([A-Za-z0-9-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?', url)
         if not match or match[1].split(b'/')[1] in (b'.', b'..'):
             if review_keeper is not None:
-                raise Refused('expected the keeper path or a GitHub origin')
+                raise Refused('expected an absolute local path or a GitHub origin')
             raise Refused('invalid raw GitHub remote')
         slug = match[1].decode('ascii')
         remotes.add((slug, f'https://github.com/{slug}.git'))
@@ -6066,13 +6090,19 @@ def check_checkout_config(repo, *, origin_only=False, review_keeper=None):
     return remotes
 
 
-def check_checkout_metadata(bound, *, clone=False, review=False):
+FSM_DIR = '.git/fsmonitor--daemon'
+FSM_IPC = FSM_DIR + '.ipc'
+
+
+def check_checkout_metadata(bound, *, clone=False, review=False, listed=()):
     """Repeat this walk before each proof, including the final one before removal."""
     for rel, info, fd, name in walk_fd(bound.root_fd):
         if clone:
             # These structural gates must precede the first Git command. Name checks
             # follow the comparison of HEAD, index and raw working tree bytes.
-            if stat.S_IFMT(info.st_mode) not in ENTRY_TYPES:
+            if stat.S_IFMT(info.st_mode) not in ENTRY_TYPES and not (
+                    stat.S_ISSOCK(info.st_mode) and (rel == FSM_IPC or any(
+                        str(p) in listed for p in Path(rel).parents))):
                 raise Refused(f'contains a special file: {rel}')
             if info.st_dev != bound.info.st_dev:
                 raise Refused(f'contains a mount point: {rel}')
@@ -6085,6 +6115,15 @@ def check_checkout_metadata(bound, *, clone=False, review=False):
                     target = os.readlink(name, dir_fd=fd)
                     raise Refused(f'link in Git metadata ({rel}) points to {json.dumps(target)}')
                 raise Refused(f'link in Git metadata ({rel})')
+            if rel == FSM_IPC or rel == FSM_DIR or rel.startswith(FSM_DIR + '/'):
+                cookies = FSM_DIR + '/cookies'
+                if info.st_uid != os.getuid() or not (
+                        (rel == FSM_IPC and stat.S_ISSOCK(info.st_mode) and info.st_nlink == 1)
+                        or (rel in (FSM_DIR, cookies) and stat.S_ISDIR(info.st_mode))
+                        or (rel.rpartition('/')[0] == cookies and stat.S_ISREG(info.st_mode)
+                            and info.st_size == 0 and info.st_nlink == 1)):
+                    raise Refused(f'unexpected Git file watcher entry ({rel})')
+                continue
         if fold(rel) == '.git/info/grafts':
             raise Refused('checkout contains .git/info/grafts')
         if rel.startswith('.git/worktrees/'):
@@ -6233,7 +6272,7 @@ def check_clone_peer(bound, origin, peer=None):
         if os.path.samestat(os.stat(peer), bound.info) or os.path.samestat(
                 os.fstat(fd), os.stat('.git', dir_fd=bound.root_fd)):
             raise Refused('expected a separate main checkout')
-        peer_origin, url = check_checkout_config(peer, origin_only=True)
+        peer_origin, url = check_checkout_config(peer, origin_only=True, keeper=review)
         if origin is not None and peer_origin[0].casefold() != origin[0].casefold():
             raise Refused('main checkout has a different origin')
         if retirement_git(peer, 'rev-parse', '--show-toplevel') != os.fsencode(peer) + b'\n':
@@ -6517,7 +6556,27 @@ def origin_objects(repo, remote):
     return set(retirement_git(repo, 'rev-list', '--objects', '--no-object-names', '--stdin', data=held).splitlines())
 
 
-def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender=None, media=False):
+def keeper_refs(keeper):
+    """Raw tag IDs preserve annotated tags. No stash, reflog or arbitrary ref can be a root."""
+    rows = retirement_git(keeper, 'for-each-ref', '--format=%(refname) %(objectname)',
+                          'refs/heads/', 'refs/tags/', 'refs/remotes/')
+    refs = dict(row.decode().split(' ', 1) for row in rows.splitlines())
+    refs['HEAD'] = retirement_git(keeper, 'rev-parse', '--verify', 'HEAD^{commit}').strip().decode()
+    return refs
+
+
+def keeper_history(keeper, cache):
+    if keeper not in cache:
+        refs = keeper_refs(keeper)
+        # Unlike remote tips, every local root must actually be readable here.
+        tips = b''.join(oid.encode() + b'\n' for oid in set(refs.values()))
+        objects = retirement_git(keeper, 'rev-list', '--objects', '--no-object-names', '--stdin', data=tips)
+        cache[keeper] = refs, set(objects.splitlines())
+    return cache[keeper]
+
+
+def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender=None, media=False,
+                  demos=None, keeper_cache=None):
     tags = {}
     refs = checkout_refs(repo, tags=tags)
     for index, oid in enumerate(retirement_git(repo, 'stash', 'list', '--format=%H').splitlines()):
@@ -6526,12 +6585,26 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
         raise Refused('saved_to cannot release a stash (refs/stash)')
     remote = origin_refs(origin[0])
     covered = origin_objects(repo, remote)
+    keeper = Path(entry['kept']) if entry['kind'] == 'review-clone' else None
+    kept_refs, kept_objects = {}, set()
+    if keeper:
+        kept_refs, kept_objects = keeper_history(keeper, keeper_cache)
+        # The clone may lack today's GitHub tip while the keeper can walk it.
+        if any(oid.encode() not in covered for oid in remote.values()):
+            covered.update(origin_objects(keeper, remote))
+    for rel, oid in (demos or {}).items():
+        if oid not in covered:
+            raise Refused(f'listed: {rel} absent from live origin history. Name it in media and quote recordings.')
     if media and refs['HEAD'] not in covered:
         raise Refused('media requires HEAD on origin')
     covered.update(bundled)
+    keeper_only = kept_objects - covered
+    covered.update(kept_objects)
     # A reset can leave an entire chain. Include the already covered HEAD so an empty reflog
     # still gives rev-list a starting point.
-    logged = set(retirement_git(repo, 'rev-list', '--reflog', 'HEAD').splitlines()) - covered
+    roots = ('--all',) if keeper else ()
+    history = set(retirement_git(repo, 'rev-list', *roots, '--reflog', 'HEAD').splitlines())
+    logged = history - covered
     # --batch-all-objects includes every object in the alternate, even unrelated keeper branches.
     # Exclude those only from the dangling-object inventory, never from ref, stash or reflog proof.
     inventory = ('cat-file', '--batch-all-objects', '--unordered', '--batch-check=%(objectname) %(objecttype)')
@@ -6540,9 +6613,12 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
     unpublished = 0
     dangling = False
     shared_commits = set()
+    kept_count = 0
     for row in objects.splitlines():
         oid, kind = row.split()
         if oid in covered:
+            if kind == b'commit' and oid in keeper_only and (row not in borrowed or oid in history):
+                kept_count += 1
             continue
         if kind != b'commit':
             unpublished += row not in borrowed
@@ -6551,11 +6627,12 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
                 shared_commits.add(oid)
             else:
                 dangling = True
-    if entry['kind'] == 'review-clone':
+    if keeper:
         # A keeper branch is safe, but an object with no remaining ref or reflog can be pruned.
         if shared_commits:
             shared_commits.difference_update(retirement_git(lender, 'rev-list', '--all', '--reflog').splitlines())
         receipt['unreferenced_in_keeper'] = len(shared_commits)
+        receipt['kept_in_keeper'] = kept_count
     lost = {name: oid for name, oid in tags.items() if remote.get('refs/tags/' + name) != oid}
     hooks = [path.removeprefix('.git/hooks/') for path, key in keys.items()
              if path.startswith('.git/hooks/') and key[2] == _FILE and not path.endswith('.sample')]
@@ -6565,15 +6642,18 @@ def clone_history(repo, origin, url, entry, keys, receipt, *, bundled=(), lender
                              for ref, oid in refs.items() if ref.startswith('refs/heads/')})
     for name, oid in refs.items():
         if oid not in covered:
-            where = ' or in a verified bundle' if entry['kind'] == 'review-clone' else ''
+            where = ', in the keeper or in a verified bundle' if keeper else ''
             raise Refused(f'{name} is not proven on origin{where}')
     if dangling:
         raise Refused('unpublished commit outside the reflogs')
     if entry.get('reflog_only', 0) != len(logged):
         raise Refused(f'{len(logged)} reflog-only commits not on origin; expected reflog_only={len(logged)}')
     for name, oid in lost.items():
+        if kept_refs.get('refs/tags/' + name) == oid:
+            continue
         if oid != refs['refs/tags/' + name].decode() and name not in entry.get('release_tags', []):
             raise Refused(f'annotated tag {name} is not on origin with that object. Name it in release_tags to release it.')
+    return kept_refs
 
 
 def check_clone_media(repo, head, media):
@@ -6639,6 +6719,7 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
             if fold(path) in protected or any(fold(str(p)) in protected for p in Path(path).parents):
                 raise Refused(f'listed: tracked path ({path})')
     output, loose, ignored_links = set(), set(), set()
+    ignored_bytecode = set()
     status = retirement_git(repo, 'status', '--porcelain=v1', '-z', '--ignored=matching',
                             '--untracked-files=all' if saving or listed else '--untracked-files=normal',
                             '--no-renames', '--ignore-submodules=none')
@@ -6659,6 +6740,9 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
             continue
         if not row.startswith(b'!! '):
             raise Refused(f'untracked or changed file ({path})')
+        if bytecode_source(path) and path in keys and keys[path][2] == _FILE:
+            ignored_bytecode.add(path)
+            continue
         if review and Path(path).name in BUILD_OUTPUT_NAMES and path in keys and keys[path][2] == _LINK:
             ignored_links.add(path)
             continue
@@ -6672,6 +6756,7 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
         output.add(path)
 
     ids, media, proven = {}, {}, set(listed)
+    bytecode = {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
         ids[rel] = entry_id(info)
         if stat.S_ISDIR(info.st_mode):
@@ -6679,7 +6764,7 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
                     str(p) in collapsed for p in Path(rel).parents):
                 raise Refused(f'unlisted ignored folder ({rel})')
             continue
-        if rel in listed and stat.S_ISLNK(info.st_mode):
+        if stat.S_ISSOCK(info.st_mode) or (rel in listed and stat.S_ISLNK(info.st_mode)):
             ids[rel] += ((keys[rel], None),)
         if stat.S_ISREG(info.st_mode):
             digest = store_digest(fd, name, info) if removing and info.st_nlink > 1 else None
@@ -6689,9 +6774,11 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
             continue
         is_media = name.casefold().endswith(CLONE_MEDIA)
         if expected is None:
-            if (rel not in loose and rel not in ignored_links and not rel.startswith('.git/')
+            if (rel not in loose and rel not in ignored_links and rel not in ignored_bytecode and not rel.startswith('.git/')
                     and not any(str(p) in output for p in Path(rel).parents)):
                 raise Refused(f'unaccounted file ({rel})')
+            if not rel.startswith('.git/') and stat.S_ISREG(info.st_mode) and (source := bytecode_source(rel)):
+                bytecode[rel] = source
             if not is_media or not stat.S_ISREG(info.st_mode) or rel.startswith('.git/'):
                 continue
         mode = b'100755' if info.st_mode & stat.S_IXUSR else b'100644'
@@ -6719,6 +6806,11 @@ def clone_files(bound, keys, *, removing, saving, review=False, listed=()):
             loose.add(rel)
     if tracked:
         raise Refused(f'missing tracked file ({min(tracked)})')
+    for rel, source in bytecode.items():
+        if source in proven and source not in listed and keys[source][2] == _FILE:
+            proven.add(rel)
+        elif rel in ignored_bytecode:
+            raise Refused(f'unknown ignored path ({rel}): no proven source {source}')
     proven_folders(keys, proven)
     return ids, sorted(loose), media, sorted(ignored_links), proven, output, head
 
@@ -6790,7 +6882,7 @@ def recheck_clone_copies(folder, copies):
 
 @contextmanager
 def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=None, index=None,
-                 check_borrowers=True, borrower_cache=None, final_receipt=None):
+                 check_borrowers=True, borrower_cache=None, keeper_cache=None, final_receipt=None):
     target = validate_entry(entry, home)
     keeper = Path(entry['kept']) if entry['kind'] == 'review-clone' else None
     borrower_args = (keeper,) if keeper else ()
@@ -6799,7 +6891,9 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
             require_bound_as_checked(bound, idents, index)
         keys = entry_keys(bound)
         modules, scans = {}, {}
-        check_checkout_metadata(bound, clone=True, review=bool(keeper))
+        check_checkout_metadata(bound, clone=True, review=bool(keeper), listed=entry.get('listed', {}))
+        if FSM_DIR in keys and FSM_DIR + '/cookies' not in keys:
+            raise Refused(f'expected {FSM_DIR}/cookies')
         if keeper:
             review_proofs(entry, entries)
             review_clone_place(target, home, keeper)
@@ -6815,9 +6909,10 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         standalone_checkout(target)
         if not keeper:
             check_clone_peer(bound, origin)
-        listed, pages, hashes = {}, {}, {}
+        listed, pages, hashes, demos = {}, {}, {}, {}
         if 'listed' in entry:
             large = set(entry.get('large', []))
+            recordings = set(entry.get('media', []))
             for prefix, path in entry['listed'].items():
                 if prefix not in keys:
                     raise Refused(f'listed: missing path or wrong spelling ({prefix})')
@@ -6826,7 +6921,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
                         raise Refused(f'listed: credential folder ({parent})')
                 doc, hashes[path] = read_owner_list(path, target / prefix, entry, entries)
                 with check_path(target / prefix, home, listed=True) as part:
-                    _, subkeys, _, _ = inventory(part, expected=doc, large=large, prefix=prefix, pages=pages)
+                    _, subkeys, _, _ = inventory(part, expected=doc, large=large, prefix=prefix, pages=pages,
+                                                 media=recordings, demos=demos)
                 for rel, key in subkeys.items():
                     name = prefix if rel == '.' else prefix + '/' + rel
                     if keys.get(name) != key:
@@ -6834,6 +6930,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
                     listed[name] = key
             if large:
                 raise Refused(f'listed: unnecessary large entry ({min(large)})')
+            if recordings:
+                raise Refused(f'listed: unnecessary media entry ({min(recordings)})')
             receipt['list_sha256'] = hashes
         ids, loose, media, ignored_links, proven, output, head = clone_files(
             bound, keys, removing=plan is not None, saving='saved_to' in entry, review=bool(keeper), listed=listed)
@@ -6845,14 +6943,15 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         if check_borrowers and plan is None:
             check_clone_borrowers(bound, home, *borrower_args, cache=borrower_cache, receipt=receipt)
         confirm_root(bound)
-    unused(target)
+    unused_clone(target, keys)
     with check_path(target, home, released=entry['kind']) as bound:
         if entry_keys(bound) != keys:
             raise Refused('clone changed during verification')
         stamps = {path: archive_stamp(path, bound) for path in entry.get('bundles', [])}
         bundled = bundle_commits(work_root, entry['bundles']) if stamps else ()
-        clone_history(target, origin, url, entry, keys, receipt, bundled=bundled,
-                      lender=keeper if borrowed else None, media=bool(keeper and media))
+        kept_refs = clone_history(target, origin, url, entry, keys, receipt, bundled=bundled,
+                                  lender=keeper if borrowed else None, media=bool(keeper and media),
+                                  demos=demos, keeper_cache=keeper_cache if keeper_cache is not None else {})
         if head != receipt['head']:
             raise Refused('clone HEAD changed during verification')
         if keeper:
@@ -6864,7 +6963,7 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         parent = os.fstat(bound.parent_fd)
     # Close our own descriptors before the last lsof, then rebind and compare the whole tree.
     if plan is not None:
-        unused(target)
+        unused_clone(target, keys)
     with check_path(target, home, released=entry['kind']) as bound:
         if not os.path.samestat(parent, os.fstat(bound.parent_fd)):
             raise Refused('clone parent changed during the origin check')
@@ -6881,6 +6980,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
         # Observations about other repositories are not part of this clone's tree identity.
         proof = {k: v for k, v in receipt.items() if k != 'dangling_alternates'}
         evidence = [tree, keys, scans['digest'], proof, copies]
+        if keeper:
+            evidence.append(kept_refs)
         if stamps:
             evidence.append(stamps)
         digest = sha256_bytes(canonical_json(evidence))
@@ -6895,6 +6996,8 @@ def proven_clone(entry, home, receipt, entries, work_root, *, plan=None, idents=
                 raise Refused(f'archive changed during verification: {path}')
         if hashes:
             recheck_lists(home, hashes, pages)
+        if keeper and plan is not None and keeper_refs(keeper) != kept_refs:
+            raise Refused(f'keeper refs changed before removal ({keeper})')
         confirm_root(bound)
         yield bound, size, digest, ids, keys
 
@@ -6909,20 +7012,21 @@ def validate_lists(entry):
     paths = list_paths(entry)
     if not isinstance(paths, dict) or ('listed' in entry and not paths):
         raise Refused('listed must map each relative path to one list file')
-    large = entry.get('large', [])
-    if not isinstance(large, list) or not all(isinstance(path, str) for path in large) or len(set(large)) != len(large):
-        raise Refused('large must be a list of distinct relative paths')
-    for rel in [*entry.get('listed', {}), *large]:
+    for field in ('large', 'media'):
+        values = entry.get(field, [])
+        if not isinstance(values, list) or not all(isinstance(p, str) for p in values) or len(set(values)) != len(values):
+            raise Refused(f'{field} must be a list of distinct relative paths')
+        if values and not paths:
+            raise Refused(f'{field} needs an exact list')
+    for rel in [*entry.get('listed', {}), *entry.get('large', []), *entry.get('media', [])]:
         if (not rel or rel == '.' or rel.startswith('/') or str(Path(rel)) != rel or '..' in Path(rel).parts
                 or any(fold(part) == '.git' for part in Path(rel).parts) or any(c in rel for c in '\0\t\r\n')):
-            raise Refused(f'invalid listed or large path ({rel!r})')
+            raise Refused(f'invalid listed, large or media path ({rel!r})')
     for rel, path in paths.items():
         if not clean_absolute(path) or path.startswith('//') or '\t' in path or path == '/':
             raise Refused(f'expected an absolute normalized list file for {rel}')
         if any(str(parent) in paths for parent in Path(rel).parents):
             raise Refused(f'overlapping listed paths ({rel})')
-    if large and not paths:
-        raise Refused('large needs an exact list')
 
 
 def unique_fields(pairs):
@@ -6951,9 +7055,13 @@ def read_owner_list(path, target, entry, entries):
         separate_proof_folder(Path(path), entries, 'list file')
         raw = read_list_bytes(path)
         digest = sha256_bytes(raw)
-        quotes = re.findall(r'"([^"\r\n]*)"|“([^”\r\n]*)”', entry['authority'])
-        if not any(re.search(r'(?<!\w)' + digest + r'(?!\w)', straight or curly) for straight, curly in quotes):
+        quotes = [a or b for a, b in re.findall(r'"([^"\r\n]*)"|“([^”\r\n]*)”', entry['authority'])]
+        releases = [q for q in quotes if re.search(r'(?<!\w)' + digest + r'(?!\w)', q)]
+        if not releases:
             raise Refused('owner quotation must contain the full list SHA-256')
+        if any((target == Path(entry['path']) or (Path(entry['path']) / p).is_relative_to(target))
+               for p in entry.get('media', [])) and not any(re.search(r'\brecordings\b', q, re.I) for q in releases):
+            raise Refused('owner quotation with the list SHA-256 must say recordings')
         doc = json.loads(raw, object_pairs_hook=unique_fields)
         if (not isinstance(doc, dict) or doc.get('path') != str(target)
                 or set(doc) - {'path', 'entries', 'summary', 'accept'} or not isinstance(doc.get('entries'), dict)
@@ -7024,6 +7132,10 @@ def first_page(data):
     return data[:4096]
 
 
+def database_sidecar(name):
+    return name.casefold().endswith(('-shm', '-wal', '-journal'))
+
+
 def check_live_databases(home, pages):
     if not pages:
         return
@@ -7040,10 +7152,12 @@ def check_live_databases(home, pages):
             except FileNotFoundError:
                 continue
             for name in os.listdir(fd):
+                if database_sidecar(name):
+                    continue
                 info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                 if stat.S_ISLNK(info.st_mode) and never_exempt(name, True) == 'database':
                     raise Refused(f'cannot compare linked live database ({folder / name})')
-                if not stat.S_ISREG(info.st_mode) or info.st_size not in pages:
+                if not stat.S_ISREG(info.st_mode) or not pages.get(info.st_size):
                     continue
                 handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                 with os.fdopen(handle, 'rb') as stream:
@@ -7052,7 +7166,7 @@ def check_live_databases(home, pages):
                     data = stream.read(65536)
                     if unlink_key(info) != unlink_key(os.fstat(handle)):
                         raise Refused(f'live file changed ({folder / name})')
-                if not (never_exempt(name, True) == 'database' or data.startswith(b'SQLite format 3\0')):
+                if not data.startswith(b'SQLite format 3\0'):
                     continue
                 other = pages[info.st_size].get(sha256_bytes(first_page(data)))
                 if other:
@@ -7065,7 +7179,30 @@ def listed_walk(bound):
         yield from walk_fd(bound.root_fd)
 
 
-def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
+def listed_macho(head, size):
+    """Recognize a Mach header or a universal binary table. Java classes share the fat magic."""
+    if head[:4] in (MACH[0], MACH[1], MACH[0][::-1], MACH[1][::-1]):
+        order = 'little' if head[:4] in MACH[:2] else 'big'
+        header = 32 if b'\xcf' in head[:4] else 28
+        return (size >= header and 1 <= int.from_bytes(head[12:16], order) <= 12
+                and int.from_bytes(head[20:24], order) <= size - header)
+    if head[:4] not in (MACH[2], b'\xca\xfe\xba\xbf'):
+        return False
+    width = 20 if head[:4] == MACH[2] else 32
+    count = int.from_bytes(head[4:8], 'big')
+    end = 8 + width * count
+    if not count or end > len(head):
+        return False
+    n = 4 if width == 20 else 8
+    for i in range(16, end, width):
+        offset = int.from_bytes(head[i:i+n], 'big')
+        length = int.from_bytes(head[i+n:i+2*n], 'big')
+        if offset < end or length < 28 or offset + length > size:
+            return False
+    return True
+
+
+def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None):
     """One no-follow walk for both --list and verification. Never trust list paths for opens."""
     rows, keys, ids, inodes = {}, {}, {}, {}
     folders, endings, largest, times = {}, {}, [], []
@@ -7079,29 +7216,39 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
             raise Refused(f'listed entry limit exceeded ({where})')
         if fold(name) == '.git':
             raise Refused(f'listed: Git metadata ({where})')
-        if info.st_uid != os.getuid() or info.st_dev != bound.info.st_dev or kind not in ENTRY_TYPES:
+        if (info.st_uid != os.getuid() or info.st_dev != bound.info.st_dev
+                or (kind not in ENTRY_TYPES and kind != stat.S_IFSOCK)):
             raise Refused(f'listed: other owner, device or special file ({where})')
         keys[rel] = unlink_key(info)
         ids[rel] = entry_id(info)
         times.append(info.st_ctime_ns)
-        size = 0 if kind == _DIR else info.st_size
+        size = 0 if kind in (_DIR, stat.S_IFSOCK) else info.st_size
         logical += size
         if logical > MAX_LISTED_BYTES:
             raise Refused(f'listed size limit exceeded ({where})')
         if scan:
-            if (never_exempt(name, False) or deny_class(name, (), labels={'secret'})
+            key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
+            loose = {'*token*', '*secret*', '*credential*', '*password*'}
+            if (never_exempt(name, False) or deny_class(name, (), labels={'secret'}, skip=loose)
                     or '.env.' in name.casefold() or name.casefold().endswith(RULED_CERT_SUFFIXES)):
                 raise Refused(f'listed: key, credential or certificate name ({where})')
-            if prefix and kind != _DIR and name.casefold().endswith(CLONE_ARCHIVES + CLONE_MEDIA):
-                raise Refused(f'listed: recording or archive in clone ({where})')
+            single_zip = not prefix and rel == '.' and name.casefold().endswith('.zip')
+            if kind != _DIR and not single_zip and name.casefold().endswith(CLONE_ARCHIVES + CLONE_MEDIA):
+                if key in media:
+                    media.remove(key)
+                elif prefix and kind == _FILE:
+                    demos[key] = blob_id(fd, name, info).encode()
+                else:
+                    raise Refused(f'listed: name {key} in media and quote recordings ({where})')
             if kind == _FILE and size >= LISTED_LARGE:
-                key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
                 if key not in large:
                     raise Refused(f'listed: name {key} in large ({where})')
                 large.remove(key)
         hit = extra = None
         if kind == _DIR:
             label, digest = 'directory', sha256_bytes(b'')
+        elif kind == stat.S_IFSOCK:
+            label, digest = 'socket', None
         elif kind == _LINK:
             text = os.fsencode(os.readlink(name, dir_fd=fd))
             label, digest = 'link', sha256_bytes(text)
@@ -7110,8 +7257,12 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
         else:
             label = 'file'
             digest, extra, hit, first = listed_file(fd, name, info, where, scan)
-            if scan and (size or never_exempt(name, True) == 'database'):
-                pages.setdefault(size, {})[sha256_bytes(first_page(first))] = where
+            if scan and not database_sidecar(name):
+                # Keep the separate no-follow refusal for a linked live store even
+                # if the candidate turns out to have no recognizable first page.
+                candidates = pages.setdefault(size, {})
+                if first.startswith(b'SQLite format 3\0'):
+                    candidates[sha256_bytes(first_page(first))] = where
             largest.append(dict(path=rel, bytes=size))
         if kind != _DIR:
             ids[rel] += ((keys[rel], extra),)
@@ -7125,12 +7276,15 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None):
             allocated += info.st_blocks * 512
             inodes[inode] = [where, info.st_nlink if kind != _DIR else 1]
         inodes[inode][1] -= 1
-        rows[rel] = dict(type=label, size=size, sha256=digest)
+        rows[rel] = dict(type=label, size=size)
+        if digest is not None:
+            rows[rel]['sha256'] = digest
         if scan:
             if rel not in expected['entries'] or canonical_json(rows[rel]) != canonical_json(expected['entries'][rel]):
                 raise Refused(f'listed: extra, changed or retyped entry ({where})')
             if rel in accepts:
-                if (kind != _FILE or not name.casefold().endswith(RULED_WEB_SUFFIXES)
+                if (kind != _FILE or deny_class(name, (), labels={'secret'})
+                        or not (name.casefold().endswith(RULED_WEB_SUFFIXES) or listed_macho(first, size))
                         or hit != 'provider token' or accepts.pop(rel) != digest):
                     raise Refused(f'listed: invalid or unnecessary accept ({where})')
             elif hit:
@@ -7199,7 +7353,10 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         listed_place(target, single)
         doc, digest = read_owner_list(entry['list'], target, entry, entries)
         hashes = result['list_sha256'] = {entry['list']: digest}
-        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages)
+        media = set(entry.get('media', []))
+        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media)
+        if media:
+            raise Refused(f'listed: unnecessary media entry ({min(media)})')
         if large:
             raise Refused(f'listed: unnecessary large entry ({min(large)})')
         tree = sha256_bytes(canonical_json([keys, hashes]))
@@ -7209,6 +7366,7 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         check_lsof(['--', str(target)])
     else:
         unused(target)
+        check_socket_names(target, keys)
     with check_path(target, home, listed=True) as bound:
         listed_place(target, single)
         recheck_lists(home, hashes, pages)
@@ -7863,7 +8021,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results, home)
     runtime_hashes, kept_indexes = {}, {}
-    borrower_cache = {}
+    borrower_cache, keeper_cache = {}, {}
     clone_links = {} if sum(r['kind'] in CLONE_KINDS for r in results) > 1 else None
     for index, result in enumerate(results):
         if progress:
@@ -7906,7 +8064,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if entry['kind'] in CLONE_KINDS:
                 receipt = result['clone'] = {}
                 with proven_clone(entry, home, receipt, entries, releases.work_root, idents=idents, index=index,
-                                  check_borrowers=not applying, borrower_cache=borrower_cache) as (
+                                  check_borrowers=not applying, borrower_cache=borrower_cache,
+                                  keeper_cache=keeper_cache) as (
                                       bound, size, digest, _, keys):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
@@ -9341,7 +9500,8 @@ def print_results(results):
         if r.get('clone'):
             why += ', ' + ', '.join(clone_field(key, r['clone'][key])
                                     for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits',
-                                                'unreferenced_in_keeper', 'dangling_alternates') if key in r['clone'])
+                                                'unreferenced_in_keeper', 'kept_in_keeper',
+                                                'dangling_alternates') if key in r['clone'])
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{why}')
 
 
