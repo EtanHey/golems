@@ -50,16 +50,20 @@ Deny reason, one line:
 ### Captains
 
 A T3 Code captain has only T3's own tools: no Skill tool, no file reads. After its first
-compaction it could never start a worker again. T3 starts a captain's Claude process, and no
-other, with both `ENABLE_CLAUDEAI_MCP_SERVERS` and `ENABLE_TOOL_SEARCH` set to `false`, and
-hooks inherit that. For such a thread, and only when the normal check would deny, the dispatch
-passes if its `task` holds this line on its own:
+compaction it could never start a worker again. T3 starts a captain's Claude process with both
+`ENABLE_CLAUDEAI_MCP_SERVERS` and `ENABLE_TOOL_SEARCH` set to `false`. When the hook sees both,
+and only when the normal check would deny, a `delegate_task` passes if its `task` holds this
+line on its own:
 
 `Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.`
 
 Without it the deny names that line. The routing rules the captain itself needs (which worker,
-which model) belong in the captain's own brief. The line excuses no other thread and no
-sub-agent. If T3 renames either variable, a captain is denied as before.
+which model) belong in the captain's own brief.
+
+The two settings are a sign, not an identity: a lead whose owner turned both off gets the same
+way through, which is acceptable for a reminder, since its worker still gets the rules. A thread
+with one of them or neither, a sub-agent, and the other two dispatch tools are checked as before.
+So is a captain whose own launch settings keep either one from reaching the hook.
 
 ## Fail-Open
 

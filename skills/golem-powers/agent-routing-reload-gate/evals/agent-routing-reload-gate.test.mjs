@@ -443,8 +443,11 @@ test("a captain without the exact line is told which line to add", () => {
   }
 });
 
-test("the routing line excuses nobody else: a lead, one captain variable, or a sub-agent", () => {
+test("the routing line opens delegate_task only, and nothing for a lead, one captain variable, or a sub-agent", () => {
   const task = `Fix the header.\n${CAPTAIN_LINE}`;
+  for (const tool_name of ["mcp__t3-code__t3_thread_launch", "mcp__t3-code__create_threads"]) {
+    expectDeny(runHook({ env: CAPTAIN, payload: withTask(task, { tool_name }) }));
+  }
   expectDeny(runHook({ payload: withTask(task) }));
   for (const name of Object.keys(CAPTAIN)) {
     expectDeny(runHook({ env: { [name]: "false" }, payload: withTask(task) }));

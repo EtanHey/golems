@@ -27,9 +27,11 @@
 // fails OPEN with a ledger reason; nothing is decided silently.
 //
 // A T3 captain has no Skill tool and no file tools, so it can never load the skill.
-// T3 Code starts a captain's Claude process, and no other, with both variables of
-// CAPTAIN_ENV set to "false", and hooks inherit them. For a captain a missing load
-// is made good by CAPTAIN_LINE in the dispatched task: the rules travel with it.
+// T3 Code starts a captain's Claude process with both variables of CAPTAIN_ENV set to
+// "false". That is a sign, not proof of identity: a lead whose owner turned both off
+// reads the same. Either way the only thing it opens is delegate_task, and only when
+// CAPTAIN_LINE stands in the dispatched task, so the rules travel with the work. A
+// captain that reaches the hook without both variables is denied as before.
 //
 // evaluate() returns { verdict, reason, scope, detail }:
 //   SKIP      - not a dispatch tool; the hook prints {}.
@@ -43,6 +45,7 @@ import path from "node:path";
 export const DISPATCH_TOOL = /^mcp__t3[-_]code__(?:delegate_task|t3_thread_launch|create_threads)$/;
 export const DENY_REASON =
   "Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.";
+export const CAPTAIN_TOOL = /^mcp__t3[-_]code__delegate_task$/;
 export const CAPTAIN_ENV = ["ENABLE_CLAUDEAI_MCP_SERVERS", "ENABLE_TOOL_SEARCH"];
 export const CAPTAIN_LINE =
   "Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.";
@@ -312,7 +315,7 @@ export function evaluate(payload, opts = {}) {
   }
   if (result.status === "ambiguous") return { verdict: "FAIL_OPEN", reason: `ambiguous: ${result.reason}`, scope, detail: result };
   if (result.status === "loaded") return { verdict: "ALLOW", scope, detail: result };
-  const captain = !agentId && CAPTAIN_ENV.every((name) => (opts.env ?? process.env)[name] === "false");
+  const captain = !agentId && CAPTAIN_TOOL.test(payload.tool_name) && CAPTAIN_ENV.every((name) => (opts.env ?? process.env)[name] === "false");
   if (captain) {
     scope = "captain";
     const task = payload.tool_input?.task;
