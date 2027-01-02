@@ -840,6 +840,151 @@ class GuardedRemoveTests(unittest.TestCase):
         self.addCleanup(reader.stop)
         return target, ruling, entry
 
+    def recording(self, *, ts=False, checkout=True):
+        target, ruling, entry = self.raw_fixture()
+        if checkout:
+            self.repo = self.home / 'Gits/golems'
+            self.fixture_git('init', '-q', self.repo)
+            (self.repo / '.gitignore').write_text('/docs.local/\n')
+            parent = self.repo / 'docs.local/stalker-golem/day'
+            parent.mkdir(parents=True)
+        else:
+            parent = target.parent
+        main = target.rename(parent / ('clip.ts' if ts else 'clip.mp4'))
+        twin = main.with_suffix('.mp4' if ts else '.ts')
+        twin.write_bytes(b'other')
+        entry.update(path=str(main), twin=dict(path=str(twin), size=5, sha256=hashlib.sha256(b'other').hexdigest()))
+        self.remote['name'] = main.name
+        ruling.write_text(f'{main}\n{twin}\n')
+        return main, twin, ruling, entry
+
+    def test_recording_checkout(self):
+        main, _, _, entry = self.recording(ts=True)
+        del entry['twin']
+        self.eligible(entry)
+        (self.repo / '.gitignore').write_text('')
+        self.assert_refused(entry, 'ignore')
+        (self.repo / '.gitignore').write_text('/docs.local/\n')
+        sibling = main.parent.parent / 'another'
+        sibling.touch()
+        self.repo_git('add', '-f', sibling)
+        self.assert_refused(entry, 'tracks')
+        self.repo_git('commit', '-m', 'fixture')
+        self.repo_git('update-index', '--force-remove', str(sibling.relative_to(self.repo)))
+        self.assert_refused(entry, 'tracks')
+        self.assertTrue(main.exists())
+
+    def test_recording_pair(self):
+        for ts, checkout in ((True, True), (False, False)):
+            self.new_home(f'pair-{ts}')
+            main, twin, _, entry = self.recording(ts=ts, checkout=checkout)
+            with mock.patch.object(self.module, 'compare_recordings', create=True) as compare:
+                result = self.apply_with([entry])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(compare.call_count, 3)
+            self.assertFalse(main.exists())
+            self.assertFalse(twin.exists())
+            self.assertTrue(self.receipts()[-1]['twin_removed'])
+            self.assertEqual(self.receipts()[-1]['twin'], str(twin))
+
+    def test_recording_fields(self):
+        main, twin, ruling, entry = self.recording(checkout=False)
+        self.assert_refused(dict(entry, path=str(twin)), 'extension')
+        for fields in (None, {}, dict(entry['twin'], size=True), dict(entry['twin'], extra=0),
+                       dict(entry['twin'], sha256='abc'), dict(entry['twin'], path=str(twin.parent / 'other.ts')),
+                       dict(entry['twin'], path=str(twin.parent.parent / twin.name))):
+            self.assert_refused(dict(entry, twin=fields), 'twin')
+        for fields in (dict(size=1), dict(sha256='0' * 64)):
+            self.assert_refused(dict(entry, twin=dict(entry['twin'], **fields)), next(iter(fields)))
+        ruling.write_text(f'{main}\n{twin}.new\n')
+        self.assert_refused(entry, 'exact target')
+        ruling.write_text(f'{main}\n{twin}\n')
+        other = twin.rename(twin.with_suffix('.other'))
+        twin.symlink_to(other)
+        self.assert_refused(entry, 'symlink')
+        twin.unlink()
+        os.link(other, twin)
+        self.assert_refused(entry, 'link count')
+        self.assertTrue(main.exists())
+
+    def test_recording_refusals(self):
+        main, twin, _, entry = self.recording()
+        with mock.patch.object(self.module, 'FFPROBES', (), create=True):
+            self.assert_refused(entry, 'ffprobe')
+        streams = [dict(codec_type=k, codec_name=c, nb_read_packets='1000')
+                   for k, c in (('video', 'h264'), ('audio', 'aac'))]
+        first = dict(streams=streams, format=dict(duration='30'))
+        for second, why in ((dict(first, streams=streams[1:]), 'video'), (dict(first, streams=streams[:1]), 'audio'),
+                            (dict(first, streams=[streams[0], dict(streams[1], codec_name='mp3')]), 'codec'),
+                            (dict(first, streams=[dict(streams[0], nb_read_packets='998'), streams[1]]), 'packet'),
+                            (dict(first, format=dict(duration='33.01')), 'duration'),
+                            (dict(first, format=dict(duration='NaN')), 'duration')):
+            with mock.patch.object(self.module, 'probe_recording', side_effect=[first, second], create=True):
+                self.assert_refused(entry, why)
+        self.assertTrue(main.exists() and twin.exists())
+
+    def test_recording_renew_drive(self):
+        main, twin, _, entry = self.recording()
+        def read(_):
+            self.assertTrue(main.exists())
+            self.assertEqual(twin.exists(), self.reader.call_count < 4)
+            return self.remote if twin.exists() else dict(self.remote, trashed=True)
+        self.reader.side_effect = read
+        with mock.patch.object(self.module, 'compare_recordings', create=True):
+            self.assert_kept(entry, [], 'trashed')
+        self.assertFalse(twin.exists())
+        self.assertTrue(self.receipts()[-1]['twin_removed'])
+
+    def test_recording_late_change(self):
+        main, twin, _, entry = self.recording()
+        with mock.patch.object(self.module, 'compare_recordings', create=True):
+            self.assert_kept(entry, self.during_removal(self.module, 'drive_metadata', 1,
+                                                        lambda: twin.write_bytes(b'other')), 'changed')
+            self.assertTrue(twin.exists())
+            preview = self.eligible(entry)
+            twin.write_bytes(b'other')
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 2)
+            self.assertTrue(main.exists() and twin.exists())
+
+    def test_recording_busy_and_conflicts(self):
+        main, twin, _, entry = self.recording()
+        def busy(args):
+            if str(twin) in args:
+                raise self.module.Refused('busy twin')
+        with mock.patch.object(self.module, 'compare_recordings', create=True), \
+                mock.patch.object(self.module, 'check_lsof', busy):
+            self.assert_refused(entry, 'busy twin')
+        other = dict(entry, path=str(twin))
+        del other['twin']
+        result = self.run_tool([entry, other])
+        self.assertEqual(result.stdout.count('duplicate entry'), 2)
+        other = dict(entry, path=str(self.home / 'qa-inbox/second.mov'), ruling_file=str(twin))
+        del other['twin']
+        result = self.run_tool([entry, other])
+        self.assertEqual(result.stdout.count('manifest conflict'), 2)
+        self.assertTrue(main.exists() and twin.exists())
+
+    def test_recording_real(self):
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            self.skipTest('ffmpeg missing, cannot generate one-second recording fixtures')
+        main, twin, _, entry = self.recording()
+        def make(color):
+            subprocess.run([ffmpeg, '-loglevel', 'error', '-y', '-f', 'lavfi', '-i',
+                            f'color=c={color}:s=160x120:r=25:d=1', '-f', 'lavfi', '-i', 'sine=duration=1',
+                            '-c:v', 'libx264', '-c:a', 'aac', str(twin)], check=True)
+            entry['twin'].update(size=twin.stat().st_size, sha256=hashlib.sha256(twin.read_bytes()).hexdigest())
+        make('blue')
+        subprocess.run([ffmpeg, '-loglevel', 'error', '-y', '-i', str(twin), '-c', 'copy', str(main)], check=True)
+        entry.update(size=main.stat().st_size, md5=hashlib.md5(main.read_bytes()).hexdigest(),
+                     sha256=hashlib.sha256(main.read_bytes()).hexdigest())
+        self.remote.update(size=str(entry['size']), md5Checksum=entry['md5'])
+        self.eligible(entry)
+        make('red')
+        self.assert_refused(entry, 'video')
+        self.assertTrue(main.exists() and twin.exists())
+
     def test_drive_raw_preview_and_removal(self):
         target, ruling, entry = self.raw_fixture()
         result = self.apply_with([entry])
