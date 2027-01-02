@@ -857,10 +857,10 @@ who wrote it and that it releases this clone.
   the borrowing object directory. The walk skips folders that disappear. Other read errors
   and unresolved alternates refuse. Each row walks both roots once in preview and once just
   before removal, after the final GitHub lookup and before the final open-file check.
-  Time grows with the number of folders, even for a small clone. It skips
-  `node_modules`, `.build*` and everything in `.git` except the object store check and
-  `modules` and `worktrees`. It does not descend through symlinked folders,
-  search other roots or inspect object paths supplied to other processes in their environment.
+  It searches `.build` and `.build.noindex` at any depth under the main checkout and
+  `~/.t3/worktrees`. It skips other `.build*` folders and `node_modules`. Inside `.git`
+  it checks only the object store, `modules` and `worktrees`. It never follows folder links,
+  searches other roots or inspects object paths supplied to other processes in their environment.
 - **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
   for the checked origin, public or private. Sign in to `gh` with access to that repository.
   An origin with no branches, a rename, a changed or missing page, or a failed or unreadable
@@ -943,17 +943,19 @@ Name the clone itself and the main checkout you keep. Quote the owner's written 
 }]
 ```
 
-The clone must sit below an ignored `.build.noindex` or `.build` at the top of the nearest checkout,
-or exactly at `~/.t3/worktrees/<repo>/<name>`. No enclosing checkout may track it. Both the clone
-and `Gits/<repo>` need real `.git` directories. The clone's origin can be the keeper's GitHub
-repository, the keeper's absolute path, or absent. It may borrow objects only from the keeper.
-The borrower search also checks the keeper's two build folders.
+Use either `~/.t3/worktrees/<repo>/<name>` or a clone below the keeper's top-level ignored
+`.build.noindex` or `.build`. In a build folder, the keeper must be the nearest checkout.
+No enclosing checkout may track the clone. Both the clone and `Gits/<repo>` need real `.git`
+directories. The clone's origin can be the keeper's GitHub repository, the keeper's absolute
+path, or absent. It may borrow objects only from the keeper.
 
 The [released-clone](#released-clone) checks apply, including `saved_to`, `release_tags` and the
 exact `reflog_only` count. The live listing comes from the keeper's GitHub origin. For local
 commits such as a test merge, supply [verified bundles](#retired-checkout) outside every target.
 Omit `bundles` when none are needed. An ignored symlink with a build-output name such as `.venv`
-is unlinked without following it, even if its destination is missing.
+is unlinked without following it, even if its destination is missing. The receipt names these
+links in `unlinked_links`. Preview and receipt count unpublished commits held in the borrowed
+store that no ref or reflog in either checkout reaches (`unreferenced_in_keeper`). Git may prune them.
 
 ## `worktree-scratch`
 
