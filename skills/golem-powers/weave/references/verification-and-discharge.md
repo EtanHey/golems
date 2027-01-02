@@ -38,8 +38,8 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   PR changed only `.md` files. **Gaps:** the ledger checks a guard's fields, not that
   its PR merged or its test ran. The aggregator and `--offline` cannot see a PR's
   files. A file list `gh` cut off, or an installed receipt under another label, lands
-  and is listed as unknown. The aggregator does not fold update rows: score a ledger
-  with updates through `rescore`. There is no exemption for old weaves: one scored before
+  and is listed as unknown. Both commands fold updates by base id before scoring.
+  The aggregator then deduplicates by track and title. There is no exemption for old weaves: one scored before
   this rule reads lower when re-scored.
 - **token cost per acted-on finding** = weave tokens ÷ converged (`--tokens N`).
   Report **tok/converted WITH the verification machinery in the denominator** —

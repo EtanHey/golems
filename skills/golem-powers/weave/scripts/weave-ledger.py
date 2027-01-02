@@ -38,7 +38,7 @@ Skill text alone does not close a finding. When any label a row has carried (fir
     "no_guard": {"reason": "<why no check is possible>", "date": "YYYY-MM-DD", "by": "<who>"}
   Live rescore holds any other label to this too when its merged PR changed only
   .md files. The aggregator and --offline cannot see a PR's files, and say so.
-  The aggregator does not fold update rows: score a ledger with updates through rescore.
+  Both commands fold updates by base id. The aggregator then deduplicates by track and title.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
@@ -131,14 +131,16 @@ def load_findings(find_dir: str, allowed=None, violations=None):
                 if not isinstance(o, dict):
                     malformed += 1
                     continue
-                o.setdefault("track", "cross-cutting")
-                if violations is not None and "disposition" not in o:
-                    violations.append(("missing-disposition", o.get("id", "?"), None))
-                o.setdefault("disposition", "FOLLOW-UP")
-                o.setdefault("importance", 5)
-                o.setdefault("type", "unknown")
-                o.setdefault("recurring", False)
-                if isinstance(o["disposition"], (list, dict)):
+                # An update patches only the fields it supplies.
+                if not o.get("update"):
+                    o.setdefault("track", "cross-cutting")
+                    if violations is not None and "disposition" not in o:
+                        violations.append(("missing-disposition", o.get("id", "?"), None))
+                    o.setdefault("disposition", "FOLLOW-UP")
+                    o.setdefault("importance", 5)
+                    o.setdefault("type", "unknown")
+                    o.setdefault("recurring", False)
+                if isinstance(o.get("disposition"), (list, dict)):
                     o["disposition"] = json.dumps(o["disposition"])  # reported as unknown
                 o["_src_file"] = os.path.basename(fp)
                 rows.append(drop_derived(o))
@@ -331,7 +333,13 @@ def audit_dispositions(findings):
 def build(find_dir, out_dir, title, tokens, strict, allowed=None):
     violations = []
     rows, malformed, files, empty, excluded = load_findings(find_dir, allowed, violations if strict else None)
-    findings = dedup(rows)
+    # Legacy findings without updates can share ids and still deduplicate by title.
+    bases = rows
+    if any(r.get("update") for r in rows):
+        if any(not isinstance(r.get("id"), str) or not r["id"] for r in rows):
+            raise ValueError("ledgers with updates require an id on every row")
+        bases, _ = fold_updates(rows)
+    findings = dedup(bases)
 
     by_track = collections.Counter(r["track"] for r in findings)
     by_type = collections.Counter(r["type"] for r in findings)
@@ -726,7 +734,10 @@ def main():
         print(f"ERROR: findings-dir not found: {find_dir}", file=sys.stderr)
         return 1
     out_dir = args.out_dir or os.path.dirname(os.path.abspath(find_dir.rstrip("/")))
-    return build(find_dir, out_dir, args.title, args.tokens, args.strict)
+    try:
+        return build(find_dir, out_dir, args.title, args.tokens, args.strict)
+    except ValueError as exc:
+        p.error(str(exc))
 
 
 if __name__ == "__main__":

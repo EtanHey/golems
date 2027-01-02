@@ -284,6 +284,26 @@ class CondenseCLI(unittest.TestCase):
         self.assertEqual(by_name["orphan.jsonl"]["era"], "unknown")
         self.assertEqual(by_name["orphan.jsonl"]["parent_session_id"], "absent-parent")
 
+    def test_double_slash_worktree_inventory(self):
+        root = Path.home() / ".t3/worktrees/repo/branch"
+        cwd = str(root / "src")
+        self.write(self.claude, "only.jsonl", [claude("user", "Synthetic", cwd="/" + cwd)])
+        self.run_cli("inventory")
+        item, = self.rows("session-inventory.jsonl")
+        self.assertEqual(item["era"], "t3")
+        self.assertEqual(item["worktree_path"], str(root))
+        self.assertEqual(item["cwd"], cwd)
+
+    def test_double_slash_historical_domain(self):
+        root = str(self.base / "project")
+        self.write(self.claude, "only.jsonl", [claude("user", "Synthetic", cwd="/" + root)])
+        config = self.base / "domain.json"
+        config.write_text(json.dumps(dict(schema_version=1, domain="synthetic",
+            paths=[dict(path=root, mac="synthetic-mac")], tools={}, commands={})))
+        self.run_cli("inventory-census", "--domain", "synthetic", "--domain-config", config,
+                     "--as-of", "2026-10-02T00:00:00Z")
+        self.assertEqual(len(self.rows("domain-units.jsonl")), 1)
+
     def test_hyphenated_t3_calls_and_worktree_cwd(self):
         self.write(self.claude, "hyphen.jsonl", [claude("assistant", [dict(type="tool_use", id="t3-call",
             name="mcp__t3-code__delegate_task", input={})], entrypoint="sdk-ts")])
