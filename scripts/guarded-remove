@@ -7187,11 +7187,17 @@ def listed_git_header(head):
         return True
     if len(head) < 2 or head[0] & 0x0f != 8 or (head[0] << 8 | head[1]) % 31:
         return False
+    inflater = zlib.decompressobj()
     try:
-        header = zlib.decompressobj().decompress(head, 64)
+        header = inflater.decompress(head, 64)
     except zlib.error:
         return False
-    return re.match(rb'(blob|tree|commit|tag) [0-9]+\0', header) is not None
+    if re.match(rb'(blob|tree|commit|tag) [0-9]+\0', header):
+        return True
+    # Empty deflate blocks can delay even the first byte beyond the sample.
+    return not inflater.eof and (
+        any(kind.startswith(header) for kind in (b'blob ', b'tree ', b'commit ', b'tag '))
+        or re.fullmatch(rb'(blob|tree|commit|tag) [0-9]+', header) is not None)
 
 
 def listed_file(fd, name, info, rel, scan):
