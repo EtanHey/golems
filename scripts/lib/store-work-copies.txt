@@ -1,5 +1,6 @@
 Library/Caches/brainlayer-mask3
 Library/Caches/brainlayer-mask4
+Library/Caches/brainlayer-mask6
 Library/Caches/brainlayer-live2018
 Library/Caches/brainlayer-reh2018
 Library/Caches/brainlayer-reh2017
