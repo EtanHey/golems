@@ -1056,6 +1056,41 @@ class CondenseCLI(unittest.TestCase):
                 self.assertTrue(out == name + "<redacted:bare-secret:%d>" % len(value))
                 self.assertEqual(counts, {"bare-secret": 1})
 
+    def test_1600_setting_reads_survive(self):
+        kept = [prefix + reader + "(" + quote + key + quote + ")"
+                for prefix, reader, key in [("api_" + "key=", "os.getenv", "OPENAI_API_KEY"),
+                                            ("tok" + "en=", "os.environ.get", "GITHUB_TOKEN")]
+                for quote in ("'", '"')]
+        self.write(self.claude, "settings.jsonl", [claude("user", line) for line in kept])
+        self.run_cli()
+        self.assertEqual([row["text"] for row in self.rows("owner.jsonl")], kept)
+        self.assertEqual(sum(self.receipt()["redactions"].values()), 0)
+
+    def test_1600_only_single_setting_literals(self):
+        module = self.module()
+        prefix = "tok" + "en="
+        for call in ['Wrap("CORRECT_HORSE_BATTERY")', 'SecretStr("GITHUB_TOKEN")',
+                     'other.getenv("GITHUB_TOKEN")', 'env("GITHUB_TOKEN","FAKE_DEFAULT")',
+                     'env("GITHUB_TOKEN"+suffix)', 'env(f"GITHUB_TOKEN")',
+                     'env("INVENTED__TOKEN")', 'env("INVENTED_KEY2")', 'env("invented_KEY")',
+                     'env("INVENTEDTOKEN")', 'env("A_' + 'B' * 63 + '")']:
+            with self.subTest(call=call):
+                self.assertEqual(module.redact(prefix + call, Counter()),
+                                 prefix + "<redacted:bare-secret:%d>" % len(call))
+
+    def test_1600_reader_defaults_stay_hidden(self):
+        module = self.module()
+        for quote in ("'", '"'):
+            for space in (" ", "", "\n    "):
+                default = quote + "invented-default-value" + quote
+                call = f"os.getenv({quote}GITHUB_TOKEN{quote},{space}{default})"
+                with self.subTest(call=call):
+                    counts = Counter()
+                    prefix = "tok" + "en="
+                    self.assertEqual(module.redact(prefix + call, counts),
+                                     prefix + "<redacted:bare-secret:%d>" % len(call))
+                    self.assertEqual(counts, {"bare-secret": 1})
+
     def test_1599_extra_jwt_segments(self):
         jwt = self.synthetic_values()["jwt"][1]
         values = [jwt + "." + self.TAIL[:16] + suffix for suffix in ("", "." + self.TAIL[:12])]

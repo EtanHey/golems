@@ -196,6 +196,11 @@ _QUOTED = r"""(?:[^\r\n"'\\]|(?!(?P=esc)(?P=q))\\*["']|\\+(?![\\"']))+"""
 # or a URL password already replaced by an earlier rule as a new value.
 _UNQUOTED = r"""(?!["']|<redacted:[a-z-]+:\d+>@)\S+"""
 _VALUE = r"(?P<val>(?(q)" + _QUOTED + "|" + _UNQUOTED + "))"
+_READER = r"(?:os\.getenv|getenv|os\.environ\.get|environ\.get|env|process\.env)"
+# A space after the comma would otherwise end the value before the default.
+_READER_DEFAULT = (_READER + r"""\((?:"[A-Z_]+"|'[A-Z_]+'),\s*"""
+                   r"""(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')\S*""")
+_BARE_VALUE = r"(?P<val>(?(q)" + _QUOTED + "|(?:" + _READER_DEFAULT + "|" + _UNQUOTED + ")))"
 # Try each scheme run only once, including on long strings with no colon.
 _SCHEME = r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://"
 
@@ -234,7 +239,7 @@ SECRET_PATTERNS = (
     ("bare-secret", re.compile(
         r"(?P<name>(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))"
         r"(?i:(?:password|passwd|secret|token|api[-_]?key)(?:[-_](?:access[-_])?key)?)"
-        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _VALUE)),
+        r"|(?<=[a-z0-9])(?:Token|Secret|Password|Passwd|Credentials?))" + _ASSIGN + _BARE_VALUE)),
 )
 SECRET_KINDS = tuple(dict.fromkeys(kind for kind, _ in SECRET_PATTERNS))
 PLACEHOLDER = re.compile(
@@ -244,6 +249,9 @@ PLACEHOLDER = re.compile(
 WORDISH = re.compile(r"[A-Za-z_][A-Za-z_]*(?:\.[A-Za-z_][A-Za-z_]*)*")
 _CALL_ARG = r"""(?:%s|"[^"]{0,11}"|'[^']{0,11}'|[0-9]{1,6})""" % WORDISH.pattern
 CALL_ARGS = re.compile(r"(?:%s(?:,%s)*)?" % (_CALL_ARG, _CALL_ARG))
+# Only a reader's sole argument is a setting name. Wrappers and defaults
+# can hold passphrases with exactly the same spelling.
+SETTING_READ = re.compile(_READER + r"""\((["'])(?=[A-Z_]{1,64}\1)[A-Z]+(?:_[A-Z]+)+\1\)""")
 PATH_NAME = re.compile(r"(?:PATH|FILE|DIR|LOCATION)S?$")
 PATH_VALUE = re.compile(r"(?:~|\.\.?|/(?:Users|home|etc|var|opt|private|tmp|usr|Library|Volumes))/")
 META_TEXT = ("cwd", "repo", "git_branch", "worktree_path")
@@ -284,6 +292,8 @@ def keep(kind, match):
         # A wrapper can contain a literal secret. Only exempt complete calls
         # with simple identifiers or short literals, even for a short wrapper.
         if kind == "bare-secret" and not match.group("q") and "(" in value:
+            if SETTING_READ.fullmatch(value):
+                return True
             head, _, rest = value.rstrip(",;]}'\"").partition("(")
             if rest.endswith(")") and WORDISH.fullmatch(head):
                 return not head.lower().startswith("your") and bool(CALL_ARGS.fullmatch(rest[:-1]))
