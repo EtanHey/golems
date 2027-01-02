@@ -14,12 +14,24 @@ public struct Field: Decodable, Identifiable {
 }
 
 /// Two `op` calls: the list, then the chosen items. Values stay in this process's memory.
-public final class OnePassword: @unchecked Sendable {
+public final class OnePassword: Sendable {
     struct Failure: Error { let detail: String } // Shown in the window only.
     struct Details: Decodable { let id: String; let fields: [Field]? }
     private let op: String, home: String, account: String?
-    private let lock = NSLock()
-    private var running: Process?, stopped = false
+
+    /// One `op` process. Cancelling its task ends it, or keeps it from starting.
+    private final class Call: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?, ended = false
+        func start(_ process: Process) throws {
+            try lock.withLock {
+                guard !ended else { throw CancellationError() }
+                try process.run()
+                self.process = process
+            }
+        }
+        func end() { lock.withLock { ended = true; process?.terminate() } }
+    }
 
     public init(op: String, home: String, account: String?) { (self.op, self.home, self.account) = (op, home, account) }
 
@@ -37,30 +49,23 @@ public final class OnePassword: @unchecked Sendable {
         }
     }
 
-    /// Ends the call that is running. After `stop`, no other can start.
-    func interrupt() { lock.withLock { running?.terminate() } }
-    public func stop() { lock.withLock { stopped = true; running?.terminate() } }
-
     private func run(_ arguments: [String], input: Data = Data()) async throws -> Data {
-        try await withCheckedThrowingContinuation { done in
-            DispatchQueue.global().async { done.resume(with: Result { try self.runNow(arguments, input) }) }
-        }
+        let call = Call()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { done in
+                DispatchQueue.global().async { done.resume(with: Result { try self.run(arguments, input, call) }) }
+            }
+        } onCancel: { call.end() }
     }
 
-    private func runNow(_ arguments: [String], _ input: Data) throws -> Data {
+    private func run(_ arguments: [String], _ input: Data, _ call: Call) throws -> Data {
         let process = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         process.executableURL = URL(fileURLWithPath: op)
         process.arguments = arguments + (account.map { ["--account", $0] } ?? [])
         // Nothing inherited: no service-account token, session or OP_DEBUG from the calling agent.
         process.environment = ["HOME": home, "PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "TMPDIR": NSTemporaryDirectory()]
         (process.standardInput, process.standardOutput, process.standardError) = (stdin, stdout, stderr)
-        do {
-            try lock.withLock {
-                guard !stopped else { throw Failure(detail: "") }
-                try process.run()
-                running = process
-            }
-        } catch { throw Failure(detail: "1Password CLI (op) did not start.") }
+        do { try call.start(process) } catch { throw Failure(detail: "1Password CLI (op) did not start.") }
         // Read both before writing: op stops when a pipe is full and nobody reads it.
         var output = Data(), errors = Data()
         let reading = DispatchGroup()
@@ -70,7 +75,6 @@ public final class OnePassword: @unchecked Sendable {
         try? stdin.fileHandleForWriting.close()
         reading.wait()
         process.waitUntilExit()
-        lock.withLock { running = nil }
         guard process.terminationStatus == 0 else {
             throw Failure(detail: String(decoding: errors.suffix(300), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
         }

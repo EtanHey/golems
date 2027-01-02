@@ -274,7 +274,7 @@ struct PickerView: View {
         Button { model.back() } label: { Keycap(text: "esc", label: model.escapeLabel) }.buttonStyle(.plain).accessibilityLabel(model.escapeLabel)
         if model.problem != nil { main("Try again", on: true) { model.retry() } }
         else if model.step == .ready {
-            if model.withoutField != nil { main("Pick another item", on: model.replaceQuestion == nil) { model.save() } }
+            if model.withoutField != nil { main("Pick another item", on: true) { model.save() } }
             else { main(model.saving.isEmpty ? "Close" : "Save \(keys(model.saving.count))", on: model.canSave) { model.save() } }
         }
     }

@@ -31,7 +31,7 @@ guard let op else { end(Outcome(failed: names, reason: "1Password CLI (op) is no
 
 /// A floating panel that takes the keyboard without bringing a whole app forward, and grows downwards.
 final class Panel: NSPanel {
-    var press: (PickerCore.Key) -> Bool = { _ in false }
+    var press: (PickerCore.Key, _ held: Bool) -> Bool = { _, _ in false }
     private let radius: CGFloat = 26
     override var canBecomeKey: Bool { true }
 
@@ -77,10 +77,7 @@ final class Panel: NSPanel {
         case 126: .up
         default: nil
         }
-        guard let key else { return super.sendEvent(event) }
-        // A held Return must not run on from the last pick into Save.
-        if event.isARepeat, key != .up, key != .down, key != .left, key != .right { return }
-        if !press(key) { super.sendEvent(event) }
+        guard let key, press(key, event.isARepeat) else { return super.sendEvent(event) }
     }
 }
 
@@ -108,13 +105,15 @@ final class Panel: NSPanel {
     panel.makeKey()
     Task { @MainActor in
         await model.load()
-        #if DEBUG // Test run: press these keys in the open window, as a person would. "⌘" stands for Command-Return.
+        #if DEBUG // Test run: press these keys in the open window, as a person would. "⌘" is Command-Return, "⟳" the last key held down.
         let codes: [Character: UInt16] = ["↩": 36, "⌘": 36, "⎋": 53, "←": 123, "→": 124, "↓": 125, "↑": 126]
-        for key in test["PICKER_TEST_KEYS"] ?? "" {
+        var key: Character = " "
+        for next in test["PICKER_TEST_KEYS"] ?? "" {
+            if next != "⟳" { key = next }
             repeat { try? await Task.sleep(for: .milliseconds(30)) } while model.step == .fetching // The window redraws between two keys.
             guard let event = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: key == "⌘" ? .command : [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
-                characters: String(key), charactersIgnoringModifiers: String(key), isARepeat: false, keyCode: codes[key] ?? 0) else { continue }
+                characters: String(key), charactersIgnoringModifiers: String(key), isARepeat: next == "⟳", keyCode: codes[key] ?? 0) else { continue }
             panel.sendEvent(event)
         }
         #endif

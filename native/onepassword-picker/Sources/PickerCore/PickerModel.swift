@@ -36,7 +36,6 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
     @Published public var search = "" { didSet { highlight = words.isEmpty || matches.isEmpty ? nil : 0 } }
     private(set) var work: Task<Void, Never>?
     private var order: [String] = [] // Picked keys, oldest first, for stepping back.
-    private var skipRest = false, leaving = false
     private var fields: [String: [Field]] = [:]
     private let onePassword: OnePassword
     private let finish: (Outcome) -> Void
@@ -60,11 +59,14 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
     public var saving: [String] { picked.filter { answers[$0] != false } }
     public func choices(_ name: String) -> [Field] { picks[name].flatMap { fields[$0.id] } ?? [] }
     public func chosenField(_ name: String) -> Field? { choices(name).first { $0.id == fieldPicks[name] } }
-    /// The label, with its section when another field of the item has the same label.
+    /// The label. Fields with the same label also show their section, and then their position, if that differs.
     public func title(of field: Field, for name: String) -> String {
-        let label = field.label ?? field.id
-        guard choices(name).filter({ ($0.label ?? $0.id) == label }).count > 1 else { return label }
-        return (field.section.map { $0.label ?? $0.id } ?? "no section") + ": " + label
+        func label(_ field: Field) -> String { field.label ?? field.id }
+        func section(_ field: Field) -> String { field.section.map { $0.label ?? $0.id } ?? "no section" }
+        let same = choices(name).filter { label($0) == label(field) }, twins = same.filter { section($0) == section(field) }
+        let title = (twins.count < same.count ? section(field) + ": " : "") + label(field)
+        guard twins.count > 1, let index = twins.firstIndex(where: { $0.id == field.id }) else { return title }
+        return "\(title), \(index + 1) of \(twins.count)"
     }
 
     public func asksToReplace(_ name: String) -> Bool { step == .ready && existing.contains(name) && picks[name] != nil }
@@ -73,7 +75,9 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
     public var fieldQuestion: String? {
         step == .ready && replaceQuestion == nil ? saving.first { chosenField($0) == nil && !choices($0).isEmpty } : nil
     }
-    public var withoutField: String? { step == .ready ? saving.first { choices($0).isEmpty } : nil }
+    public var withoutField: String? {
+        step == .ready && replaceQuestion == nil && fieldQuestion == nil ? saving.first { choices($0).isEmpty } : nil
+    }
     public var canSave: Bool { step == .ready && problem == nil && replaceQuestion == nil && saving.allSatisfy { chosenField($0) != nil } }
     public var canSkipRest: Bool { step == .choose && problem == nil && !picks.isEmpty }
     public var escapeLabel: String {
@@ -83,15 +87,17 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
 
     // MARK: What the owner does
 
-    /// Returns false when the key belongs to the text field.
-    public func press(_ key: Key) -> Bool {
+    /// Returns false when the key belongs to the text field. A key that is held down only moves: it never
+    /// runs on into the next question, pick or save.
+    public func press(_ key: Key, held: Bool = false) -> Bool {
         switch (key, step) {
+        case (.left, .choose) where problem == nil, (.right, .choose) where problem == nil: return false
+        case _ where held && key != .up && key != .down: break
         case (.escape, _): back()
         case (.enter, _) where problem != nil: retry()
         case (_, .loading), (_, .fetching): break
         case _ where problem != nil: break
         case (.up, _), (.down, _): move(key == .down ? 1 : -1)
-        case (.left, .choose), (.right, .choose): return false
         case (.left, _), (.right, _): if let name = replaceQuestion { answer(name, replace: key == .right) }
         case (.commandEnter, .choose): finishPicking()
         case (.enter, .choose): if let highlight { pick(matches[highlight]) }
@@ -114,14 +120,10 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
         order.append(name)
         search = ""
         active = names.first { picks[$0] == nil }
-        if active == nil || skipRest { start(fetch) }
+        if active == nil { confirm() }
     }
 
-    public func finishPicking() {
-        guard canSkipRest else { return }
-        skipRest = true
-        start(fetch)
-    }
+    public func finishPicking() { if canSkipRest { confirm() } }
 
     public func pick(_ field: Field, for name: String) { (fieldPicks[name], highlight) = (field.id, nil) }
 
@@ -137,11 +139,10 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
 
     /// Clears the search, else takes back the last step, else cancels.
     public func back() {
-        if step == .fetching { leaving = true; return onePassword.interrupt() }
+        if step == .fetching { work?.cancel(); step = .choose }
         if step == .choose, problem == nil, !search.isEmpty { search = ""; return }
         if step == .ready, problem != nil { problem = nil; return }
         guard step != .loading, let last = order.last else { return cancel() }
-        skipRest = false
         open(last)
     }
 
@@ -149,55 +150,66 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
         guard problem != nil else { return }
         problem = nil
         switch step {
-        case .loading: start(load)
+        case .loading: list()
         case .ready: save()
-        case .choose, .fetching: start(fetch)
+        case .choose, .fetching: confirm()
         }
     }
 
     public func cancel() {
-        onePassword.stop()
+        work?.cancel()
         finish(problem.map { Outcome(failed: names, reason: $0.reason) } ?? Outcome(cancelled: names))
     }
 
     // MARK: 1Password and the file
 
-    private func start(_ job: @escaping () async -> Void) { work = Task { await job() } }
-
     public func load() async {
-        do { items = try await onePassword.items(); step = .choose }
-        catch {
-            fail(error, "1Password did not return the item list",
-                 "Unlock 1Password and check that Settings > Developer > Integrate with 1Password CLI is on. Then try again.")
+        list()
+        await work?.value
+    }
+
+    private func list() {
+        ask { [onePassword] in try await onePassword.items() } then: { self.items = $0; self.step = .choose } failed: {
+            self.fail($0, "1Password did not return the item list",
+                      "Unlock 1Password and check that Settings > Developer > Integrate with 1Password CLI is on. Then try again.")
         }
     }
 
-    private func fetch() async {
-        guard step == .choose else { return }
-        (step, active, search, leaving) = (.fetching, nil, "", false)
+    /// A cancelled request changes nothing here, whatever it still returns.
+    private func ask<Answer>(_ request: @escaping () async throws -> Answer, then: @escaping (Answer) -> Void, failed: @escaping (Error) -> Void) {
+        work = Task {
+            do {
+                let answer = try await request()
+                if !Task.isCancelled { then(answer) }
+            } catch { if !Task.isCancelled { failed(error) } }
+        }
+    }
+
+    /// On to the questions and Save, with one request for the fields that are not here yet.
+    private func confirm() {
+        (step, active, search) = (.fetching, nil, "")
         var wanted: [String: Item] = [:]
         for item in picks.values { wanted[item.id] = item }
         fields = fields.filter { wanted[$0.key] != nil }
         let missing = wanted.values.filter { fields[$0.id] == nil }
-        do {
-            if !missing.isEmpty { fields.merge(try await onePassword.fields(of: missing)) { $1 } }
-            step = leaving ? .choose : .ready
-            for name in picked where chosenField(name) == nil {
-                let secrets = choices(name).filter { $0.type == "CONCEALED" }
-                if secrets.count == 1 { fieldPicks[name] = secrets[0].id }
-            }
-        } catch {
-            step = .choose
-            if !leaving {
-                fail(error, "1Password did not return the chosen items", "Your choices are kept. Try again and approve when 1Password asks.")
-            }
+        guard !missing.isEmpty else { return ready() }
+        ask { [onePassword] in try await onePassword.fields(of: missing) } then: { self.fields.merge($0) { $1 }; self.ready() } failed: {
+            self.step = .choose
+            self.fail($0, "1Password did not return the chosen items", "Your choices are kept. Try again and approve when 1Password asks.")
         }
-        if leaving { back() }
+    }
+
+    private func ready() {
+        for name in picked where chosenField(name) == nil {
+            let secrets = choices(name).filter { $0.type == "CONCEALED" }
+            if secrets.count == 1 { fieldPicks[name] = secrets[0].id }
+        }
+        step = .ready
     }
 
     /// Saves what was picked, or hands back when every key keeps its old value.
     public func save() {
-        if let name = withoutField, replaceQuestion == nil { return open(name) }
+        if let name = withoutField { return open(name) }
         guard canSave else { return }
         let names = saving
         do {
@@ -219,6 +231,7 @@ public enum Key { case up, down, left, right, enter, commandEnter, escape }
             reason = text
             switch text {
             case "another picker is saving to this folder": advice = "Finish or close the other picker, then try again."
+            case "destination changed during the save": advice = "Nothing was saved. Try again to add your keys to the changed file."
             case "a chosen field is empty or not text": advice = "Go back and choose another field."
             default: advice = "The file was not changed. Fix it or its folder, then try again."
             }

@@ -159,8 +159,10 @@ import XCTest
         while access(scratch + "/prompting", F_OK) != 0 { try await Task.sleep(for: .milliseconds(20)) }
         let start = Date()
         _ = model.press(.escape)
+        let steppedBack = model.step
         await model.work?.value
         XCTAssertLessThan(Date().timeIntervalSince(start), 10, "the request is stopped, not waited for")
+        XCTAssertEqual(steppedBack, .choose, "without waiting for it")
         XCTAssertEqual(model.active, "KEY_TWO")
         XCTAssertNil(model.problem)
         model.search = "x"
@@ -190,6 +192,32 @@ import XCTest
         await model.work?.value
         XCTAssertEqual(try calls(), 2, "the same items are not fetched again")
         XCTAssertTrue(model.canSave)
+    }
+
+    func testACancelledFetchNeverStarts() async throws {
+        let op = try fakeOp(), model = try model(op)
+        await model.load()
+        for item in model.items { model.pick(item) }
+        _ = model.press(.escape) // Before the request had a chance to run.
+        await model.work?.value
+        XCTAssertEqual(model.step, .choose)
+        XCTAssertEqual(model.active, "KEY_TWO")
+        let item = model.items[0]
+        let fetch = Task { try await OnePassword(op: op, home: home, account: nil).fields(of: [item]) }
+        fetch.cancel()
+        _ = await fetch.result
+        XCTAssertEqual(try String(contentsOfFile: scratch + "/calls", encoding: .utf8).split(separator: "\n").count, 1, "only the list")
+    }
+
+    func testALateAnswerToACancelledFetchIsIgnored() async throws {
+        let model = try model(fakeOp(get: "trap '' TERM; touch \"$d/prompting\"; sleep 1; cat \"$d/get\""))
+        await model.load()
+        for item in model.items { model.pick(item) }
+        while access(scratch + "/prompting", F_OK) != 0 { try await Task.sleep(for: .milliseconds(20)) }
+        _ = model.press(.escape)
+        await model.work?.value
+        XCTAssertEqual(model.step, .choose)
+        XCTAssertTrue(model.choices("KEY_ONE").isEmpty)
     }
 
     func testSkippedKeysAreReportedAsCancelled() async throws {
@@ -223,6 +251,33 @@ import XCTest
         _ = model.press(.enter)
         XCTAssertEqual(model.active, "KEY_TWO", "an item without fields is picked again")
         XCTAssertNil(outcome)
+    }
+
+    func testFieldsWithNothingElseAreNumbered() async throws {
+        let twins = #"{"id":"x","type":"CONCEALED","label":"key","value":"SENTINEL-1"},{"id":"y","type":"CONCEALED","label":"key","value":"SENTINEL-2"}"#
+        let live = #",{"id":"z","type":"CONCEALED","label":"key","section":{"id":"s","label":"Live"},"value":"SENTINEL-3"}"#
+        for (fields, titles) in [(twins, ["key, 1 of 2", "key, 2 of 2"]), (twins + live, ["no section: key, 1 of 2", "no section: key, 2 of 2", "Live: key"])] {
+            let model = try model(fakeOp(items: #"{"id":"i1","fields":["# + fields + "]}"))
+            await pickBoth(model)
+            XCTAssertEqual(model.choices("KEY_ONE").map { model.title(of: $0, for: "KEY_ONE") }, titles)
+        }
+    }
+
+    /// The footer offers "Pick another item" whenever `withoutField` names a key, so Return must do it then.
+    func testReturnDoesWhatTheFooterOffers() async throws {
+        let two = #"{"id":"x","type":"CONCEALED","label":"a","value":"1"},{"id":"y","type":"CONCEALED","label":"b","value":"2"}"#
+        for (one, other) in [("i1", "i2"), ("i2", "i1")] { // The key without fields comes first, then last.
+            let model = try model(fakeOp(items: #"{"id":"\#(one)","fields":[]}{"id":"\#(other)","fields":[\#(two)]}"#))
+            await pickBoth(model)
+            XCTAssertNotNil(model.fieldQuestion)
+            for key in [Key.enter, .down, .enter] { // Nothing highlighted yet, then a field is picked.
+                XCTAssertNil(model.withoutField, "one question at a time")
+                _ = model.press(key)
+            }
+            let offered = try XCTUnwrap(model.withoutField)
+            _ = model.press(.enter)
+            XCTAssertEqual(model.active, offered)
+        }
     }
 
     /// The name is argv[0] of the nearest program that is not a shell, and the folder is where that program runs.
@@ -283,6 +338,40 @@ import XCTest
         setrlimit(RLIMIT_FSIZE, &small) // The disk takes only part of the temp file.
         defer { setrlimit(RLIMIT_FSIZE, &limit) }
         try check()
+    }
+
+    func testAnEditDuringTheSaveIsKept() throws {
+        var target = try EnvFile(file, home: home)
+        let edits: [(before: String?, edit: String, error: PickerError)] = [
+            ("KEEP=old\n", "KEEP=edited\nKEY_ONE=theirs\n", .exists(["KEY_ONE"])),
+            ("KEEP=old\n", "KEEP=edited\n", .failed("destination changed during the save")),
+            (nil, "KEEP=new\n", .failed("destination changed during the save")),
+        ]
+        for (before, edit, error) in edits {
+            try? FileManager.default.removeItem(atPath: folder)
+            if let before { try seed(before) }
+            target.beforeRename = { try? self.seed(edit) }
+            XCTAssertThrowsError(try target.save(["KEY_ONE": "ours"], replacing: [])) { XCTAssertEqual($0 as? PickerError, error) }
+            XCTAssertEqual(try text(), edit)
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder), ["demo.env"], "no copy is left")
+        }
+    }
+
+    func testAnEditDuringTheSaveIsShown() async throws {
+        try seed("KEEP=old\n")
+        var target = try EnvFile(file, home: home), edits = ["KEEP=edited\n", "KEEP=edited\nKEY_ONE=theirs\n"]
+        target.beforeRename = { if !edits.isEmpty { try? self.seed(edits.removeFirst()) } }
+        let model = try PickerModel(names: ["KEY_ONE", "KEY_TWO"], file: target, onePassword: OnePassword(op: fakeOp(), home: home, account: nil)) { self.outcome = $0 }
+        await pickBoth(model)
+        _ = model.press(.enter)
+        XCTAssertEqual(model.problem?.reason, "destination changed during the save")
+        _ = model.press(.enter) // Try again: now KEY_ONE appears.
+        XCTAssertNil(outcome)
+        XCTAssertEqual(model.replaceQuestion, "KEY_ONE")
+        XCTAssertEqual(model.late, ["KEY_ONE"])
+        for key in [Key.left, .enter] { _ = model.press(key) }
+        XCTAssertEqual(outcome, Outcome(saved: ["KEY_TWO"], cancelled: ["KEY_ONE"]))
+        XCTAssertEqual(try text(), "KEEP=edited\nKEY_ONE=theirs\nKEY_TWO='SENTINEL {two}'\\''s $HOME'\n")
     }
 
     func testLockedFolderRefuses() throws {
@@ -351,9 +440,9 @@ import XCTest
         let onePassword = OnePassword(op: try fakeOp(get: noisy), home: home, account: nil)
         let item = Item(id: "i1", title: String(repeating: "x", count: 200_000), vault: .init(id: "v", name: "Made up"))
         let ended = expectation(description: "op call ended")
-        Task { _ = try? await onePassword.fields(of: [item]); ended.fulfill() }
+        let fetch = Task { _ = try? await onePassword.fields(of: [item]); ended.fulfill() }
         await fulfillment(of: [ended], timeout: 5)
-        onePassword.stop()
+        fetch.cancel()
     }
 
     #if DEBUG // Only debug builds read PICKER_TEST_*; a release build would call the real op.
@@ -390,6 +479,19 @@ import XCTest
         XCTAssertEqual(terminals.count, 1, "both calls share one terminal")
         XCTAssertTrue(note("caller-tty").hasPrefix("ttys"), "the caller has a terminal")
         XCTAssertTrue(terminals.allSatisfy { $0.hasPrefix("tty=ttys") && $0 != "tty=" + note("caller-tty") }, "op uses another one")
+    }
+
+    /// "⟳" is the key before it, still held down.
+    func testAHeldKeyActsOnce() throws {
+        for (old, keys) in [("KEY_ONE=old\nKEY_TWO=old\n", "→⟳⟳↩"), ("KEEP=old\n", "⟳⟳⟳"), ("KEY_ONE=old\n", "⟳⟳→⟳⟳")] {
+            try seed(old)
+            let output = Pipe(), caller = caller("\"$@\"; :", op: try fakeOp(), keys: "Fake KEY_ONE↩two↩" + keys + "⎋⎋⎋", terminal: false)
+            caller.standardOutput = output
+            try caller.run()
+            let printed = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            XCTAssertEqual(printed, "cancelled: KEY_ONE, KEY_TWO\n", keys)
+            XCTAssertEqual(try text(), old, keys)
+        }
     }
 
     func testWindowAndPromptCloseWhenTheCallerDies() async throws {

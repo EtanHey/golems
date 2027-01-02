@@ -9,6 +9,7 @@ public enum PickerError: Error, Equatable {
 public struct EnvFile {
     public let path: String
     let config: String, folder: String, name: String
+    var beforeRename: () -> Void = {} // For tests: what another program does in that moment.
 
     public init(_ requested: String, home: String) throws {
         guard let real = realpath(home, nil) else { throw PickerError.failed("home folder not found") }
@@ -44,9 +45,13 @@ public struct EnvFile {
         defer { close(directory) }
         guard flock(directory, LOCK_EX | LOCK_NB) == 0 else { throw PickerError.failed("another picker is saving to this folder") }
         let before = try contents()
-        let found = try Self.assignments(before)
-        let unapproved = Set(found.map(\.name)).intersection(values.keys).subtracting(replacing)
-        guard unapproved.isEmpty else { throw PickerError.exists(unapproved) }
+        func approved(_ bytes: [UInt8]) throws -> [(name: String, value: Range<Int>)] {
+            let found = try Self.assignments(bytes)
+            let unapproved = Set(found.map(\.name)).intersection(values.keys).subtracting(replacing)
+            guard unapproved.isEmpty else { throw PickerError.exists(unapproved) }
+            return found
+        }
+        let found = try approved(before)
         var after = before
         for old in found.reversed() {
             if let value = values[old.name] { after.replaceSubrange(old.value, with: Self.quote(value)) }
@@ -60,9 +65,20 @@ public struct EnvFile {
         let fd = openat(directory, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw PickerError.failed("could not write the destination file") }
         defer { close(fd) }
-        guard fchmod(fd, 0o600) == 0, write(fd, after), fsync(fd) == 0, renameat(directory, temporary, directory, name) == 0 else {
+        do {
+            let unwritten = PickerError.failed("could not write the destination file")
+            guard fchmod(fd, 0o600) == 0, write(fd, after), fsync(fd) == 0 else { throw unwritten }
+            beforeRename()
+            // Editors do not take our lock. Only the moment between this look and the rename is left.
+            let now = try contents()
+            if now != before {
+                _ = try approved(now)
+                throw PickerError.failed("destination changed during the save")
+            }
+            guard renameat(directory, temporary, directory, name) == 0 else { throw unwritten }
+        } catch {
             unlinkat(directory, temporary, 0)
-            throw PickerError.failed("could not write the destination file")
+            throw error
         }
         _ = fsync(directory)
     }

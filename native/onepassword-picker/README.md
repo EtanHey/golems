@@ -17,7 +17,7 @@ key already has a value, Left keeps the old one and Right replaces it. Return sa
 
 A skipped key, and a key that keeps its old value, is not saved and is reported as `cancelled:`.
 
-**Every run asks for a fingerprint.** Run it only with the owner there, never from a loop, hook or schedule.
+**Run it only with the owner there**, never from a loop, hook or schedule: 1Password asks for approval.
 
 ## Needs
 
@@ -30,6 +30,8 @@ A skipped key, and a key that keeps its old value, is not saved and is reported 
 
 - The file is 0600 in a 0700 folder. It is written beside the target and renamed into place.
   A crash in that moment can leave a private `.<name>.env.<random>` copy, which is safe to delete.
+- If another program changes the file during a save, nothing is written and the window says so. A change in the
+  instant between that last look and the rename is still lost.
 - A key that already has a value is replaced only after the owner chooses Replace. Neither answer is preset.
 - The window names the program that asks and the folder it runs in. Programs choose their own name, so this
   is a hint and not proof.
