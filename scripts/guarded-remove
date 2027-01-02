@@ -73,7 +73,7 @@ except OSError as error:
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
          'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone',
-         'store-work-copy', 'runtime-copy', 'old-keg', 'codeql-database', 'source-copy')
+         'store-work-copy', 'runtime-copy', 'old-keg', 'codeql-database', 'source-copy', 'identical-copy')
 KEG_PREFIX = Path('/opt/homebrew')
 KEG_SYSTEM_JOBS = (Path('/Library/LaunchAgents'), Path('/Library/LaunchDaemons'))
 KEG_FORMULAS = frozenset(('brainlayer', 'voicelayer', 'cmuxlayer'))
@@ -90,6 +90,7 @@ KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'releas
              'retired-checkout': {'bundles', 'patches'},
              'released-clone': {'reflog_only', 'release_tags', 'saved_to'},
              'source-copy': {'commits', 'saved_to'},
+             'identical-copy': {'kept', 'saved_to'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'store-work-copy': {'ruling_file', 'live_store', 'backup'},
@@ -145,6 +146,9 @@ BUILD_OUTPUT_NAMES = frozenset(
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
 SOURCE_COPY_PARENTS = (NOINDEX, '.build')
+IDENTICAL_PARENTS = ('docs.local', NOINDEX)
+MAX_IDENTICAL_ENTRIES = 50_000
+MAX_IDENTICAL_BYTES = 8 * 1024 ** 3
 # model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
 # tlatools/org.lamport.tlatools/src/tlc2: util/DotStateWriter.java writes the header in its constructor and an initial
 # state in writeState(TLCState): the fingerprint (a Java long), then the state's text through states2dot, which doubles
@@ -1371,11 +1375,13 @@ def validate_entry(entry, home):
     for key in sorted(allowed):
         if kind == 'runtime-copy' and key == 'reason' and key not in entry:
             continue
-        if key == 'saved_to':
+        if key in ('saved_to', 'kept'):
             # Refusals print this path in a tab-separated row, so a tab would split it.
-            if key in entry and (not clean_absolute(entry[key]) or entry[key].startswith('//')
-                                 or '\t' in entry[key] or entry[key] == '/'):
-                raise Refused(f'{kind}: saved_to must be an absolute, normalized folder path')
+            if key == 'saved_to' and key not in entry:
+                continue
+            value = entry.get(key)
+            if not clean_absolute(value) or value.startswith('//') or '\t' in value or value == '/':
+                raise Refused(f'{kind}: {key} must be an absolute, normalized folder path')
             continue
         if key == 'commits':
             commits = entry.get(key)
@@ -1639,7 +1645,7 @@ class Bound:
         self.parent_fd, self.root_fd, self.info = parent_fd, root_fd, info
         self.removed_any = False
         self.removed_bytes = None  # hub-model opts into counting allocated blocks as names go
-        self.last_check = None  # source-copy opts into a check of (name, fd, info) right before each name goes
+        self.last_check = None  # copy kinds opt into a check of (name, fd, info) right before each name goes
 
     def root_id(self):
         return [self.info.st_dev, self.info.st_ino]
@@ -1707,14 +1713,15 @@ def open_dir(name, dir_fd, where):
         raise error
 
 
-def open_parent(target, *, mount_root=None, owned_from=None):
-    """Open target's parent from / with O_NOFOLLOW, checking each component's spelling."""
+def open_parent(target, *, mount_root=None, owned_from=None, spelling=True):
+    """Open target's parent from / with O_NOFOLLOW. Only a recheck by pinned inode may skip spelling."""
     fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     current = Path('/')
     try:
         for part in target.parts[1:-1]:
             current = current / part
-            check_spelling(fd, part, current)
+            if spelling:
+                check_spelling(fd, part, current)
             child = open_dir(part, fd, current)
             previous, fd = fd, child
             try:
@@ -1727,7 +1734,8 @@ def open_parent(target, *, mount_root=None, owned_from=None):
                 os.close(previous)
         if owned_from:
             keg_directory(os.fstat(fd), target.parent)
-        check_spelling(fd, target.name, target)
+        if spelling:
+            check_spelling(fd, target.name, target)
         return fd
     except BaseException:
         os.close(fd)
@@ -6459,11 +6467,15 @@ def saved_folder(saved, entries, clones=None):
     for path in temporary:
         if path and overlaps_by_identity(folder, path):
             raise Refused(f'saved_to is in a temporary folder ({saved})')
+    separate_proof_folder(folder, entries, 'saved_to')
+    return folder, root
+
+
+def separate_proof_folder(folder, entries, role):
     for other in entries:
         target = other.get('path') if isinstance(other, dict) else None
         if clean_absolute(target) and (overlaps(target, folder) or overlaps_by_identity(target, folder)):
-            raise Refused(f'saved_to overlaps a manifest target ({target})')
-    return folder, root
+            raise Refused(f'{role} overlaps a manifest target ({target})')
 
 
 def clone_saved_files(bound, keys, saved, loose, entries):
@@ -6551,7 +6563,11 @@ def source_copy_place(target, *, kind='source-copy', name='copy'):
     """The top of the checkout around the copy, which ignores the copy. No checkout around it tracks anything in it."""
     top, tracked = tracked_inside(target, committed=True)
     parents = SOURCE_COPY_PARENTS if kind == 'source-copy' else (NOINDEX,)
-    if top is None or inside_archive(top) or not any(target.parent.is_relative_to(top / p) for p in parents):
+    if kind == 'identical-copy':
+        parents = IDENTICAL_PARENTS
+    if top is None or inside_archive(top) or not any(
+            target.parent == top / p if kind == 'identical-copy' else target.parent.is_relative_to(top / p)
+            for p in parents):
         raise Refused(f'{kind}: name one {name} below {" or ".join(parents)} at the top of its Git checkout')
     if tracked:
         raise Refused(f'{kind}: Git tracks content here. Leave this folder in place.')
@@ -6586,13 +6602,23 @@ def blob_id(dir_fd, name, info):
     if stat.S_ISLNK(info.st_mode):
         digest.update(os.fsencode(os.readlink(name, dir_fd=dir_fd)))
         return digest.hexdigest()
+    return copy_digest(dir_fd, name, info, digest, 'source-copy')
+
+
+def copy_sha256(fd, name, info):
+    return copy_digest(fd, name, info, hashlib.sha256(), 'identical-copy')
+
+
+def copy_digest(dir_fd, name, info, digest, kind):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
     with os.fdopen(fd, 'rb') as handle:
-        before = unlink_key(os.fstat(fd))
+        expected = unlink_key(info)
+        if unlink_key(os.fstat(fd)) != expected:
+            raise Refused(f'{kind}: {name} changed before it was read. Preview again when nothing writes to it.')
         while chunk := handle.read(SCAN_CHUNK):
             digest.update(chunk)
-        if not before == unlink_key(os.fstat(fd)) == unlink_key(info):
-            raise Refused(f'source-copy: {name} changed while it was read. Preview again when nothing writes to it.')
+        if unlink_key(os.fstat(fd)) != expected:
+            raise Refused(f'{kind}: {name} changed while it was read. Preview again when nothing writes to it.')
     return digest.hexdigest()
 
 
@@ -6642,13 +6668,23 @@ def bytecode_source(rel):
     return match and f'{match[1]}{match[2]}.py'
 
 
-def saved_identity(path, oid):
-    """The identity of the regular file at path when it holds exactly the blob oid, else None."""
+def saved_identity(path, content, original=None):
+    """Identity of a saved match for a Git blob or an original file or link. Never traverse a symlink."""
     try:
         fd = open_parent(path)
         try:
-            info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-            return file_identity(info) if stat.S_ISREG(info.st_mode) and blob_id(fd, path.name, info) == oid else None
+            other = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            if original is None:
+                if stat.S_ISREG(other.st_mode) and blob_id(fd, path.name, other) == content:
+                    return file_identity(other)
+                return None
+            if stat.S_IFMT(other.st_mode) != stat.S_IFMT(original.st_mode):
+                return None
+            if stat.S_ISLNK(original.st_mode):
+                matches = os.readlink(path.name, dir_fd=fd) == content
+            else:
+                matches = other.st_size == original.st_size and copy_sha256(fd, path.name, other) == content
+            return unlink_key(other) if matches else None
         finally:
             os.close(fd)
     except (OSError, Refused):
@@ -6662,20 +6698,51 @@ def source_saved_files(entry, entries, loose):
     return (root.st_dev, root.st_ino), {rel: proof for rel, proof in proofs.items() if proof[0]}
 
 
-def saved_copy_check(folder, saved, keys):
-    """A check for Bound.last_check: the removal can take long, so each saved copy is read again as its original goes."""
-    originals = {keys[rel][:2]: (rel, oid) for rel, (_, oid) in saved.items()}
+def copy_check(keys, proofs, verify):
+    """Recheck the proof, then its original, immediately before unlink. Each original has just one name."""
+    originals = {keys[rel][:2]: rel for rel in proofs}
 
     def check(name, fd, info):
-        rel, oid = originals.get((info.st_dev, info.st_ino), (None, None))
+        rel = originals.get((info.st_dev, info.st_ino))
         if rel is None:
             return
-        if saved_identity(folder / rel, oid) is None:
-            raise Refused(f'source-copy: the saved copy of {rel} is gone or changed. Save the file again, then '
-                          'preview again.')
-        if unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info):
+        verify(rel, proofs[rel])
+        if unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != keys[rel]:
             raise drift(rel)
     return check
+
+
+def saved_copy_check(folder, saved, keys):
+    def verify(rel, proof):
+        if saved_identity(folder / rel, proof[1]) is None:
+            raise Refused(f'source-copy: the saved copy of {rel} is gone or changed. Save the file again, then '
+                          'preview again.')
+    return copy_check(keys, saved, verify)
+
+
+def checked_copy_entries(bound, label):
+    """Structural and attribute checks shared by copies proven from Git and from another folder."""
+    if bound.info.st_uid != os.getuid():
+        raise Refused(f"{label}: the copy's own folder is another user's. Look at it before previewing again.")
+    check_attributes(bound.root_fd, '.', kind=label)
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        kind = stat.S_IFMT(info.st_mode)
+        if fold(name) == '.git':
+            raise Refused(f'{label}: contains Git metadata ({rel}). A clone or worktree is not a plain copy, '
+                          'leave it in place.')
+        if kind not in ENTRY_TYPES or info.st_dev != bound.info.st_dev or info.st_uid != os.getuid():
+            raise Refused(f'{label}: {rel} is a special file, a mount point or another user\'s. Look at it before '
+                          'previewing again.')
+        if kind != _DIR and info.st_nlink != 1:
+            raise Refused(f'{label}: {rel} has a second hard link. Look at it before previewing again.')
+        check_entry_attributes(fd, name, info, rel, label)
+        yield rel, info, fd, name
+
+
+def copy_name_label(name, ancestors, rel, info, *, check_names):
+    """A commit or kept file lifts the name lists. Session history always refuses."""
+    return deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, stat.S_ISREG(info.st_mode),
+                      None if check_names else {'session history'})
 
 
 def source_copy_proof(bound, home, entry, entries, tracked):
@@ -6684,28 +6751,14 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     ancestors = bound.target.relative_to(home).parts
     keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
     sources, loose, links, denied, blobs = set(), {}, [], {}, {}
-    if bound.info.st_uid != os.getuid():
-        raise Refused("source-copy: the copy's own folder is another user's. Look at it before previewing again.")
-    check_attributes(bound.root_fd, '.', kind='source-copy')
-    for rel, info, fd, name in walk_fd(bound.root_fd):
+    for rel, info, fd, name in checked_copy_entries(bound, 'source-copy'):
         kind = stat.S_IFMT(info.st_mode)
-        if fold(name) == '.git':
-            raise Refused(f'source-copy: contains Git metadata ({rel}). A clone or worktree is not a plain copy, '
-                          'leave it in place.')
-        if kind not in ENTRY_TYPES or info.st_dev != bound.info.st_dev or info.st_uid != os.getuid():
-            raise Refused(f'source-copy: {rel} is a special file, a mount point or another user\'s. Look at it before '
-                          'previewing again.')
-        if kind != _DIR and info.st_nlink != 1:
-            raise Refused(f'source-copy: {rel} has a second hard link. Look at it before previewing again.')
-        check_entry_attributes(fd, name, info, rel, 'source-copy')
         keys[rel] = unlink_key(info)
         size += info.st_blocks * 512
         rows = tracked.get(rel, ())
         oid = None if kind == _DIR else blob_id(fd, name, info)
         proven = any(row[0] == kind and oid in (None, row[1]) for row in rows)
-        # A listed commit lifts the name lists, never the session history rule.
-        label = deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, kind == _FILE,
-                           {'session history'} if proven else None)
+        label = copy_name_label(name, ancestors, rel, info, check_names=not proven)
         if kind == _DIR and not proven and bytecode_source(rel):
             label = 'a folder named like bytecode'
         if label:
@@ -6736,29 +6789,140 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     return size, keys, saved, blobs, note
 
 
+# ---------------------------------------------------------------- identical-copy: files kept in another folder
+
+def limited_copy_entries(rows):
+    size = 0
+    for count, (rel, info, fd, name) in enumerate(rows, 1):
+        if count > MAX_IDENTICAL_ENTRIES:
+            raise Refused(f'identical-copy: entry limit exceeded ({rel})')
+        if stat.S_ISREG(info.st_mode):
+            size += info.st_size
+            if size > MAX_IDENTICAL_BYTES:
+                raise Refused(f'identical-copy: size limit exceeded ({rel})')
+        yield rel, info, fd, name
+
+
+def kept_index(folder, home, top, entries, indexes):
+    """Index once per run. Each match pins the actual name and stat, never just a digest."""
+    separate_proof_folder(folder, entries, 'kept')
+    wrong_place = Refused('identical-copy: kept must be below docs.local or .build.noindex in the same checkout')
+    if (not any(folder.parent.is_relative_to(top / parent) for parent in IDENTICAL_PARENTS)
+            or any(fold(part) == '.git' for part in folder.parts)):
+        raise wrong_place
+    with check_path(folder, home, source_copy=True) as bound:
+        root = ask_git(folder, 'rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')
+        if os.fsdecode(root) != str(top):
+            raise wrong_place
+        if folder not in indexes:
+            files, links = {}, {}
+            for rel, info, fd, name in limited_copy_entries(walk_fd(bound.root_fd)):
+                if info.st_dev != bound.info.st_dev:
+                    raise Refused(f'identical-copy: mount point in kept ({rel})')
+                if stat.S_ISREG(info.st_mode):
+                    by_hash = files.setdefault(info.st_size, {})
+                    by_hash.setdefault(copy_sha256(fd, name, info), (rel, unlink_key(info)))
+                elif stat.S_ISLNK(info.st_mode):
+                    links[rel] = os.readlink(name, dir_fd=fd), unlink_key(info)
+            indexes[folder] = bound.root_id(), files, links
+        identity, files, links = indexes[folder]
+        if identity != bound.root_id():
+            raise Refused('identical-copy: kept changed during the run')
+        return files, links
+
+
+def identical_copy_proof(bound, home, entry, entries, top, result):
+    files, links = kept_index(Path(entry['kept']), home, top, entries, result['kept_indexes'])
+    saved = saved_folder(entry['saved_to'], entries)[0] if 'saved_to' in entry else None
+    ancestors = bound.target.relative_to(home).parts
+    keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
+    proofs, unknown = {}, []
+    for rel, info, fd, name in limited_copy_entries(checked_copy_entries(bound, 'identical-copy')):
+        keys[rel] = unlink_key(info)
+        size += info.st_blocks * 512
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            content = os.readlink(name, dir_fd=fd)
+            text, key = links.get(rel, (None, None))
+            match = (rel, key) if text == content else None
+        else:
+            candidates = files.get(info.st_size, {})
+            content = copy_sha256(fd, name, info) if candidates or saved else None
+            match = candidates.get(content)
+        saved_key = saved_identity(saved / rel, content, info) if saved and not match else None
+        label = copy_name_label(name, ancestors, rel, info, check_names=saved_key is not None)
+        if label:
+            raise Refused(f'identical-copy: contains {label} ({rel}). Move it out if it is yours to keep, '
+                          'then preview again.')
+        if match:
+            proofs[rel] = ('kept', *match)
+        elif saved_key is not None:
+            proofs[rel] = ('saved_to', rel, saved_key)
+        else:
+            unknown.append(rel)
+            continue
+        if proofs[rel][2][:2] == keys[rel][:2]:
+            raise Refused(f'identical-copy: proof of {rel} is the same inode')
+    kept_count = sum(role == 'kept' for role, _, _ in proofs.values())
+    saved_count = len(proofs) - kept_count
+    result.update(kept_files=kept_count, saved_files=saved_count)
+    if unknown:
+        raise Refused(f'identical-copy: {count_of(len(unknown), "unproven file", "unproven files")}: '
+                      f'{listing(unknown)}. Save them at the same paths under saved_to, then preview again.')
+    return size, keys, proofs, f'{kept_count} proven by kept, {saved_count} by saved_to'
+
+
+def identical_copy_check(entry, proofs, keys):
+    def verify(rel, proof):
+        role, path, key = proof
+        full = Path(entry[role]) / path
+        try:
+            fd = open_parent(full, spelling=False)
+            try:
+                if unlink_key(os.stat(full.name, dir_fd=fd, follow_symlinks=False)) == key:
+                    return
+            finally:
+                os.close(fd)
+        except (Refused, OSError):
+            pass
+        raise Refused(f'identical-copy: {role} proof of {rel} is gone or changed. Preview again.')
+
+    # Catch stale cache entries and changes during lsof before starting, then check again at each unlink.
+    for rel, proof in proofs.items():
+        verify(rel, proof)
+    return copy_check(keys, proofs, verify)
+
+
 @contextmanager
-def proven_source_copy(entry, home, entries, *, plan=None, idents=None, index=None):
-    target = validate_entry(entry, home)
+def proven_copy(entry, home, entries, result, *, plan=None, idents=None, index=None):
+    target, kind = validate_entry(entry, home), entry['kind']
     with check_path(target, home, source_copy=True) as bound:
         if plan is None:
             require_bound_as_checked(bound, idents, index)
-        top = source_copy_place(target)
-        size, keys, saved, blobs, note = source_copy_proof(bound, home, entry, entries,
-                                                           source_commit_files(top, entry['commits']))
-    require_blobs(top, blobs)
+        top = source_copy_place(target, kind=kind)
+        if kind == 'identical-copy':
+            size, keys, saved, note = identical_copy_proof(bound, home, entry, entries, top, result)
+        else:
+            size, keys, saved, blobs, note = source_copy_proof(bound, home, entry, entries,
+                                                               source_commit_files(top, entry['commits']))
+    if kind == 'source-copy':
+        require_blobs(top, blobs)
     # Our own descriptors are closed for lsof. Then bind the folder again and compare the whole tree.
     unused(target)
     with check_path(target, home, source_copy=True) as bound:
-        source_copy_place(target)
-        check_no_process(target, 'source-copy')
+        source_copy_place(target, kind=kind)
+        check_no_process(target, kind)
         digest = sha256_bytes(canonical_json([keys, saved]))
         if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
-            raise Refused('source-copy: changed since the preview. Preview again when nothing writes to it.')
-        if saved is not None:
+            raise Refused(f'{kind}: changed since the preview. Preview again when nothing writes to it.')
+        if kind == 'identical-copy':
+            bound.last_check = identical_copy_check(entry, saved, keys)
+        elif saved is not None:
             recheck_clone_copies(Path(entry['saved_to']), saved)
             bound.last_check = saved_copy_check(Path(entry['saved_to']), saved[1], keys)
         if entry_keys(bound) != keys:
-            raise Refused('source-copy: changed during the checks. Preview again when nothing writes to it.')
+            raise Refused(f'{kind}: changed during the checks. Preview again when nothing writes to it.')
         confirm_root(bound)
         yield bound, size, digest, {rel: (*key[:3], (key, None)) for rel, key in keys.items() if rel != '.'}, note
 
@@ -6777,7 +6941,9 @@ def manifest_proofs(entries, targets, home):
             proofs.append((index, 'shared runtime', str(runtime_shared(Path(entry['path']), home))))
         elif entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
-        elif entry['kind'] in ('released-clone', 'source-copy'):
+        elif entry['kind'] in ('released-clone', 'source-copy', 'identical-copy'):
+            if entry['kind'] == 'identical-copy':
+                folders.append((index, 'kept', entry['kept']))
             if entry['kind'] == 'released-clone':
                 proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
             if 'saved_to' in entry:
@@ -6812,7 +6978,7 @@ def manifest_proofs(entries, targets, home):
 
 # Proof folders whose whole subtree is proof (the stage holds every staged copy): a row inside one
 # conflicts too, not only a row that contains it.
-STAGED_TREE_ROLES = frozenset(('stage', 'verify folder', 'saved_to'))
+STAGED_TREE_ROLES = frozenset(('stage', 'verify folder', 'saved_to', 'kept'))
 
 
 def staged_proof_paths(folder):
@@ -7023,7 +7189,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results, home)
-    runtime_hashes = {}
+    runtime_hashes, kept_indexes = {}, {}
     clone_links = {} if sum(r['kind'] == 'released-clone' for r in results) > 1 else None
     for index, result in enumerate(results):
         if progress:
@@ -7068,8 +7234,10 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                         check_clone_links(result, keys, clone_links)
                     del keys
                 continue
-            if entry['kind'] == 'source-copy':
-                with proven_source_copy(entry, home, entries, idents=idents, index=index) as (
+            if entry['kind'] in ('source-copy', 'identical-copy'):
+                if entry['kind'] == 'identical-copy':
+                    result['kept_indexes'] = kept_indexes  # in memory through apply, never in a receipt or preview
+                with proven_copy(entry, home, entries, result, idents=idents, index=index) as (
                         bound, size, digest, _, note):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), verdict='ELIGIBLE', why=note)
                 continue
@@ -7425,8 +7593,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                               + 'The install receipt is gone, so look at the folder by hand. ' * by_hand +
                               f'{type(error).__name__}: {error}') from error
         return
-    if entry['kind'] == 'source-copy':
-        with proven_source_copy(entry, home, entries, plan=plan) as (bound, _, _, ids, _):
+    if entry['kind'] in ('source-copy', 'identical-copy'):
+        with proven_copy(entry, home, entries, bundle_result, plan=plan) as (bound, _, _, ids, _):
             remove_bound(bound, ids)
         return
     if entry['kind'] == 'drive-verified-raw':
@@ -8435,6 +8603,9 @@ def row(mode, entry, result, preview_id):
         ruling['authority_checked'] = result.get('authority_checked', 'unverified')
     if result.get('kind') == 'source-copy':
         ruling.update(commits=entry.get('commits'), saved_to=entry.get('saved_to'))
+    if result.get('kind') == 'identical-copy':
+        ruling.update(kept=entry.get('kept'), saved_to=entry.get('saved_to'),
+                      kept_files=result.get('kept_files', 0), saved_files=result.get('saved_files', 0))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'script_sha256': SCRIPT_SHA256, 'inputs_sha256': INPUTS_SHA256,
@@ -8609,7 +8780,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                     why = 'tree or verdict changed since preview; nothing removed'
                     if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
                                            'model-graph', 'released-clone', 'store-work-copy', 'runtime-copy', 'old-keg',
-                                           'unreleased-bundle', 'codeql-database', 'source-copy')
+                                           'unreleased-bundle', 'codeql-database', 'source-copy', 'identical-copy')
                             and result['path'] in drift):
                         if 'checks' in result:
                             compare_authority_pin(result, plan)
