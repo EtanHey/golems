@@ -1058,6 +1058,7 @@ Two other locations qualify for the same inventory checks.
   `docs.local` and the target. The same tracking checks apply. The quotation containing
   the list digest must also contain the word **notes**. The folders `huddle`, `secrets`,
   `dashboards`, `collab`, `handoffs` and `answers` stay protected regardless of case.
+  The remover checks every part of the path from home, including folders above a nested checkout.
 
 The [borrower search](#released-clone) includes the surrounding checkout, even outside
 the usual search roots. Listed rows in one checkout share one search at preview and

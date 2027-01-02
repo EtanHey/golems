@@ -7730,7 +7730,11 @@ PROTECTED_NOTES = {'huddle', 'secrets', 'dashboards', 'collab', 'handoffs', 'ans
 
 
 def listed_place(target, is_file, home):
-    root, extended = listed_home_root(target.relative_to(home))
+    relative = target.relative_to(home)
+    # A nested checkout must not hide a protected ancestor.
+    if any(fold(part) in PROTECTED_NOTES for part in relative.parts):
+        raise Refused(f'listed-output: protected notes ({target})')
+    root, extended = listed_home_root(relative)
     if root:
         if is_file and target == home / root:
             raise Refused('listed-output: the listed place must be a folder')
@@ -7745,8 +7749,6 @@ def listed_place(target, is_file, home):
     if tracked:
         raise Refused(f'listed-output: Git tracks {target / tracked[0]}')
     if notes:
-        if any(fold(part) in PROTECTED_NOTES for part in parts[1:]):
-            raise Refused(f'listed-output: protected notes ({target})')
         if ask_git(top, 'check-ignore', '--no-index', '-q', '--', './docs.local/', codes=(0, 1)).returncode:
             raise Refused(f'listed-output: Git does not ignore docs.local ({target})')
     if is_file:

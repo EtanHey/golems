@@ -7831,6 +7831,24 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.fixture_git('-C', self.repo, 'add', '-f', folder)
         self.assert_refused(row, 'tracks')
 
+    def test_places_nested_protected_notes(self):
+        outer = self.home / 'Gits/sample'
+        self.fixture_git('init', '-q', outer)
+        (outer / '.gitignore').write_text('/docs.local/\n')
+        for name in ('CoLLab', 'ANSWERS', 'huddle', 'secrets', 'dashboards', 'handoffs', 'ordinary'):
+            with self.subTest(name=name):
+                nested = outer / 'docs.local' / name / 'clone'
+                self.fixture_git('init', '-q', nested)
+                (nested / '.gitignore').write_text('/docs.local/\n/.build/\n')
+                for rel in ('docs.local/area/run', '.build/run'):
+                    folder = self.put_tree(nested / rel, {'data': 'example'})
+                    row = self.listed_release(folder)
+                    row['authority'] = row['authority'].replace('release', 'release notes')
+                    if name == 'ordinary':
+                        self.eligible(row)
+                    else:
+                        self.assert_refused(row, 'protected notes')
+
     def test_places_sparse(self):
         folder = self.home / 'scratch'
         folder.mkdir()
