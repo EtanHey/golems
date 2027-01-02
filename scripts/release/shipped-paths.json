@@ -66,6 +66,7 @@
     "scripts/drive/lint-name.mjs",
     "scripts/stalker/stalker-drive-archive.mjs",
     "scripts/lib/drive-raw-roots.txt",
+    "scripts/lib/listed-places.txt",
     "scripts/lib/retired-checkouts.txt",
     "scripts/lib/ruled-folders.txt",
     "scripts/lib/store-work-copies.txt",

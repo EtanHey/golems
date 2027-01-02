@@ -34,7 +34,8 @@ It needs Python 3.11 or newer (the removal goes through directory file descripto
 refuses to run on anything older. The shebang is `/usr/bin/env python3`, which is Homebrew's
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
 
-The release ships the lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`,
+The release ships its lists beside the script, including `scripts/lib/drive-raw-roots.txt`,
+`scripts/lib/listed-places.txt`, `scripts/lib/trim-build-output-names.txt`,
 `scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`,
 `scripts/lib/published-package-files.txt`
 and `scripts/lib/kept-models.txt` (`scripts/release/shipped-paths.json`). It finds them
@@ -53,7 +54,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory, except for `verified-archive`, `drive-verified-raw` and
+A JSON list. Each entry names one directory, except for `drive-verified-raw` (one recording with an optional twin), `verified-archive` and
 `model-graph` (one file each) and `worktree-scratch`, `ignored-eval-run`, `listed-output` and `archive-work-copy` (one directory or one
 regular file each).
 
@@ -94,7 +95,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. In a `.venv`, installation records can also prove packaged models, backup scripts, files with secret-like names and credential examples. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `build-output` | The directory is a [Cargo target](#cargo-target) or its name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout, and no checkout around it tracks a file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` is accepted. In a `.venv`, installation records can also prove packaged models, backup scripts, files with secret-like names and credential examples. Under `~/.t3`, only `.next` inside a registered worktree qualifies. Use `scripts/trim-builds` for other worktree builds. A SwiftPM build folder below `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew` or one of its `downloads`, `npm_cache`, `pip_cache/http-v2` and `cargo_cache` folders, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache allows its two regular indexes `manifests/manifest.db` and `package-collection.db` and their `-wal` and `-shm` files at those exact paths only. The collection sidecars require the main index. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
@@ -104,12 +105,12 @@ refused for another reason still refuses the rows it conflicts with.
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `review-clone` | A [finished review clone](#review-clone) in an ignored build folder, directly under `~/.t3/worktrees/<repo>/` or beside the keeper with a local or missing origin. Name the checkout that stays and any bundles that preserve local history. |
-| `listed-output` | One ignored file or folder below a checkout's top-level `.build.noindex`, `.build` or `.test-tmp`. The owner releases the [exact inventory](#listed-output) by hash. |
+| `listed-output` | One file or folder in a listed home location, ignored build output or ignored notes area. The owner releases the [exact inventory](#listed-output) by hash. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `store-work-copy` | One [listed database rehearsal folder](#store-work-copy) in Library/Caches or a checkout's .build.noindex, with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
-| `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
+| `drive-verified-raw` | One approved recording with matching local hashes and fresh Drive metadata, optionally with a local twin. See [raw recordings](#raw-recordings). |
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
@@ -385,6 +386,21 @@ A main checkout, an intervening checkout or a symlink in the path fails the chec
 The remover also scans every regular file in this output for credentials and binds the contents
 to the preview. A `.next` directly under `.build.noindex` cannot qualify through the SwiftPM rule.
 
+## Cargo target
+
+Only the remover accepts a directory named exactly `target`. The shared trim list stays unchanged.
+Git must ignore the directory and everything in it. No enclosing checkout may track anything
+there in its index or HEAD. A regular `Cargo.toml` must sit beside it. Inside it, a regular
+`CACHEDIR.TAG` must start with this exact line.
+
+```text
+Signature: 8a477f597d28d172789f06886806bc55
+```
+
+There must be a real `debug` or `release` directory directly inside `target` or one level down
+under a target triple such as `aarch64-apple-darwin`. Links cannot supply this evidence.
+The usual build checks for names, credentials, databases, models and open files still apply.
+
 ## Names judged by place (`build-output` and `cache`)
 
 A real `node_modules`, `.next`, `.venv`, SwiftPM `.build` or tool cache holds hundreds of package files whose
@@ -490,8 +506,10 @@ and no other kind changes.
 - **Published example.** The remover's `lib/published-package-files.txt` never starts a scan. When the
   credential scan already finds a hit in a proven ignored `node_modules` of a `build-output` or
   `released-clone` row, the remover reads to the end and checks the regular file's exact path after the
-  last `node_modules/` and its whole-file SHA-256. Only the published `bun-types` 1.3.11 page at
-  `bun-types/docs/runtime/secrets.mdx` is listed. Preview and unlink checks still apply. A missing or
+  last `node_modules/` and its whole-file SHA-256. The list pins the two published versions of
+  `bun-types/docs/runtime/secrets.mdx` from 1.3.11 and 1.4.5. In the Bun install cache the same
+  hashes qualify only at `bun-types@<version>@@@<number>/docs/runtime/secrets.mdx` directly
+  under the cache root in a package with a manifest. Preview and unlink checks still apply. A missing or
   empty list, a malformed line or a duplicate refuses the run.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
@@ -617,9 +635,12 @@ the three fixture bytes `abc`. Use the actual byte count and lowercase digests o
 
 The ruling file must contain the exact absolute path on its own line. Its entire SHA-256
 is bound to the preview. Keep it outside all removal targets. The recording must be a
-regular file owned by the current user, outside every Git repository, below a top-level
-home folder listed in `scripts/lib/drive-raw-roots.txt` (currently `qa-inbox`). Allowed
-extensions are .mov, .mp4, .m4v, .m4a, .wav and .mp3, ignoring case. No symlink in the
+regular file owned by the current user below a folder in `scripts/lib/drive-raw-roots.txt`.
+A folder outside Git must stay outside Git down to the file. For a folder inside a checkout,
+Git must ignore the recording and no enclosing checkout may track anything at or below the
+listed folder in the index or HEAD. A checkout nested inside the folder refuses the row.
+Allowed extensions are .mov, .mp4, .m4v, .m4a, .wav and .mp3, ignoring case. A .ts main file
+qualifies only under `Gits/golems/docs.local/stalker-golem`. No symlink in the
 path, extra hard link, mount crossing or open file is allowed.
 
 Preview, apply's initial check and the final check before unlink each stream the file
@@ -629,9 +650,34 @@ Drive must return that ID, the exact filename, size, MD5, exactly the listed par
 `trashed: false`. Missing fields, errors and timeouts refuse the file. No cached ledger
 entry can substitute for this check. The tool closes its read handle before running
 `lsof`, and asks Drive after it. Then it reopens the path without following links, asks Git that
-the folder is outside every repository, and checks the ruling, device, inode, size, mode,
+whether the folder still qualifies, and checks the ruling, device, inode, size, mode,
 modification and change times and link count again. The [limits](#limits)
 on concurrent changes still apply. Drive is read only.
+
+### Two forms of one recording
+
+When the same recording is also present in a second container, put the copy on Drive in
+`path` and add a `twin` object with exactly `path`, `size` and `sha256` for the local copy.
+Use its absolute path, positive byte length and lowercase SHA-256. The pair must be a .ts
+and an .mp4 with the same stem in the same folder. The ruling must name both paths on
+separate lines. Both get the same checks for ownership, links, open files and changes.
+
+Preview and apply read both files and run `ffprobe -count_packets` to the end with a one-hour
+limit per invocation. Only `/opt/homebrew/bin/ffprobe` and `/usr/local/bin/ffprobe` qualify.
+A missing tool, probe error or missing audio or video refuses both files. Both files must
+have the same video, audio and subtitle streams in the same order, with matching codecs and
+exact packet counts for every stream. Only `data` streams (Twitch timed metadata) are ignored.
+The twin may be up to half a second longer or three seconds shorter than the copy on Drive.
+The remover also compares the picture data in the first three packets of the first video
+stream, allowing for H.264 and HEVC container framing.
+**A matching sample cannot establish that the rest of the film is identical.** Only list
+a pair known to come from the same recording.
+
+Apply removes the twin first. It checks the main file for open handles, asks Drive again
+and checks the ruling, Git location and original file identity again before removing it.
+If that check fails, the main file stays. The receipt records the twin path and whether
+its removal completed.
+If the second Drive lookup fails, preview and apply the row again without `twin`.
 
 ### Reading Drive from another Mac
 
@@ -1001,6 +1047,19 @@ Choose one regular file or folder **below** the nearest checkout's top-level `.b
 `.build` or `.test-tmp`. Git must ignore it. No enclosing checkout may track it in the
 index or HEAD. The build or test folder itself stays.
 
+Two other locations qualify for the same inventory checks.
+
+- Outside Git, choose a folder in `scripts/lib/listed-places.txt` or anything below one.
+  The names are exact and relative to the home. Directly under `.config`, a folder with
+  prefix `cmux-m-`, `cmux-c-` or `cmux-instance-` followed by one or more hexadecimal
+  digits also qualifies, along with its contents. Git metadata still refuses the list.
+  Use a clone rule for a checkout.
+- In a checkout, choose `docs.local/<area>/<name>` or deeper. Git must ignore both
+  `docs.local` and the target. The same tracking checks apply. The quotation containing
+  the list digest must also contain the word **notes**. The folders `huddle`, `secrets`,
+  `dashboards`, `collab`, `handoffs` and `answers` stay protected regardless of case.
+  The remover checks every part of the path from home, including folders above a nested checkout.
+
 The [borrower search](#released-clone) includes the surrounding checkout, even outside
 the usual search roots. Listed rows in one checkout share one search at preview and
 one fresh search at the start of apply, with a separate Git store check before each removal.
@@ -1014,7 +1073,9 @@ shasum -a 256 "$HOME/run-list.json"
 ```
 
 Read the summary and entries before asking the owner to release them. The summary groups
-files and links by first folder and ending, counts logical bytes, shows the ten largest
+files and links by first folder and ending. It reports `logical_bytes` for their lengths and
+`allocated_bytes` for disk blocks counted once per inode. A sparse image can occupy far less
+than its length. The summary shows the ten largest
 regular files and gives the oldest and newest change times in Unix nanoseconds. A dot
 means the root. Each entry gives its type, size and SHA-256. A link contributes its text.
 A directory has zero data bytes and the empty digest. Its children have their own entries.
@@ -1038,7 +1099,10 @@ Use the owner's actual quotation with the full digest of the final list file. Th
 checks the digest inside the quotation. The caller checks who wrote it. Name every
 regular file of 1 GiB or more in `large`, relative to the target. For a single file use
 its basename. Omit `large` when none qualify. Each list covers at most 50,000 entries
-and 10 GiB, with a 32 MiB limit on the list itself.
+and 10 GiB of logical data. For the exact folders in `scripts/lib/listed-places.txt` and
+their descendants the limit rises to 64 GiB. The list itself must fit in 32 MiB.
+A complete short file with only a partial compression header can pass. A Git object under
+any name still refuses, as does a possible Git header cut short by the sample size.
 
 ### Listed paths in a clone
 

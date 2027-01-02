@@ -1,1 +1,2 @@
 qa-inbox
+Gits/golems/docs.local/stalker-golem

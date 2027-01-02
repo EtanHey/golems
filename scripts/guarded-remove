@@ -63,7 +63,8 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 # Capture identities before reading even the first list. A source edit can compile to identical code.
 SCRIPT_START = Path(__file__).stat()
 PUBLISHED_LIST = 'lib/published-package-files.txt'
-INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/ruled-folders.txt',
+INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/listed-places.txt',
+               'lib/ruled-folders.txt',
                'lib/store-work-copies.txt', 'lib/retired-checkouts.txt', 'lib/kept-models.txt', PUBLISHED_LIST,
                'drive/raw-metadata.mjs', 'drive/verify-ledger.mjs', 'drive/lint-name.mjs',
                'stalker/stalker-drive-archive.mjs')
@@ -101,7 +102,7 @@ KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'releas
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'store-work-copy': {'ruling_file', 'live_store', 'backup'},
-             'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
+             'drive-verified-raw': {'twin', 'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
              'archive-work-copy': {'ruling_file', 'receipt_dir'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
@@ -430,22 +431,28 @@ def published_files():
         data = read_regular(None, path, info, info.st_size, stable=True).decode('ascii')
     except (KeyError, OSError, Refused, UnicodeError):
         raise Refused(f'cannot read {PUBLISHED_LIST}') from None
-    files, packages, package = {}, set(), None
+    files, versions, package = {}, set(), None
+    section = set()
     for number, line in enumerate(data.split('\n'), 1):
         if not line:
             continue
         header = re.fullmatch(r'# ([a-z0-9][a-z0-9-]*) [0-9]+\.[0-9]+\.[0-9]+', line)
-        if header and header[1] not in packages:
+        if header and line not in versions:
+            if package and not section:
+                raise Refused(f'package without files in {PUBLISHED_LIST}')
+            section.clear()
             package = header[1]
-            packages.add(package)
+            versions.add(line)
             continue
         row = re.fullmatch(r'([0-9a-f]{64})  ([a-z0-9-]+(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+)', line)
-        if not row or row[2].partition('/')[0] != package or row[2] in files:
+        if (not row or row[2].partition('/')[0] != package or row[2] in section
+                or row[1] in files.get(row[2], ())):
             raise Refused(f'malformed or duplicate line {number} in {PUBLISHED_LIST}')
-        files[row[2]] = row[1]
+        section.add(row[2])
+        files.setdefault(row[2], set()).add(row[1])
     if not files:
         raise Refused(f'empty {PUBLISHED_LIST}')
-    if packages != {name.partition('/')[0] for name in files}:
+    if not section:
         raise Refused(f'package without files in {PUBLISHED_LIST}')
     return files
 
@@ -1376,6 +1383,25 @@ def require_listed_path(kind, relative, listed):
         raise Refused(f'{kind}: path is not on scripts/lib/{listed.name}')
 
 
+def raw_root(rel):
+    for name in listed_lines(SCRIPT_DIR / 'lib/drive-raw-roots.txt'):
+        if name and rel.parent.is_relative_to(name):
+            return Path(name)
+    raise Refused('drive-verified-raw: path is not on scripts/lib/drive-raw-roots.txt')
+
+
+def listed_home_root(rel):
+    """The exact folder prefix and whether it gets the larger inventory limit."""
+    for name in listed_lines(SCRIPT_DIR / 'lib/listed-places.txt'):
+        if name and rel.is_relative_to(name):
+            return Path(name), True
+    parts = rel.parts
+    if (len(parts) >= 2 and parts[0] == '.config'
+            and re.fullmatch(r'cmux-(?:m|c|instance)-[0-9a-fA-F]+', parts[1])):
+        return Path(*parts[:2]), False
+    return None, False
+
+
 def validate_entry(entry, home, *, inventory_only=False):
     """Return the normalized entry or raise Refused. No filesystem access."""
     if not isinstance(entry, dict):
@@ -1417,7 +1443,7 @@ def validate_entry(entry, home, *, inventory_only=False):
             if type(entry.get(key)) is not int or entry[key] < 1:
                 raise Refused('drive-verified-raw: size must be a positive integer')
             continue
-        if key in ('release', 'identity', 'bundles', 'patches', 'listed', 'large', 'media'):
+        if key in ('twin', 'release', 'identity', 'bundles', 'patches', 'listed', 'large', 'media'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
             raise Refused(f'field {key!r} must be a non-empty string')
@@ -1440,7 +1466,8 @@ def validate_entry(entry, home, *, inventory_only=False):
         rel = target.relative_to(home)
     except ValueError:
         raise Refused('path is outside the home') from None
-    if len(rel.parts) < 2:
+    listed_root = listed_home_root(rel)[0] if kind == 'listed-output' else None
+    if len(rel.parts) < 2 and not listed_root:
         raise Refused('path is the home itself or a top-level home directory')
     if any(fold(part) == '.git' for part in target.parts):
         raise Refused('path is inside Git metadata (.git)')
@@ -1455,6 +1482,8 @@ def validate_entry(entry, home, *, inventory_only=False):
         review_t3 = rel.parts[:-1] == ('.t3', 'worktrees', kept.name)
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
+            if listed_root:
+                continue
             if root == '.t3' and review_t3:
                 continue
             if root == '.t3' and in_t3_worktrees(rel):
@@ -1489,9 +1518,23 @@ def validate_entry(entry, home, *, inventory_only=False):
             raise Refused(f'{kind}: quote the owner’s written release in authority')
         validate_lists(entry)
     if kind == 'drive-verified-raw':
-        require_listed_path(kind, rel.parts[0], SCRIPT_DIR / 'lib/drive-raw-roots.txt')
-        if target.suffix.lower() not in {'.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3'}:
+        root = raw_root(rel)
+        endings = {'.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3'}
+        if root.as_posix() == 'Gits/golems/docs.local/stalker-golem':
+            endings.add('.ts')
+        if target.suffix.lower() not in endings:
             raise Refused('drive-verified-raw: unsupported media extension')
+        if 'twin' in entry:
+            twin = entry['twin']
+            if (not isinstance(twin, dict) or set(twin) != {'path', 'size', 'sha256'}
+                    or type(twin['size']) is not int or twin['size'] < 1
+                    or not isinstance(twin['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', twin['sha256'])
+                    or not clean_absolute(twin['path'])):
+                raise Refused('drive-verified-raw: invalid twin path, size or sha256')
+            other = Path(twin['path'])
+            if (other.parent != target.parent or other.stem != target.stem
+                    or {target.suffix.lower(), other.suffix.lower()} != {'.mp4', '.ts'}):
+                raise Refused('drive-verified-raw: twin must pair .mp4 and .ts with the same folder and stem')
         for key, pattern in [('drive_id', r'[A-Za-z0-9_-]+'), ('parent_id', r'[A-Za-z0-9_-]+'),
                              ('md5', r'[0-9a-f]{32}'), ('sha256', r'[0-9a-f]{64}')]:
             if not re.fullmatch(pattern, entry[key]):
@@ -1516,7 +1559,8 @@ def validate_entry(entry, home, *, inventory_only=False):
                     not isinstance(p, str) or not os.path.isabs(p) or os.path.normpath(p) != p
                     or set(p) & (GLOB_CHARS | set('\0\n\r\t$')) for p in files):
                 raise Refused(f'{kind}: expected absolute {key} paths and at least one bundle')
-    if kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and NOINDEX not in rel.parts:
+    if (kind == 'build-output' and target.name not in BUILD_OUTPUT_NAMES and target.name != 'target'
+            and NOINDEX not in rel.parts):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
                       f'folder below {NOINDEX}')
     if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
@@ -2233,7 +2277,7 @@ def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None, pyt
         raise Refused(f'{kind}: cannot read file ({rel})') from None
     if expected is not None and package_hash.digest() != expected[1]:
         raise Refused(f'contains {expected[0]} ({rel}): bytes differ from RECORD')
-    if (hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path))
+    if (hit and (package_path is None or package_hash.hexdigest() not in published_files().get(package_path, ()))
             and not (python_example and python_example() == package_hash.digest())):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
@@ -2443,6 +2487,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                 if (scan == 'credentials' and name_rules == 'build-output'
                         and (clone_modules is not None or bound.target.name == 'node_modules')):
                     package_path = ('/node_modules/' + rel).rpartition('/node_modules/')[2]
+                elif (scan == 'credentials' and name_rules == 'cache' and '/'.join(names.base) == BUN_CACHE
+                      and re.fullmatch(r'bun-types@[0-9]+\.[0-9]+\.[0-9]+@@@[0-9]+/docs/runtime/secrets\.mdx', rel)):
+                    package_path = 'bun-types/docs/runtime/secrets.mdx'
                 names.scan(fd, name, info, rel, scan, package_path)
         if asset_release is not None and not stat.S_ISREG(mode):
             raise Refused(f'release-asset-copy: {rel} is not a regular file')
@@ -3244,7 +3291,46 @@ def ignored_output(top, target, name):
 
 def noindex_build(target):
     """Deeper listed names keep their own build-output rules."""
-    return target.parent.name == NOINDEX or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts)
+    return target.name != 'target' and (target.parent.name == NOINDEX
+                                        or (target.name not in BUILD_OUTPUT_NAMES and NOINDEX in target.parent.parts))
+
+
+def cargo_output(bound):
+    # Cargo is a remover-only exception. Other consumers of BUILD_OUTPUT_NAMES
+    # would drop a directory by name without checking the evidence below.
+    def regular(fd, name):
+        if name in os.listdir(fd):
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode):
+                return info
+        raise Refused(f'build-output: expected a regular {name} for Cargo')
+
+    regular(bound.parent_fd, 'Cargo.toml')
+    fd = bound.root_fd
+    tag = regular(fd, 'CACHEDIR.TAG')
+    signature = b'Signature: 8a477f597d28d172789f06886806bc55'
+    first = read_regular(fd, 'CACHEDIR.TAG', tag, len(signature) + 1).partition(b'\n')[0]
+    if first.removesuffix(b'\r') != signature:
+        raise Refused('build-output: invalid Cargo CACHEDIR.TAG signature')
+
+    def directories(parent):
+        with os.scandir(parent) as items:
+            return {item.name for item in items if item.is_dir(follow_symlinks=False)}
+
+    profiles = {'debug', 'release'}
+    roots = directories(fd)
+    if profiles & roots:
+        return
+    for name in roots:
+        if re.fullmatch(r'[a-zA-Z0-9_]+(?:-[a-zA-Z0-9_.]+){2,}', name):
+            child = os.open(name, DIR_FLAGS, dir_fd=fd)
+            try:
+                if profiles & directories(child):
+                    return
+            finally:
+                os.close(child)
+    raise Refused('build-output: expected Cargo debug or release directory')
+
 
 
 def decide_build_output(target, home=None):
@@ -3257,13 +3343,14 @@ def decide_build_output(target, home=None):
             repo = t3_scratch_checkout(home, target.relative_to(home))
             if repo is not None:
                 registered_worktree(target, repo)
-    noindex, regenerable = noindex_build(target), target.name in REGENERABLE_OUTPUT
+    cargo = target.name == 'target'
+    noindex, regenerable = noindex_build(target), cargo or target.name in REGENERABLE_OUTPUT
     name = 'folder' if noindex else target.name
     hint = (f'{NOINDEX} must sit at the top of a Git checkout' if noindex else
             f'a {name} goes as build-output only from a Git checkout that '
             + ('ignores it' if regenerable else 'tracks nothing in it'))
     try:
-        top, tracked = tracked_inside(target)
+        top, tracked = tracked_inside(target, committed=True) if cargo else tracked_inside(target)
         if top is None:
             raise Refused(f'{name} is outside any Git checkout')
         if (noindex or target.name == 'DerivedData') and inside_archive(top):
@@ -3286,6 +3373,10 @@ def decide_build_output(target, home=None):
         ignored_output(top, target, name)
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
+    if cargo:
+        with check_path(target, home) as bound:
+            cargo_output(bound)
+        return top
     if noindex or target.name == 'DerivedData':
         return top
     for manifest in JS_MANIFESTS:
@@ -4983,45 +5074,211 @@ def check_drive_copy(drive, kind, file_id, name, size, md5, parent):
         raise Refused(f'{kind}: Drive trashed must be false')
 
 
+FFPROBES = ('/opt/homebrew/bin/ffprobe', '/usr/local/bin/ffprobe')
+
+
+def probe_recording(bound, *, sample=False):
+    """Read only the pinned file. Reject a probe that logs even a recoverable error."""
+    binary = next((p for p in FFPROBES if os.access(p, os.X_OK)), None)
+    if not binary:
+        raise Refused('drive-verified-raw: ffprobe is unavailable')
+    # Force the expected demuxer. A playlist renamed to .ts must not open other inputs.
+    fmt = 'mpegts' if bound.target.suffix.lower() == '.ts' else 'mov'
+    options = (['-select_streams', 'v:0', '-read_intervals', '%+#3', '-show_packets', '-show_data',
+                '-show_entries', 'packet=data'] if sample else
+               ['-count_packets', '-show_entries', 'stream=codec_type,codec_name,nb_read_packets:format=duration'])
+    fd = bound.root_fd
+    os.lseek(fd, 0, os.SEEK_SET)
+    try:
+        result = subprocess.run([binary, '-v', 'error', '-protocol_whitelist', 'file', '-f', fmt,
+                                 *options, '-of', 'json', f'/dev/fd/{fd}'], stdin=subprocess.DEVNULL,
+                                pass_fds=(fd,), capture_output=True, timeout=3600, env={})
+        if not result.returncode and not result.stderr:
+            data = json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+            if isinstance(data, dict):
+                return data
+    except subprocess.TimeoutExpired:
+        raise Refused('drive-verified-raw: ffprobe timed out') from None
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        pass
+    raise Refused('drive-verified-raw: ffprobe failed or reported a media error')
+
+
+def picture_units(packet, codec, transport):
+    """Compare coded pictures across Annex B (TS) and four-byte length prefixes (MP4).
+    Parameter sets and delimiters may be added or moved by a remux."""
+    if codec not in ('h264', 'hevc'):
+        yield packet
+        return
+    if transport:
+        units = re.split(rb'\0\0+\x01', packet)
+        if units.pop(0).strip(b'\0'):
+            raise ValueError
+    else:
+        units, pos = [], 0
+        while pos < len(packet):
+            size = int.from_bytes(packet[pos:pos + 4], 'big')
+            pos += 4
+            if not size or pos + size > len(packet):
+                raise ValueError
+            units.append(packet[pos:pos + size])
+            pos += size
+    for unit in units:
+        if not unit:
+            raise ValueError
+        if (1 <= (unit[0] & 31) <= 5 if codec == 'h264' else (unit[0] >> 1 & 63) <= 31):
+            yield unit
+
+
+def video_sample(bound, codec):
+    """Catch unrelated films with identical timing. A sample cannot prove the whole film is identical."""
+    frames = []
+    try:
+        for packet in probe_recording(bound, sample=True)['packets']:
+            # ffprobe -show_data prints an offset, 16 bytes in hex, then printable text.
+            data = bytes.fromhex(''.join(line[10:49] for line in packet['data'].splitlines() if line))
+            picture = list(picture_units(data, codec, bound.target.suffix.lower() == '.ts'))
+            if not picture or not all(picture):
+                raise ValueError
+            frames.append(picture)
+        if frames:
+            return frames
+    except (KeyError, TypeError, AttributeError, ValueError):
+        pass
+    raise Refused('drive-verified-raw: missing ffprobe video sample')
+
+
+def recording_streams(report):
+    rows = report.get('streams')
+    if not isinstance(rows, list) or not all(isinstance(s, dict) for s in rows):
+        raise Refused('drive-verified-raw: malformed ffprobe streams')
+    streams = []
+    for row in rows:
+        kind = row.get('codec_type')
+        if kind == 'data':  # Twitch timed metadata can disappear during remux.
+            continue
+        if kind not in ('video', 'audio', 'subtitle'):
+            raise Refused('drive-verified-raw: unsupported or missing stream type')
+        codec = row.get('codec_name')
+        if not isinstance(codec, str) or not codec.strip() or codec == 'unknown':
+            raise Refused(f'drive-verified-raw: missing {kind} codec')
+        count = row.get('nb_read_packets')
+        if not isinstance(count, str) or not re.fullmatch('[1-9][0-9]{0,18}', count):
+            raise Refused(f'drive-verified-raw: invalid {kind} packet count')
+        streams.append((kind, codec, count))
+    for required in ('video', 'audio'):
+        if not any(kind == required for kind, _, _ in streams):
+            raise Refused(f'drive-verified-raw: missing {required} stream')
+    return streams
+
+
+def compare_recordings(main, twin):
+    reports = [probe_recording(b) for b in (main, twin)]
+    stored, local = map(recording_streams, reports)
+    if len(stored) != len(local):
+        raise Refused('drive-verified-raw: different stream counts')
+    for (kind, codec, count), (other_kind, other_codec, other_count) in zip(stored, local):
+        if kind != other_kind:
+            raise Refused('drive-verified-raw: different stream order')
+        if codec != other_codec:
+            raise Refused(f'drive-verified-raw: different {kind} codec')
+        if count != other_count:
+            raise Refused(f'drive-verified-raw: different {kind} packet counts')
+    video_codec = next(codec for kind, codec, _ in stored if kind == 'video')
+    try:
+        durations = [r['format']['duration'] for r in reports]
+        if not all(isinstance(d, str) and re.fullmatch(r'[0-9]{1,12}(?:\.[0-9]{1,6})?', d) for d in durations):
+            raise ValueError
+        main_us, twin_us = (int(d.partition('.')[0]) * 1_000_000 + int(d.partition('.')[2].ljust(6, '0'))
+                            for d in durations)
+        if not (main_us and twin_us and -3_000_000 <= twin_us - main_us <= 500_000):
+            raise ValueError
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise Refused('drive-verified-raw: invalid or different durations') from None
+    if video_sample(main, video_codec) != video_sample(twin, video_codec):
+        raise Refused('drive-verified-raw: different video samples')
+
+
+def raw_place(root, targets):
+    top, tracked = tracked_inside(root, committed=True)
+    if top is None:
+        outside_every_repo(targets[0].parent, role='drive-verified-raw target')
+        return
+    if tracked:
+        raise Refused(f'drive-verified-raw: Git tracks a path at or below {root}')
+    actual = ask_git(targets[0].parent, 'rev-parse', '--show-toplevel').stdout
+    if actual != os.fsencode(top) + b'\n':
+        raise Refused('drive-verified-raw: nested checkout under recording root')
+    for target in targets:
+        rel = target.relative_to(top).as_posix()
+        if ask_git(top, 'check-ignore', '-q', '--', './' + rel, codes=(0, 1)).returncode:
+            raise Refused(f'drive-verified-raw: Git does not ignore {target}')
+
+
+def hash_recording(bound, proof):
+    if bound.info.st_size != proof['size']:
+        raise Refused('drive-verified-raw: local size mismatch')
+    hashes = {'sha256': hashlib.sha256()}
+    if 'md5' in proof:
+        hashes['md5'] = hashlib.md5()
+    size = 0
+    while chunk := os.read(bound.root_fd, 1 << 20):
+        size += len(chunk)
+        for digest in hashes.values():
+            digest.update(chunk)
+    if size != proof['size'] or file_identity(os.fstat(bound.root_fd)) != file_identity(bound.info):
+        raise Refused('drive-verified-raw: file changed during hashing')
+    for key, digest in hashes.items():
+        if digest.hexdigest() != proof[key]:
+            raise Refused(f'drive-verified-raw: local {key} mismatch')
+
+
+@contextmanager
+def ready_recordings(entry, home, drive, targets, identities, ruling):
+    """No file of ours is open for lsof. Bind both names again after the last slow operation."""
+    check_lsof(['--', *map(str, targets)])
+    check_drive_copy(drive, entry['kind'], entry['drive_id'], targets[0].name, entry['size'],
+                     entry['md5'], entry['parent_id'])
+    with ExitStack() as stack:
+        files = [stack.enter_context(check_path(t, home, raw=True)) for t in targets]
+        raw_place(home / raw_root(targets[0].relative_to(home)), targets)
+        for bound in files:
+            if check_eval_ruling(entry, bound) != ruling:
+                raise Refused('drive-verified-raw: ruling_file changed during verification')
+        for bound, identity in zip(files, identities):
+            confirm_root(bound)
+            now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+            if file_identity(bound.info) != identity or file_identity(now) != identity:
+                raise Refused('drive-verified-raw: file changed during verification')
+        yield files
+
+
 @contextmanager
 def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
-    """Close our own file before lsof. The slow checks end with the Drive answer; then rebind, ask the quick questions
-    and compare the hashed identity last. Nothing slow follows the Drive answer."""
-    target = validate_entry(entry, home)
-    with check_path(target, home, raw=True) as bound:
+    targets = [validate_entry(entry, home)]
+    if 'twin' in entry:
+        targets.append(Path(entry['twin']['path']))
+    with ExitStack() as stack:
+        files = [stack.enter_context(check_path(t, home, raw=True)) for t in targets]
         if plan is None:
-            require_bound_as_checked(bound, idents, index)
-        ruling = check_eval_ruling(entry, bound)
-        identity = file_identity(bound.info)
-        digest = sha256_bytes(canonical_json(identity))
-        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
+            require_bound_as_checked(files[0], idents, index)
+            if len(files) == 2:
+                require_bound_as_checked(files[1], idents, (index, 'twin'))
+        ruling = check_eval_ruling(entry, files[0])
+        if len(files) == 2 and check_eval_ruling(entry, files[1]) != ruling:
+            raise Refused('drive-verified-raw: ruling_file changed during verification')
+        identities = [file_identity(b.info) for b in files]
+        digest = sha256_bytes(canonical_json(identities))
+        if plan is not None and (plan['root'] != files[0].root_id() or plan['tree_sha256'] != digest
                                  or plan['ruling_sha256'] != ruling):
             raise Refused('drive-verified-raw: file or ruling changed since preview')
-        if bound.info.st_size != entry['size']:
-            raise Refused('drive-verified-raw: local size mismatch')
-        md5, sha256 = hashlib.md5(), hashlib.sha256()
-        size = 0
-        while chunk := os.read(bound.root_fd, 1 << 20):
-            size += len(chunk)
-            md5.update(chunk)
-            sha256.update(chunk)
-        for key, value in [('size', size), ('md5', md5.hexdigest()), ('sha256', sha256.hexdigest())]:
-            if value != entry[key]:
-                raise Refused(f'drive-verified-raw: local {key} mismatch')
-        if file_identity(os.fstat(bound.root_fd)) != identity:
-            raise Refused('drive-verified-raw: file changed during hashing')
+        hash_recording(files[0], entry)
+        if len(files) == 2:
+            hash_recording(files[1], entry['twin'])
+            compare_recordings(*files)
 
-    check_lsof(['--', str(target)])
-    check_drive_copy(drive, entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
-    with check_path(target, home, raw=True) as bound:
-        outside_every_repo(target.parent, role='drive-verified-raw target')
-        if check_eval_ruling(entry, bound) != ruling:
-            raise Refused('drive-verified-raw: ruling_file changed during verification')
-        confirm_root(bound)
-        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
-        if file_identity(bound.info) != identity or file_identity(now) != identity:
-            raise Refused('drive-verified-raw: file changed during verification')
-        yield bound, digest, ruling
+    with ready_recordings(entry, home, drive, targets, identities, ruling) as files:
+        yield files, digest, ruling, identities[0]
 
 
 # ---------------------------------------------------------------- CodeQL databases
@@ -7086,7 +7343,7 @@ def read_list_bytes(path):
         os.close(fd)
 
 
-def read_owner_list(path, target, entry, entries):
+def read_owner_list(path, target, entry, entries, *, notes=False):
     try:
         separate_proof_folder(Path(path), entries, 'list file')
         raw = read_list_bytes(path)
@@ -7095,6 +7352,10 @@ def read_owner_list(path, target, entry, entries):
         releases = [q for q in quotes if re.search(r'(?<!\w)' + digest + r'(?!\w)', q)]
         if not releases:
             raise Refused('owner quotation must contain the full list SHA-256')
+        if notes:
+            releases = [q for q in releases if re.search(r'\bnotes\b', q, re.I)]
+            if not releases:
+                raise Refused('owner quotation with the list SHA-256 must say notes')
         if any((target == Path(entry['path']) or (Path(entry['path']) / p).is_relative_to(target))
                for p in entry.get('media', [])) and not any(re.search(r'\brecordings\b', q, re.I) for q in releases):
             raise Refused('owner quotation with the list SHA-256 must say recordings')
@@ -7182,7 +7443,7 @@ def listed_hit(data, pos=0, *, json_checked=False):
     return None
 
 
-def listed_git_header(head):
+def listed_git_header(head, size):
     if head.startswith((b'PACK\0\0\0\2', b'PACK\0\0\0\3', b'\xfftOc', b'MIDX')):
         return True
     if len(head) < 2 or head[0] & 0x0f != 8 or (head[0] << 8 | head[1]) % 31:
@@ -7195,7 +7456,7 @@ def listed_git_header(head):
     if re.match(rb'(blob|tree|commit|tag) [0-9]+\0', header):
         return True
     # Empty deflate blocks can delay even the first byte beyond the sample.
-    return not inflater.eof and (
+    return size > len(head) and not inflater.eof and (
         any(kind.startswith(header) for kind in (b'blob ', b'tree ', b'commit ', b'tag '))
         or re.fullmatch(rb'(blob|tree|commit|tag) [0-9]+', header) is not None)
 
@@ -7214,7 +7475,7 @@ def listed_file(fd, name, info, rel, scan):
                 links.update(chunk)
             if not first:
                 first = chunk[:65536]
-                if listed_git_header(first):
+                if listed_git_header(first, info.st_size):
                     raise Refused(f'listed: Git store file ({rel})')
             if scan:
                 data = tail + chunk
@@ -7330,7 +7591,8 @@ def check_listed_store(fd, name, kind, where):
         raise Refused(f'listed: Git store file ({where})')
 
 
-def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None):
+def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=None, demos=None,
+              extended=False, notes=False):
     """One no-follow walk for both --list and verification. Never trust list paths for opens."""
     rows, keys, ids, inodes = {}, {}, {}, {}
     folders, endings, largest, times = {}, {}, [], []
@@ -7344,6 +7606,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
             raise Refused(f'listed entry limit exceeded ({where})')
         if fold(name) == '.git':
             raise Refused(f'listed: Git metadata ({where})')
+        if notes and fold(name) in PROTECTED_NOTES:
+            raise Refused(f'listed: protected notes ({where})')
         check_listed_store(fd, name, kind, where)
         if (info.st_uid != os.getuid() or info.st_dev != bound.info.st_dev
                 or (kind not in ENTRY_TYPES and kind != stat.S_IFSOCK)):
@@ -7353,7 +7617,7 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
         times.append(info.st_ctime_ns)
         size = 0 if kind in (_DIR, stat.S_IFSOCK) else info.st_size
         logical += size
-        if logical > MAX_LISTED_BYTES:
+        if logical > (64 * 1024 ** 3 if extended else MAX_LISTED_BYTES):
             raise Refused(f'listed size limit exceeded ({where})')
         if scan:
             key = (prefix or name) if rel == '.' else prefix + '/' + rel if prefix else rel
@@ -7422,7 +7686,8 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
     for where, remaining in inodes.values():
         if remaining:
             raise Refused(f'listed: hard link outside this list ({where})')
-    summary = dict(folders=folders, endings=endings, largest=sorted(largest, key=lambda item: -item['bytes'])[:10],
+    summary = dict(logical_bytes=logical, allocated_bytes=allocated, folders=folders, endings=endings,
+                   largest=sorted(largest, key=lambda item: -item['bytes'])[:10],
                    oldest=min(times), newest=max(times))
     if scan:
         if missing := expected['entries'].keys() - rows.keys():
@@ -7437,7 +7702,10 @@ def inventory(bound, *, expected=None, large=None, prefix='', pages=None, media=
 def list_output(path, home):
     target = validate_entry(dict(kind='listed-output', path=path), home, inventory_only=True)
     with check_path(target, home, listed=True) as bound:
-        doc, keys, _, _ = inventory(bound)
+        root, extended = listed_home_root(target.relative_to(home))
+        if root and target == home / root and not stat.S_ISDIR(bound.info.st_mode):
+            raise Refused('listed-output: the listed place must be a folder')
+        doc, keys, _, _ = inventory(bound, extended=extended)
         confirm_root(bound)
         if keys != entry_keys(bound):
             raise Refused(f'listed: changed while listing {target}')
@@ -7458,19 +7726,38 @@ def recheck_lists(home, hashes, pages):
             raise Refused(f'list file {path}: {error}') from None
 
 
-def listed_place(target, is_file):
+PROTECTED_NOTES = {'huddle', 'secrets', 'dashboards', 'collab', 'handoffs', 'answers'}
+
+
+def listed_place(target, is_file, home):
+    relative = target.relative_to(home)
+    # A nested checkout must not hide a protected ancestor.
+    if any(fold(part) in PROTECTED_NOTES for part in relative.parts):
+        raise Refused(f'listed-output: protected notes ({target})')
+    root, extended = listed_home_root(relative)
+    if root:
+        if is_file and target == home / root:
+            raise Refused('listed-output: the listed place must be a folder')
+        outside_every_repo(target.parent if is_file else target, role='listed-output target')
+        return home / root, False, extended
+
     top, tracked = tracked_inside(target, committed=True)
-    if top is None or inside_archive(top) or not any(target.parent.is_relative_to(top / p) for p in LISTED_PARENTS):
-        raise Refused(f'listed-output: expected output below a top-level build or test folder ({target})')
+    parts = target.relative_to(top).parts if top else ()
+    notes = len(parts) >= 3 and parts[0] == 'docs.local'
+    if not top or inside_archive(top) or not (notes or (len(parts) >= 2 and parts[0] in LISTED_PARENTS)):
+        raise Refused(f'listed-output: expected output below a top-level build, test or notes folder ({target})')
     if tracked:
         raise Refused(f'listed-output: Git tracks {target / tracked[0]}')
+    if notes:
+        if ask_git(top, 'check-ignore', '--no-index', '-q', '--', './docs.local/', codes=(0, 1)).returncode:
+            raise Refused(f'listed-output: Git does not ignore docs.local ({target})')
     if is_file:
         rel = target.relative_to(top).as_posix()
         if ask_git(top, 'check-ignore', '-q', '--', './' + rel, codes=(0, 1)).returncode:
             raise Refused(f'listed-output: Git does not ignore {target}')
     else:
         ignored_output(top, target, str(target))
-    return top
+    return top, notes, False
 
 
 @contextmanager
@@ -7481,11 +7768,12 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         if plan is None:
             require_bound_as_checked(bound, idents, index)
         single = stat.S_ISREG(bound.info.st_mode)
-        top = listed_place(target, single)
-        doc, digest = read_owner_list(entry['list'], target, entry, entries)
+        top, notes, extended = listed_place(target, single, home)
+        doc, digest = read_owner_list(entry['list'], target, entry, entries, notes=notes)
         hashes = result['list_sha256'] = {entry['list']: digest}
         media = set(entry.get('media', []))
-        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media)
+        _, keys, ids, size = inventory(bound, expected=doc, large=large, pages=pages, media=media,
+                                       extended=extended, notes=notes)
         if media:
             raise Refused(f'listed: unnecessary media entry ({min(media)})')
         if large:
@@ -7503,7 +7791,7 @@ def proven_listed(entry, home, entries, result, *, plan=None, idents=None, index
         unused(target)
         check_socket_names(target, keys)
     with check_path(target, home, listed=True) as bound:
-        if listed_place(target, single) != top:
+        if listed_place(target, single, home) != (top, notes, extended):
             raise Refused(f'listed-output: enclosing checkout changed ({target})')
         recheck_lists(home, hashes, pages)
         check_no_process(target, 'listed output')
@@ -8016,6 +8304,13 @@ def bind_identity(target):
         os.close(fd)
 
 
+def recording_targets(entries, targets):
+    for index, path in targets.items():
+        yield index, path
+        if 'twin' in entries[index]:
+            yield (index, 'twin'), entries[index]['twin']['path']
+
+
 def manifest_conflicts(entries, targets, results, home):
     """One pass over the whole manifest before any eligibility check. Bind every validated target,
     including rows already refused for another reason, and compare it by (st_dev, st_ino) with every
@@ -8024,7 +8319,8 @@ def manifest_conflicts(entries, targets, results, home):
     every row in any pair is refused, naming the other row. Returns the bound identities, which the
     eligibility pass requires its own binding to match."""
     proofs, folders, blind = manifest_proofs(entries, targets, home)
-    idents = {index: bind_identity(Path(path)) for index, path in targets.items()}
+    paths = dict(recording_targets(entries, targets))
+    idents = {key: bind_identity(Path(path)) for key, path in paths.items()}
     notes, paired = {}, set()
 
     def same(info, path):
@@ -8044,7 +8340,8 @@ def manifest_conflicts(entries, targets, results, home):
     proof_paths = list(dict.fromkeys(path for _, _, path in proofs))
     folder_paths = list(dict.fromkeys(path for _, _, path in folders))
     tree_paths = list(dict.fromkeys(path for _, role, path in folders if role in STAGED_TREE_ROLES))
-    for index, info in idents.items():
+    for target_key, info in idents.items():
+        index = target_key[0] if isinstance(target_key, tuple) else target_key
         if info is None:
             continue
         is_dir = stat.S_ISDIR(info.st_mode)
@@ -8060,7 +8357,7 @@ def manifest_conflicts(entries, targets, results, home):
             return memo[key]
 
         def target_inside(_, folder):
-            return inside_folder(targets[index], folder)
+            return inside_folder(paths[target_key], folder)
 
         keys = ([(contains, 'contains', p) for p in proof_paths + folder_paths]
                 + [(target_inside, 'is inside', p) for p in tree_paths] if is_dir else
@@ -8151,9 +8448,11 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
         except Refused as error:
             result.update(verdict='REFUSED', why=str(error))
         results.append(result)
-    for path, why in check_overlaps(list(targets.values())).items():
-        for index, target in targets.items():
+    paths = dict(recording_targets(entries, targets))
+    for path, why in check_overlaps(list(paths.values())).items():
+        for key, target in paths.items():
             if target == path:
+                index = key[0] if isinstance(key, tuple) else key
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results, home)
     runtime_hashes, kept_indexes = {}, {}
@@ -8218,9 +8517,10 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), verdict='ELIGIBLE', why=note)
                 continue
             if entry['kind'] == 'drive-verified-raw':
-                with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
-                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
-                                  root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
+                with verified_raw(entry, home, drive, idents=idents, index=index) as (raw, digest, ruling, _):
+                    result.update(bytes=sum(b.info.st_blocks * 512 for b in raw), tree_sha256=digest,
+                                  ruling_sha256=ruling, root=raw[0].root_id(), verdict='ELIGIBLE',
+                                  why='all checks passed' + (f' with twin {raw[1].target}' if len(raw) == 2 else ''))
                 continue
             if entry['kind'] in ('model-graph', 'runtime-copy'):
                 runtime = entry['kind'] == 'runtime-copy'
@@ -8583,9 +8883,20 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             remove_bound(bound, ids)
         return
     if entry['kind'] == 'drive-verified-raw':
-        with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
-            os.unlink(bound.name, dir_fd=bound.parent_fd)
-        return
+        with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (raw, _, ruling, identity):
+            first = raw[-1]
+            os.unlink(first.name, dir_fd=first.parent_fd)
+            if len(raw) == 1:
+                return
+            if bundle_result is not None:
+                bundle_result.update(twin_removed=True, bytes=first.info.st_blocks * 512)
+            total = sum(b.info.st_blocks * 512 for b in raw)
+        # A new lookup, not the answer cached before unlinking the twin. Recheck the main
+        # file against the same hashed identity and ruling, after closing our handles for lsof.
+        with ready_recordings(entry, home, DriveLookups(drive_host), [Path(entry['path'])],
+                              [identity], ruling) as (main,):
+            os.unlink(main.name, dir_fd=main.parent_fd)
+        return ' (twin first)', total
     if entry['kind'] in ('model-graph', 'runtime-copy'):
         proof = (proven_runtime(entry, home, runtime_hashes, plan=plan) if entry['kind'] == 'runtime-copy' else
                  proven_graph(entry, home, plan=plan))
@@ -9573,6 +9884,8 @@ def row(mode, entry, result, preview_id):
         ruling['removal_uncertain'] = True
     if result.get('kind') == 'drive-verified-raw':
         ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
+        if isinstance(entry.get('twin'), dict):
+            ruling.update(twin=entry['twin'].get('path'), twin_removed=result.get('twin_removed', False))
     if result.get('kind') == 'archive-work-copy':
         ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
     if result.get('drive_host') and result.get('kind') in DRIVE_KINDS:
