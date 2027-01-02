@@ -444,12 +444,24 @@ class SourceCopyTests(CopyFixture):
         (self.copy / 'src/backups').mkdir()
         self.refused('contains backup (src/backups)')
 
-    def test_session_history_is_never_lifted(self):
+    def test_session_history_requires_commit(self):
         self.put(self.repo, {'sessions/log.jsonl': '{}\n'})
         tip = self.commit()
         self.git('update-ref', 'refs/remotes/origin/main', tip)
-        self.refused('contains session history (sessions/log.jsonl)',
-                     self.row(tip, path=self.unpack('run/history', tip)))
+        folder = self.unpack('run/history', tip)
+        saved = self.saved()
+        self.put(saved, {'sessions/other.jsonl': 'edited'})
+        self.put(folder, {'sessions/other.jsonl': 'edited'})
+        self.refused('contains session history (sessions/other.jsonl)',
+                     self.row(tip, path=folder, saved_to=str(saved)))
+        (folder / 'sessions/other.jsonl').unlink()
+        self.removed(self.row(tip, path=folder))
+
+    def test_denied_folder_requires_proven_children(self):
+        saved = self.saved()
+        for root in (saved, self.copy):
+            self.put(root, {'secrets/loose': 'extra'})
+        self.refused('contains secret (secrets)', self.row(saved_to=str(saved)))
 
     # ------------------------------------------------------------ rule 5: use and change
     def test_hard_link(self):

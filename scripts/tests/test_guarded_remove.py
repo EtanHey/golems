@@ -6544,9 +6544,315 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         for name in ('copy.zip', 'copy.crt', 'session.wav'):
             with self.subTest(name):
                 self.publish_media({name: 'demo'})
-                self.assert_refused(entry, f'({name})')
+                self.eligible(entry)
+                self.put_tree(self.repo, {'dist/' + name: 'demo'})
+                self.assert_refused(entry, f'(dist/{name})')
+                (self.repo / 'dist' / name).unlink()
                 self.repo_git('rm', name)
                 self.repo_git('commit', '-m', 'remove fixture')
+
+    def test_clone_proven_names(self):
+        entry = self.released_clone()
+        (self.repo / 'token.key').symlink_to('../outside')
+        self.publish_media({'backup/Session.swift': 'a', 'seed.db': 'data', '.env.example': 'example',
+                            'models/tiny.onnx': 'sample', 'sessions/a.jsonl': '{}'})
+        self.repo_git('add', 'token.key')
+        self.repo_git('commit', '-m', 'link')
+        self.repo_git('push', str(self.remote), 'main')
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+
+    def test_clone_proven_names_saved(self):
+        entry = self.saved_clone()
+        rel = 'backup/notes'
+        self.publish_media({rel: 'a', 'not-a-backup.py': 'a'})
+        self.eligible(entry)
+        for name in (rel, 'not-a-backup.py', 'backup/extra'):
+            with self.subTest(name):
+                self.put_tree(self.repo, {name: 'b'})
+                self.put_tree(self.saved, {name: 'b'})
+                self.assert_refused(entry, 'backup')
+                if name.endswith('extra'):
+                    (self.repo / name).unlink()
+                else:
+                    (self.repo / name).write_text('a')
+
+    def test_clone_proven_names_index(self):
+        entry = self.released_clone()
+        rel = 'backup.py'
+        self.publish_media({rel: 'a'})
+        self.eligible(entry)
+        path = self.repo / rel
+        for flag in ('assume-unchanged', 'skip-worktree'):
+            self.repo_git('update-index', '--' + flag, rel)
+            self.assert_refused(entry, 'hidden')
+            self.repo_git('update-index', '--no-' + flag, rel)
+        path.write_text('b')
+        self.assert_refused(entry, rel)
+        self.repo_git('add', rel)
+        self.assert_refused(entry, 'staged')
+        self.repo_git('commit', '-m', 'local')
+        self.assert_refused(entry, 'not proven')
+        self.repo_git('push', str(self.remote), 'main')
+        self.repo_git('config', 'core.fileMode', 'false')
+        path.chmod(0o755)
+        self.assert_refused(entry, rel)
+        path.unlink()
+        path.symlink_to('b')
+        self.assert_refused(entry, rel)
+
+    def test_review_clone_proven_names_bundle(self):
+        entry = self.review_clone()
+        self.put_tree(self.repo, {'backup.md': 'a', 'SessionTest.py': 'b'})
+        self.repo_git('add', '.')
+        self.repo_git('commit', '-m', 'local')
+        self.assert_refused(entry, 'not proven')
+        bundle = str(self.home / 'history.bundle')
+        self.repo_git('bundle', 'create', bundle, '--all')
+        self.eligible(dict(entry, bundles=[bundle]))
+
+    def list_fixture(self, target, *, code=0):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(self.module, 'passwd_home', return_value=str(self.home)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = self.module.main(['--list', str(target)])
+        self.assertEqual(result, code, err.getvalue())
+        return json.loads(out.getvalue()) if not code else err.getvalue()
+
+    def listed_release(self, target, document=None, *, name='release.json'):
+        path = self.home / name
+        path.write_text(json.dumps(document or self.list_fixture(target)))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return self.entry(target, 'listed-output', list=str(path), authority=f'Fixture "release {digest}"')
+
+    def listed_tree(self, parent='.build.noindex'):
+        self.repo = self.home / 'project'
+        self.fixture_git('init', '-q', self.repo)
+        (self.repo / '.gitignore').write_text(f'/{parent}/\n')
+        return self.put_tree(self.repo / parent / 'run', {
+            'backup/tagged.db': 'data', 'sessions/history.jsonl': '{}', 'model.safetensors': 'example'})
+
+    def test_listed_summary_and_remove(self):
+        folder = self.listed_tree()
+        outside = self.home / 'outside'
+        outside.write_text('stays')
+        (folder / 'shortcut').symlink_to(outside)
+        os.link(folder / 'backup/tagged.db', folder / 'second.db')
+        doc = self.list_fixture(folder)
+        self.assertFalse(self.receipts_path().exists())
+        self.assertEqual(doc['entries']['shortcut'], dict(type='link', size=len(os.fsencode(outside)),
+                         sha256=hashlib.sha256(os.fsencode(outside)).hexdigest()))
+        self.assertEqual(doc['summary']['folders']['backup'], dict(count=1, bytes=4))
+        self.assertEqual(doc['summary']['endings']['.db'], dict(count=2, bytes=8))
+        self.assertEqual(doc['summary']['largest'][0]['path'], 'model.safetensors')
+        self.assertLessEqual(doc['summary']['oldest'], doc['summary']['newest'])
+        row = self.listed_release(folder, doc)
+        preview = self.eligible(row)
+        plan = json.loads((self.receipts_path().parent / 'previews' /
+                          (self.preview_id(preview) + '.json')).read_text())['entries'][0]
+        digest = hashlib.sha256(Path(row['list']).read_bytes()).hexdigest()
+        self.assertEqual(plan['list_sha256'], {row['list']: digest})
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipts()[-1]['list_sha256'], plan['list_sha256'])
+        self.assertFalse(folder.exists())
+        self.assertEqual(outside.read_text(), 'stays')
+
+    def test_listed_single(self):
+        for parent in ('.test-tmp', '.build'):
+            file = self.listed_tree(parent) / 'trial.zip'
+            file.write_text('zip')
+            self.assertEqual(self.apply_with([self.listed_release(file)]).returncode, 0)
+            self.assertFalse(file.exists())
+
+    def test_listed_location(self):
+        folder = self.listed_tree()
+        self.assert_refused(self.listed_release(folder.parent), 'below')
+        (self.repo / '.gitignore').write_text('')
+        self.assert_refused(self.listed_release(folder), 'ignore')
+        other = self.listed_tree('nested/.build')
+        self.assert_refused(self.listed_release(other), 'below')
+        self.repo_git('add', '-f', 'nested/.build/run/model.safetensors')
+        self.fixture_git('init', '-q', self.repo / 'nested')
+        (self.repo / 'nested/.gitignore').write_text('.build/\n')
+        self.assert_refused(self.listed_release(other), 'tracks')
+
+    def test_listed_exact(self):
+        folder = self.listed_tree()
+        path = folder / 'model.safetensors'
+        row = self.listed_release(folder)
+        (folder / 'new').touch()
+        self.assert_refused(row, 'new')
+        (folder / 'new').unlink()
+        path.write_text('changed')
+        self.assert_refused(row, path.name)
+        path.unlink()
+        self.assert_refused(row, path.name)
+        path.symlink_to('example')
+        self.assert_refused(row, path.name)
+
+    def test_listed_spelling(self):
+        folder = self.listed_tree()
+        (folder / 'café').touch()
+        doc = self.list_fixture(folder)
+        stored = next(p for p in doc['entries'] if p.startswith('caf'))
+        for wrong in ('../café', stored.upper(), 'cafe\u0301' if stored == 'café' else 'café'):
+            copy = dict(doc['entries'])
+            copy[wrong] = copy.pop(stored)
+            self.assert_refused(self.listed_release(folder, dict(doc, entries=copy)), 'list')
+
+    def test_listed_authority_and_proof(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        for authority in ('"release ' + '0' * 64 + '"', '"release" ' + row['authority'].split()[-1][:-1],
+                          row['authority'][:-1] + 'a"'):
+            self.assert_refused(dict(row, authority=authority), 'SHA-256')
+        link = self.home / 'alias'
+        link.symlink_to(row['list'])
+        self.assert_refused(dict(row, list=str(link)), 'list')
+        self.assert_refused(self.listed_release(folder, name=str(folder / 'proof')), 'target')
+
+    def test_listed_secret(self):
+        folder = self.listed_tree()
+        for name in ('.env.js', 'prod.env.js', 'token.js', 'id_rsa', 'sign.key', 'cert.crt', 'auth.json'):
+            file = folder / name
+            file.write_text('fixture')
+            doc = self.list_fixture(folder)
+            doc['accept'] = {name: doc['entries'][name]['sha256']}
+            self.assert_refused(self.listed_release(folder, doc), name)
+            file.unlink()
+
+    def test_listed_accept(self):
+        folder = self.listed_tree()
+        token = b'ghp_' + b'x' * 24
+        for name, data, valid in [('example.js', b' ' * (self.module.SCAN_CHUNK - 2) + token, True),
+                                  ('test.db', token, False), ('plain.css', b'plain', False),
+                                  ('x.js', token + b' ' * self.module.SCAN_CHUNK +
+                                   b'-----BEGIN ' + b'PRIVATE KEY-----', False)]:
+            file = folder / name
+            file.write_bytes(data)
+            doc = self.list_fixture(folder)
+            if data != b'plain':
+                self.assert_refused(self.listed_release(folder, doc), name)
+            doc['accept'] = {name: '0' * 64}
+            self.assert_refused(self.listed_release(folder, doc), name)
+            doc['accept'][name] = doc['entries'][name]['sha256']
+            row = self.listed_release(folder, doc)
+            if valid:
+                self.eligible(row)
+            else:
+                self.assert_refused(row, name)
+            file.unlink()
+
+    def test_listed_limits(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        for key in ('MAX_LISTED_BYTES', 'MAX_LISTED_ENTRIES'):
+            with mock.patch.object(self.module, key, 2):
+                self.assert_refused(row, 'limit')
+        with mock.patch.object(self.module, 'LISTED_LARGE', 7):
+            self.assert_refused(row, 'large')
+            self.eligible(dict(row, large=['model.safetensors']))
+        with (folder / 'huge.db').open('wb') as handle:
+            handle.truncate(1 << 30)
+        self.assert_refused(row, 'large')
+
+    def test_listed_structure(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        os.link(folder / 'model.safetensors', self.home / 'other')
+        self.assert_refused(row, 'hard link')
+        (self.home / 'other').unlink()
+        os.mkfifo(folder / 'pipe')
+        self.assertIn('pipe', self.list_fixture(folder, code=2))
+        (folder / 'pipe').unlink()
+        (folder / 'child').mkdir()
+        (folder / 'child/.git').touch()
+        self.assertIn('.git', self.list_fixture(folder, code=2))
+
+    def test_listed_store(self):
+        folder = self.listed_tree()
+        for root in ('.local/share', '.t3/userdata'):
+            live = self.home / root / 'live.db'
+            live.parent.mkdir(parents=True)
+            live.write_bytes(b'x' * 4096 + b'old')
+            (folder / 'backup/tagged.db').write_bytes(b'x' * 4096 + b'new')
+            row = self.listed_release(folder)
+            self.assert_refused(row, 'live.db')
+            live.write_bytes(b'y' * 4096 + b'old')
+            self.eligible(row)
+
+    def test_listed_busy(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(row, 'busy')
+        self.stub('lsof', 'exit 1')
+        def start():
+            self.processes.append((876, str(folder / 'program')))
+        result = self.apply_with([row], patches=[self.unused_hook(2, start)])
+        self.assertIn('876', result.stderr)
+        self.assertTrue(folder.is_dir())
+
+    def test_listed_final_races(self):
+        folder = self.listed_tree()
+        db = folder / 'backup/tagged.db'
+        for race in ('replace', 'proof', 'live', 'write'):
+            row = self.listed_release(folder)
+            def change():
+                if race == 'replace':
+                    db.rename(self.home / 'old')
+                    db.write_text('data')
+                elif race == 'proof':
+                    Path(row['list']).unlink()
+                    Path(row['list']).symlink_to(db)
+                elif race == 'live':
+                    self.put_tree(self.home, {'.local/share/store.db': db.read_bytes()})
+                else:
+                    db.write_text('edit')
+            result = self.apply_with([row], patches=[self.unused_hook(2, change)])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertTrue(db.is_file())
+            if race == 'proof':
+                Path(row['list']).unlink()
+            if race == 'live':
+                (self.home / '.local/share/store.db').unlink()
+
+    def test_listed_apply_drift(self):
+        folder = self.listed_tree()
+        row = self.listed_release(folder)
+        preview = self.eligible(row)
+        (folder / 'later').touch()
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertIn('later', result.stderr)
+        self.assertTrue(folder.exists())
+
+    def test_listed_clone(self):
+        row = self.review_clone()
+        self.put_tree(self.repo, {'.build.noindex/pytest/model.safetensors': 'model',
+                                  'loose.db': 'test', '.git/info/exclude': '.build.noindex/\n'})
+        row['listed'] = {}
+        hashes = []
+        for i, name in enumerate(('.build.noindex/pytest', 'loose.db')):
+            proof = self.listed_release(self.repo / name, name=f'list{i}')
+            row['listed'][name] = proof['list']
+            hashes.append(hashlib.sha256(Path(proof['list']).read_bytes()).hexdigest())
+        self.assert_refused(row, 'SHA-256')
+        row['authority'] = '"release ' + ' '.join(hashes) + '"'
+        self.eligible(row)
+        sibling = self.repo / '.build.noindex/other'
+        sibling.touch()
+        self.assert_refused(row, 'other')
+        sibling.unlink()
+        self.assertEqual(self.apply_with([row]).returncode, 0)
+        self.assertEqual(len(self.receipts()[-1]['list_sha256']), 2)
+
+    def test_listed_clone_tracked(self):
+        row = self.released_clone()
+        proof = self.listed_release(self.tracked)
+        row.update(listed={'file': proof['list']}, authority=proof['authority'])
+        self.assert_refused(row, 'tracked')
+        for wrong in ('../file', 'File', 'dir/../file', '.git/config'):
+            self.assert_refused(dict(row, listed={wrong: proof['list']}), 'list')
 
     def test_clone_manifest(self):
         entry = self.released_clone(manifest=False)
