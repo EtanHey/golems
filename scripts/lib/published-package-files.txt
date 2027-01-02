@@ -1,2 +1,4 @@
 # bun-types 1.3.11
 2d55c182181e491621504ad04f12249e5187783821eb3713301fed2b793082fd  bun-types/docs/runtime/secrets.mdx
+# bun-types 1.4.5
+b3b96a785c5137ea1cbfed956946e8f5a8c24c5d5d8af53fa48b8d6e1f5f6b60  bun-types/docs/runtime/secrets.mdx

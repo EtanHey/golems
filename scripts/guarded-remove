@@ -430,22 +430,28 @@ def published_files():
         data = read_regular(None, path, info, info.st_size, stable=True).decode('ascii')
     except (KeyError, OSError, Refused, UnicodeError):
         raise Refused(f'cannot read {PUBLISHED_LIST}') from None
-    files, packages, package = {}, set(), None
+    files, versions, package = {}, set(), None
+    section = set()
     for number, line in enumerate(data.split('\n'), 1):
         if not line:
             continue
         header = re.fullmatch(r'# ([a-z0-9][a-z0-9-]*) [0-9]+\.[0-9]+\.[0-9]+', line)
-        if header and header[1] not in packages:
+        if header and line not in versions:
+            if package and not section:
+                raise Refused(f'package without files in {PUBLISHED_LIST}')
+            section.clear()
             package = header[1]
-            packages.add(package)
+            versions.add(line)
             continue
         row = re.fullmatch(r'([0-9a-f]{64})  ([a-z0-9-]+(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+)', line)
-        if not row or row[2].partition('/')[0] != package or row[2] in files:
+        if (not row or row[2].partition('/')[0] != package or row[2] in section
+                or row[1] in files.get(row[2], ())):
             raise Refused(f'malformed or duplicate line {number} in {PUBLISHED_LIST}')
-        files[row[2]] = row[1]
+        section.add(row[2])
+        files.setdefault(row[2], set()).add(row[1])
     if not files:
         raise Refused(f'empty {PUBLISHED_LIST}')
-    if packages != {name.partition('/')[0] for name in files}:
+    if not section:
         raise Refused(f'package without files in {PUBLISHED_LIST}')
     return files
 
@@ -2233,7 +2239,7 @@ def scan_stream(fd, name, info, rel, kind, package_path=None, expected=None, pyt
         raise Refused(f'{kind}: cannot read file ({rel})') from None
     if expected is not None and package_hash.digest() != expected[1]:
         raise Refused(f'contains {expected[0]} ({rel}): bytes differ from RECORD')
-    if (hit and (package_path is None or package_hash.hexdigest() != published_files().get(package_path))
+    if (hit and (package_path is None or package_hash.hexdigest() not in published_files().get(package_path, ()))
             and not (python_example and python_example() == package_hash.digest())):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
@@ -2443,6 +2449,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                 if (scan == 'credentials' and name_rules == 'build-output'
                         and (clone_modules is not None or bound.target.name == 'node_modules')):
                     package_path = ('/node_modules/' + rel).rpartition('/node_modules/')[2]
+                elif (scan == 'credentials' and name_rules == 'cache' and '/'.join(names.base) == BUN_CACHE
+                      and re.fullmatch(r'bun-types@[0-9]+\.[0-9]+\.[0-9]+@@@[0-9]+/docs/runtime/secrets\.mdx', rel)):
+                    package_path = 'bun-types/docs/runtime/secrets.mdx'
                 names.scan(fd, name, info, rel, scan, package_path)
         if asset_release is not None and not stat.S_ISREG(mode):
             raise Refused(f'release-asset-copy: {rel} is not a regular file')
@@ -7182,7 +7191,7 @@ def listed_hit(data, pos=0, *, json_checked=False):
     return None
 
 
-def listed_git_header(head):
+def listed_git_header(head, size):
     if head.startswith((b'PACK\0\0\0\2', b'PACK\0\0\0\3', b'\xfftOc', b'MIDX')):
         return True
     if len(head) < 2 or head[0] & 0x0f != 8 or (head[0] << 8 | head[1]) % 31:
@@ -7195,7 +7204,7 @@ def listed_git_header(head):
     if re.match(rb'(blob|tree|commit|tag) [0-9]+\0', header):
         return True
     # Empty deflate blocks can delay even the first byte beyond the sample.
-    return not inflater.eof and (
+    return size > len(head) and not inflater.eof and (
         any(kind.startswith(header) for kind in (b'blob ', b'tree ', b'commit ', b'tag '))
         or re.fullmatch(rb'(blob|tree|commit|tag) [0-9]+', header) is not None)
 
@@ -7214,7 +7223,7 @@ def listed_file(fd, name, info, rel, scan):
                 links.update(chunk)
             if not first:
                 first = chunk[:65536]
-                if listed_git_header(first):
+                if listed_git_header(first, info.st_size):
                     raise Refused(f'listed: Git store file ({rel})')
             if scan:
                 data = tail + chunk

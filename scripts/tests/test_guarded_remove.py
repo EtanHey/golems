@@ -6504,15 +6504,50 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn('published-package-files.txt', result.stderr)
 
+    def test_places_short_deflate(self):
+        path = self.listed_tree() / 'tiny'
+        for data in (b'x\x9c', zlib.compress(b'blob 10')[:-4]):
+            path.write_bytes(data)
+            self.eligible(self.listed_release(path))
+        for data in (zlib.compress(b'blob 1\0x'), self.padded_object(zlib.compress(b'tree 0\0'))):
+            path.write_bytes(data)
+            self.assertIn('Git store', self.list_fixture(path, code=2))
+
+    def test_places_bun_page(self):
+        self.published_release()
+        page = 'docs/runtime/secrets.mdx'
+        versions = [('1.3.11', self.example), ('1.4.5', self.example + b'.')]
+        self.list_file.write_text(''.join(
+            f'# bun-types {version}\n{hashlib.sha256(data).hexdigest()}  bun-types/{page}\n'
+            for version, data in versions))
+        self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+        modules = self.js_checkout('bun')
+        cache = self.home / '.bun/install/cache'
+        for version, data in versions:
+            for base, root, kind in ((modules, 'bun-types', 'build-output'),
+                                     (cache, f'bun-types@{version}@@@1', 'cache')):
+                with self.subTest(kind=kind, version=version):
+                    row = self.entry(base, kind)
+                    package = self.put_tree(base / root, {'package.json': '{}', page: data})
+                    self.eligible(row)
+                    (package / page).write_bytes(data + b'!')
+                    self.assert_refused(row, 'PEM private key')
+                    (package / page).write_bytes(data)
+                    other = self.put_tree(base / ('bun-types2' if base == modules else 'bun-types2@1@@@1'),
+                                          {'package.json': '{}', page: data})
+                    self.assert_refused(row, 'PEM private key')
+                    (other / page).unlink()
+
     def test_clone_published_list(self):
         path = SCRIPT.parent / 'lib/published-package-files.txt'
         self.assertTrue(path.is_file())
         rows = path.read_text().splitlines()
-        self.assertEqual(len(rows), 2)
-        self.assertEqual(rows[0], '# bun-types 1.3.11')
-        self.assertRegex(rows[1], r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
+        self.assertEqual(rows[::2], ['# bun-types 1.3.11', '# bun-types 1.4.5'])
+        for line in rows[1::2]:
+            self.assertRegex(line, r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
         self.assertIn('lib/published-package-files.txt', self.module.INPUT_FILES)
-        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx': rows[1][:64]})
+        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx':
+                         {rows[1][:64], rows[3][:64]}})
 
     def publish_media(self, files):
         self.put_tree(self.repo, files)
