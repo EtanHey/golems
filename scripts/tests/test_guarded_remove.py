@@ -2483,7 +2483,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
 
     def test_store_copy_preview_and_remove_without_reading_members(self):
-        entry = self.store_copy('brainlayer-mask4')
+        entry = self.store_copy('brainlayer-mask6')
         marker = self.copy / 'fixture.key'
         marker.write_bytes(b'fixture only')
         (self.copy / 'link').symlink_to('nested/copy.db')
@@ -8782,6 +8782,16 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assert_refused(self.entry(self.home / rel), 'protected root')
         for path in real:
             self.assertTrue((path / 'pkg.js').exists())
+
+    def test_unpacked_backup_under_cache_name_is_protected(self):
+        target = self.build_output('.cache/cc-usage/2026-06-26/dist')
+        self.assert_refused(self.entry(target), 'protected root ~/.cache/cc-usage')
+        self.assert_refused(self.entry(self.home / '.cache/cc-usage'), 'protected root ~/.cache/cc-usage')
+
+    def test_unpacked_backup_other_case_is_protected_and_neighbour_is_not(self):
+        self.assert_refused(self.entry(self.home / '.cache/CC-Usage/dist'), 'protected root ~/.cache/cc-usage')
+        neighbour = self.build_output('.cache/cc-usage-viewer/dist')
+        self.assertEqual(self.verdicts(self.run_tool([self.entry(neighbour)])), ['ELIGIBLE'])
 
     def test_alias_spelling_of_an_ordinary_path_is_refused(self):
         target = self.build_output()
