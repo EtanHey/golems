@@ -26,9 +26,17 @@
 // evidence (an unreadable or over-cap candidate row, a load with no result yet)
 // fails OPEN with a ledger reason; nothing is decided silently.
 //
+// A T3 captain has no Skill tool and no file tools, so it can never load the skill.
+// The gate takes a thread for a possible captain when both variables of CAPTAIN_ENV
+// equal the string "false". That is a sign, not proof of identity: a lead whose owner
+// turned both off reads the same. Either way the only thing it opens is delegate_task, and only when
+// CAPTAIN_LINE stands in the dispatched task, so the rules travel with the work. A
+// captain that reaches the hook without both variables is denied as before.
+//
 // evaluate() returns { verdict, reason, scope, detail }:
 //   SKIP      - not a dispatch tool; the hook prints {}.
-//   ALLOW     - a load was found in the current context.
+//   ALLOW     - a load was found in the current context, or a possible captain's
+//               delegate_task carries CAPTAIN_LINE (scope "captain").
 //   DENY      - no load in the current context.
 //   FAIL_OPEN - the gate could not decide; allowed, and the hook writes a ledger line.
 
@@ -38,6 +46,12 @@ import path from "node:path";
 export const DISPATCH_TOOL = /^mcp__t3[-_]code__(?:delegate_task|t3_thread_launch|create_threads)$/;
 export const DENY_REASON =
   "Load /agent-routing first (Skill tool), then retry this dispatch. Required once per session and after every compaction.";
+export const CAPTAIN_TOOL = /^mcp__t3[-_]code__delegate_task$/;
+export const CAPTAIN_ENV = ["ENABLE_CLAUDEAI_MCP_SERVERS", "ENABLE_TOOL_SEARCH"];
+export const CAPTAIN_LINE =
+  "Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.";
+export const CAPTAIN_DENY_REASON =
+  `A captain has no Skill tool. Pick the worker and model by the routing rules in your own brief, add this exact line to the task, then retry: ${CAPTAIN_LINE}`;
 export const MAX_SCAN_BYTES = 32 * 1024 * 1024;
 export const MAX_SCAN_MS = 1500;
 const CHUNK_BYTES = 1024 * 1024;
@@ -302,9 +316,18 @@ export function evaluate(payload, opts = {}) {
   }
   if (result.status === "ambiguous") return { verdict: "FAIL_OPEN", reason: `ambiguous: ${result.reason}`, scope, detail: result };
   if (result.status === "loaded") return { verdict: "ALLOW", scope, detail: result };
+  const captain = !agentId && CAPTAIN_TOOL.test(payload.tool_name) && CAPTAIN_ENV.every((name) => (opts.env ?? process.env)[name] === "false");
+  if (captain) {
+    scope = "captain";
+    const task = payload.tool_input?.task;
+    if (typeof task === "string" && task.split(/\r?\n/).some((line) => line.trim() === CAPTAIN_LINE)) {
+      return { verdict: "ALLOW", scope, detail: result };
+    }
+  }
   const where = agentId ? "in this sub-agent's context" : "in this session";
   return {
     verdict: "DENY",
+    ...(captain ? { message: CAPTAIN_DENY_REASON } : {}),
     reason: result.compacted ? `no agent-routing load ${agentId ? `${where} ` : ""}since the last compaction` : `no agent-routing load ${where}`,
     scope,
     detail: result,
