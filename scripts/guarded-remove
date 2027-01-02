@@ -41,6 +41,7 @@ import socket
 import sqlite3
 import ssl
 import stat
+import struct
 import subprocess
 from subprocess import Popen
 import sys
@@ -7578,27 +7579,99 @@ def thin_macho(head, size, *, program):
             and int.from_bytes(head[20:24], order) <= size - header)
 
 
+LC_SEGMENT, LC_SEGMENT_64, LC_MAIN, LC_UNIXTHREAD = 0x1, 0x19, 0x80000028, 0x5
+MAX_MACH_COMMANDS, MAX_MACH_COMMAND_BYTES = 4096, 1 << 20
+
+
+def program_slice(fd, offset, length):
+    """For key_text only. Mach-O file offsets are relative to the beginning of this slice."""
+    head = os.pread(fd, min(32, length), offset)
+    if not thin_macho(head, length, program=True):
+        return False
+    order = '<' if head[:4] in MACH[:2] else '>'
+    wide = b'\xcf' in head[:4]
+    header = 32 if wide else 28
+    count, total = struct.unpack_from(order + 'II', head, 16)
+    if not (1 <= count <= MAX_MACH_COMMANDS and count * 8 <= total <= MAX_MACH_COMMAND_BYTES):
+        return False
+    commands = os.pread(fd, total, offset + header)
+    if len(commands) != total:
+        return False
+    pos = end = 0
+    text = entry = False
+    for _ in range(count):
+        if pos + 8 > total:
+            return False
+        cmd, size = struct.unpack_from(order + 'II', commands, pos)
+        if size < 8 or size % 4 or pos + size > total:
+            return False
+        if cmd in (LC_SEGMENT, LC_SEGMENT_64):
+            base, section = (72, 80) if wide else (56, 68)
+            if (cmd == LC_SEGMENT_64) != wide or size < base:
+                return False
+            sections, = struct.unpack_from(order + 'I', commands, pos + base - 8)
+            if base + sections * section != size:
+                return False
+            start, extent = struct.unpack_from(order + ('QQ' if wide else 'II'), commands,
+                                               pos + (40 if wide else 32))
+            if start + extent > length:
+                return False
+            if extent:
+                end = max(end, start + extent)
+            name = commands[pos + 8:pos + 24].rstrip(b'\0')
+            if name == b'__TEXT' and start == 0 and extent >= header + total:
+                text = True
+        elif cmd == LC_MAIN:
+            if size != 24 or struct.unpack_from(order + 'Q', commands, pos + 8)[0] >= length:
+                return False
+            entry = True
+        elif cmd == LC_UNIXTHREAD:
+            if size < 20:
+                return False
+            words, = struct.unpack_from(order + 'I', commands, pos + 12)
+            if not words or 16 + 4 * words > size:
+                return False
+            entry = True
+        pos += size
+    return text and entry and end == length and not any(commands[pos:])
+
+
 def listed_macho(head, size, *, program_fd=None):
-    """The key_text rule also requires MH_EXECUTE in each slice of a universal binary."""
+    """The accept rule checks headers. Only key_text checks the commands and file layout."""
     if head[:4] not in (MACH[2], b'\xca\xfe\xba\xbf'):
-        return thin_macho(head, size, program=program_fd is not None)
+        if program_fd is None:
+            return thin_macho(head, size, program=False)
+        return program_slice(program_fd, 0, size)
     width = 20 if head[:4] == MACH[2] else 32
     count = int.from_bytes(head[4:8], 'big')
     end = 8 + width * count
     if not count or end > len(head):
         return False
     n = 4 if width == 20 else 8
+    slices = []
     for i in range(16, end, width):
         offset = int.from_bytes(head[i:i+n], 'big')
         length = int.from_bytes(head[i+n:i+2*n], 'big')
         if offset < end or length < 28 or offset + length > size:
             return False
         if program_fd is not None:
-            # A universal table alone proves nothing about the slices beyond the first page.
-            header = os.pread(program_fd, min(length, 32), offset)
-            if not thin_macho(header, length, program=True):
+            slices.append((offset, length))
+    if program_fd is None:
+        return True
+    cursor = end
+    for offset, length in sorted(slices):
+        if offset < cursor:
+            return False
+        while cursor < offset:
+            chunk = min(SCAN_CHUNK, offset - cursor)
+            padding = os.pread(program_fd, chunk, cursor)
+            if len(padding) != chunk or padding.count(0) != chunk:
                 return False
-    return True
+            cursor += chunk
+        if not program_slice(program_fd, offset, length):
+            return False
+        cursor = offset + length
+    return cursor == size
 
 
 def check_disk_header(head, where):

@@ -16,6 +16,7 @@ import signal
 import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -7602,8 +7603,20 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
     def key_marker():
         return b'-' * 5 + b'BEGIN ' + b'PRIVATE' + b' KEY' + b'-' * 5 + b' invented fixture'
 
-    def key_program(self):
-        return bytes.fromhex('cffaedfe 0c000001 00000000 02000000') + bytes(16) + self.key_marker()
+    def key_program(self, payload=None):
+        """Little-endian arm64 executable with one __TEXT segment and an LC_MAIN entry."""
+        header = struct.pack('<8I', 0xfeedfacf, 0x0100000c, 0, 2, 2, 72 + 24, 0, 0)
+        entry = len(header) + 72 + 24
+        body = bytes.fromhex('00008052 c0035fd6') + (self.key_marker() if payload is None else payload)
+        size = entry + len(body)
+        segment = struct.pack('<II16s4Q4I', 0x19, 72, b'__TEXT', 0x100000000, size, 0, size, 5, 5, 0, 0)
+        return header + segment + struct.pack('<IIQQ', 0x80000028, 24, entry, 0) + body
+
+    @staticmethod
+    def key_universal(thin, *, gap=b'', offset=4096, copies=1):
+        table = struct.pack('>II', 0xcafebabe, copies)
+        table += struct.pack('>5I', 0x0100000c, 0, offset, len(thin), 12) * copies
+        return table.ljust(offset - len(gap), b'\0') + gap + thin
 
     def key_release(self, target, *names):
         row = self.listed_release(target)
@@ -7611,12 +7624,9 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                     authority=row['authority'].replace('release', 'release key text'))
 
     def test_key_text_programs(self):
-        thin = self.key_program()
-        fat = bytes.fromhex('cafebabe 00000001 0100000c 00000000 00001000')
-        fat += len(thin).to_bytes(4, 'big') + bytes.fromhex('0000000c')
         folder = self.put_tree(self.home / 'scratch', {
-            'bin/tool': thin + b'PuTTY-' + b'User-Key-File-' + b'2: fixture',
-            'universal': fat.ljust(4096, b'\0') + thin})
+            'bin/tool': self.key_program(self.key_marker() + b'PuTTY-' + b'User-Key-File-' + b'2: fixture'),
+            'universal': self.key_universal(self.key_program())})
         row = self.key_release(folder, 'bin/tool', 'universal')
         preview = self.eligible(row)
         expected = {'bin/tool': ['PuTTY private key', 'armored private key'], 'universal': ['armored private key']}
@@ -7635,6 +7645,67 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         output = preview.stdout + record + json.dumps(receipts)
         self.assertNotIn('invented fixture', output)
         self.assertNotIn(hashlib.sha256(self.key_marker()).hexdigest(), output)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS system program')
+    def test_key_text_system_program(self):
+        with open('/bin/ls', 'rb') as program:
+            fd = program.fileno()
+            self.assertTrue(self.module.listed_macho(program.read(65536), os.fstat(fd).st_size, program_fd=fd))
+
+    def assert_key_program_refused(self, data):
+        file = self.put_tree(self.home / 'scratch', {'tool': data}) / 'tool'
+        result = self.assert_refused(self.key_release(file), 'Mach-O')
+        self.assertNotIn('invented fixture', result.stdout + result.stderr + json.dumps(self.receipts()))
+
+    def test_key_text_bare_header(self):
+        header = self.key_program()[:16] + bytes(16)
+        block = self.key_marker().replace(b' invented', b'\ninvented')
+        block += b'\n' + b'-' * 5 + b'END ' + b'PRIVATE' + b' KEY' + b'-' * 5
+        self.assert_key_program_refused(header + block)
+
+    def test_key_text_after_segment(self):
+        self.assert_key_program_refused(self.key_program(b'') + self.key_marker())
+
+    def test_key_text_universal_gap(self):
+        self.assert_key_program_refused(self.key_universal(
+            self.key_program(b''), gap=self.key_marker(), offset=2 * self.module.SCAN_CHUNK))
+
+    def test_key_text_after_slice(self):
+        self.assert_key_program_refused(self.key_universal(self.key_program(b'')) + self.key_marker())
+
+    def test_key_text_overlapping_slices(self):
+        self.assert_key_program_refused(self.key_universal(self.key_program(), copies=2))
+
+    def test_key_text_no_entry_point(self):
+        program = self.key_program()
+        # Replace LC_MAIN with LC_UUID, another 24-byte command.
+        self.assert_key_program_refused(program[:104] + struct.pack('<I', 0x1b) + program[108:])
+
+    def test_key_text_segment_overrun(self):
+        program = self.key_program()
+        self.assert_key_program_refused(program[:80] + struct.pack('<Q', len(program) + 1) + program[88:])
+
+    def test_key_text_text_segment(self):
+        program = self.key_program()
+        with self.subTest(name='missing'):
+            self.assert_key_program_refused(program.replace(b'__TEXT', b'__DATA'))
+        with self.subTest(name='nonzero offset'):
+            self.assert_key_program_refused(program[:72] + struct.pack('<QQ', 1, len(program) - 1) + program[88:])
+
+    def test_key_text_command_limits(self):
+        program = self.key_program()
+        for count, size in ((100000, 800000), (2, 2 ** 21)):
+            with self.subTest(count=count), mock.patch.object(os, 'pread', wraps=os.pread) as read:
+                data = program[:16] + struct.pack('<II', count, size) + program[24:] + bytes(size)
+                self.assert_key_program_refused(data)
+                self.assertFalse(any(call.args[1] >= size for call in read.call_args_list))
+
+    def test_key_text_command_bounds(self):
+        program = self.key_program()
+        for name, offset, value in (('absurd count', 16, 0xffffffff), ('short segment', 36, 8),
+                                    ('overrun', 36, 128), ('misaligned', 36, 71), ('empty command', 108, 0)):
+            with self.subTest(name=name):
+                self.assert_key_program_refused(program[:offset] + struct.pack('<I', value) + program[offset + 4:])
 
     def test_key_text_disk(self):
         machine = self.home / '.local/state/terminal-mac-tmac-m4/machines/test'
@@ -7691,7 +7762,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 ('tool.txt', program, 'file type'),
                 ('tool.db', program, 'file type'),
                 ('tool.zip', program, 'file type'),
-                ('tool', program[:32], 'unnecessary key_text')):
+                ('tool', self.key_program(b''), 'unnecessary key_text')):
             with self.subTest(name=name):
                 file = self.put_tree(self.home / 'scratch', {name: data}) / name
                 self.assert_refused(self.key_release(file), reason)
@@ -7731,7 +7802,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         token = b' ghp_' + b'x' * 24
         for gap in (0, self.module.SCAN_CHUNK):
             with self.subTest(gap=gap):
-                data = self.key_program() + bytes(gap) + token
+                data = self.key_program(self.key_marker() + bytes(gap) + token)
                 folder = self.put_tree(self.home / 'scratch' / str(gap), {'tool': data})
                 row = self.key_release(folder, 'tool')
                 preview = self.eligible(row)
@@ -7744,7 +7815,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 
     def test_key_text_token_only(self):
         token = b' ghp_' + b'x' * 24
-        file = self.put_tree(self.home / 'scratch', {'tool': self.key_program()[:32] + token}) / 'tool'
+        file = self.put_tree(self.home / 'scratch', {'tool': self.key_program(token)}) / 'tool'
         result = self.apply_with([self.key_release(file)])
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(file.exists())
@@ -7753,7 +7824,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             self.assertNotIn(token.strip().decode(), json.dumps(receipt))
 
     def test_key_text_accept_overlap(self):
-        data = self.key_program()[:32] + b' ghp_' + b'x' * 24
+        data = self.key_program(b' ghp_' + b'x' * 24)
         folder = self.put_tree(self.home / 'scratch', {'tool': data})
         for target, rel in ((folder, 'tool'), (folder / 'tool', '.')):
             with self.subTest(rel=rel):
@@ -7767,13 +7838,13 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         file = self.put_tree(self.home / 'scratch', {'tool': self.key_program()}) / 'tool'
         row = self.key_release(file)
         preview = self.eligible(row)
-        file.write_bytes(self.key_program() + b'changed')
+        file.write_bytes(self.key_program(self.key_marker() + b'changed'))
         result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
         self.assertIn('changed since preview', result.stderr)
         self.assertTrue(file.exists())
 
     def test_key_text_class_drift(self):
-        data = self.key_program() + b' ghp_' + b'x' * 24
+        data = self.key_program(self.key_marker() + b' ghp_' + b'x' * 24)
         file = self.put_tree(self.home / 'scratch', {'tool': data}) / 'tool'
         row = self.key_release(file)
         original = self.module.load_preview

@@ -1151,8 +1151,13 @@ name each such file once in `key_text`. Use exact paths relative to the target f
 for a single file. The owner's quotation with the full list SHA-256 must say **key text**.
 
 Only a regular Mach-O program (thin or universal) or a disk at
-`~/.local/state/terminal-mac-tmac-m4/machines/<machine>/disk.img` qualifies. The disk
-must be at least 1 GiB and appear in `large` too. This example releases one test machine.
+`~/.local/state/terminal-mac-tmac-m4/machines/<machine>/disk.img` qualifies.
+The tool reads each slice's load commands to check for an entry point, `__TEXT`
+at offset zero and a final segment ending exactly at the slice boundary.
+It also rejects overlapping slices, nonzero padding and trailing bytes in universal
+files, but these structural checks cannot prove who made the program.
+
+The disk must be at least 1 GiB and appear in `large` too. This example releases one test machine.
 
 ```json
 {
