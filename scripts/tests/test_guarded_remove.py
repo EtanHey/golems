@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import resource
 import shutil
 import signal
 import socket
@@ -6760,33 +6761,108 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.assertIn(rel, self.list_fixture(folder / rel, code=2))
                 (folder / rel).unlink()
 
-    def test_repair2_borrower_after_preview(self):
+    def test_repair3_deep_borrower_search(self):
+        row = self.listed_release(self.listed_tree())
+        deep = self.home / 'Gits'
+        deep.mkdir()
+        for _ in range(400):
+            deep /= 'd'
+            deep.mkdir()
+        original = resource.getrlimit(resource.RLIMIT_NOFILE)
+        try:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (256, original[1]))
+            self.eligible(row)
+        finally:
+            resource.setrlimit(resource.RLIMIT_NOFILE, original)
+
+    def test_repair3_open_file_limits(self):
+        row = self.listed_release(self.listed_tree())
+        for soft, hard, expected in ((256, 512, 512), (256, resource.RLIM_INFINITY, 10240),
+                                     (256, 20000, 10240), (12000, 20000, None), (256, 256, None)):
+            with self.subTest(soft=soft, hard=hard), \
+                    mock.patch.object(resource, 'getrlimit', return_value=(soft, hard)), \
+                    mock.patch.object(resource, 'setrlimit', side_effect=ValueError) as change:
+                self.eligible(row)
+                if expected is None:
+                    change.assert_not_called()
+                else:
+                    change.assert_called_once_with(resource.RLIMIT_NOFILE, (expected, hard))
+
+    def test_repair3_borrower_after_preview(self):
         folder = self.listed_tree()
         store = folder / 'renamed'
         store.mkdir()
         row = self.listed_release(folder)
-        preview = self.eligible(row)
+        other = self.put_tree(folder.parent / 'other', {'out': 'data'})
+        rows = [self.listed_release(other, name='other.json'), row]
+        preview = self.run_tool(rows)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * 2, preview.stdout)
         self.put_tree(self.repo, {'.git/objects/info/alternates': str(store) + '\n'})
-        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
-        self.assertEqual(result.returncode, 1, result.stderr)
+        result = self.run_tool(rows, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn('borrows', result.stderr)
+        self.assertTrue(other.is_dir())
         self.assertTrue(store.is_dir())
         self.assert_refused(row, 'alternates')
         (self.repo / '.git/objects/info/alternates').unlink()
-        self.assertEqual(self.apply_with([row]).returncode, 0)
+        self.assertEqual(self.apply_with(rows).returncode, 0)
 
-    def test_repair2_shared_borrower_search(self):
+    def test_repair3_shared_borrower_search(self):
         folder = self.listed_tree()
         other = self.put_tree(folder.parent / 'other', {'out': 'data'})
-        rows = [self.listed_release(folder), self.listed_release(other, name='other.json')]
-        with mock.patch.object(self.module, 'scan_clone_borrowers', wraps=self.module.scan_clone_borrowers) as scan:
+        third = self.put_tree(folder.parent / 'third', {'out': 'data'})
+        rows = [self.listed_release(path, name=path.name + '.json') for path in (folder, other, third)]
+        with mock.patch.object(self.module, 'scan_clone_borrowers', wraps=self.module.scan_clone_borrowers) as scan, \
+                mock.patch.object(self.module, 'check_listed_store', wraps=self.module.check_listed_store) as shape:
             preview = self.run_tool(rows)
-            self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * 3, preview.stdout)
             self.assertEqual(scan.call_args_list, [mock.call(self.home, self.repo)])
             scan.reset_mock()
+            shape.reset_mock()
             result = self.run_tool(rows, '--apply', '--preview', self.preview_id(preview))
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(scan.call_count, 2)
+            self.assertEqual(scan.call_args_list, [mock.call(self.home, self.repo)])
+            checked = [call.args[3] for call in shape.call_args_list]
+            for row in rows:
+                self.assertEqual(checked.count(row['path']), 2)
+                self.assertFalse(Path(row['path']).exists())
+
+    def newer_shallow_keeper(self, *, gap):
+        row = self.review_clone(build=None)
+        parent = self.new_tip()
+        self.repo_git('push', str(self.remote), 'main')
+        # Advance only the fixture origin, then give the keeper just its newest tip.
+        remote = ('-C', str(self.remote))
+        for _ in range(2 if gap else 1):
+            tip = self.repo_git(*remote, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                                'commit-tree', 'main^{tree}', '-p', 'main', '-m', 'later').strip().decode()
+            self.repo_git(*remote, 'update-ref', 'refs/heads/main', tip)
+        self.repo_git('-C', str(self.peer), 'fetch', '--depth=1', str(self.remote), 'main:refs/heads/latest')
+        self.assertEqual((self.peer / '.git/shallow').read_text().strip(), tip)
+        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), parent)
+        missing = self.repo_git(*remote, 'rev-parse', 'main^').strip().decode()
+        self.assertEqual(missing == parent, not gap)
+        absent = [(self.repo, tip), (self.peer, missing)]
+        if gap:
+            absent.append((self.repo, missing))
+        for repo, oid in absent:
+            result = subprocess.run(['git', 'cat-file', '-e', oid], cwd=repo, env=self.fixture_git_env(),
+                                    capture_output=True)
+            self.assertEqual(result.returncode, 1)
+        return row
+
+    def test_repair3_newer_shallow_keeper(self):
+        row = self.newer_shallow_keeper(gap=False)
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual(self.receipts()[-1]['kept_in_keeper'], 0)
+        self.assertFalse((self.peer / '.git/objects/info/alternates').exists())
+
+    def test_repair3_missing_parent(self):
+        row = self.newer_shallow_keeper(gap=True)
+        self.assert_refused(row, 'complete Git history not proven')
+        self.assertTrue(self.tracked.exists())
 
     def shallow_trial(self):
         row = self.review_clone(build=None)
@@ -6854,7 +6930,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         # Simulate a proof that stops at the tip, independently of the shallow-file guard.
         walk = self.module.origin_objects
         with mock.patch.object(self.module, 'origin_objects',
-                               side_effect=lambda *args: walk(*args) - {parent.encode()}):
+                               side_effect=lambda *args, **kwargs: walk(*args, **kwargs) - {parent.encode()}):
             result = self.assert_refused(dict(row, reflog_only=1), 'not proven')
             self.assertIn(parent, result.stdout)
             self.assertNotIn('expected reflog_only', result.stdout)
@@ -6869,7 +6945,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         folder = self.listed_tree()
         value = 'x' * 8
         for key in ('client_secret', 'refresh_token', 'private_key', 'aws_secret_access_key'):
-            for data in (json.dumps([{'nested': {key: value}}]), f'{key.upper()} = "{value}"', f'{key}={value}'):
+            for data in (json.dumps([{'nested': {key: value}}]), f'{key.upper()} = "{value}"'):
                 with self.subTest(key=key, form=data[0]):
                     file = folder / 'sample.txt'
                     file.write_text(data.replace(value, '<example>'))
@@ -6877,6 +6953,48 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                     file.write_text(data)
                     result = self.assert_refused(self.listed_release(folder), file.name)
                     self.assertIn(key, result.stdout.lower())
+                    self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_repair3_login_code(self):
+        file = self.listed_tree() / 'sample.py'
+        expressions = ('refresh_token', 'creds.refresh_token', 'get_token()', 'data["refresh_token"]',
+                       'str | None', 'os.environ["refresh_token"]', 'process.env.X', '${VAR}',
+                       'a_very_long_variable_name', 'read_remote_token_v2()', 'a' * 18 + '1')
+        file.write_text('"refresh_token": creds.refresh_token,')
+        self.eligible(self.listed_release(file))
+        lines = ['"private_key": "private_key",',
+                 'client_secret = "<example>"', 'refresh_token = "1234567"']
+        for expr in expressions:
+            lines.extend((f'refresh_token = {expr}', f'refresh_token: {expr}', f'"refresh_token": {expr},'))
+        file.write_text('\n'.join(lines))
+        self.eligible(self.listed_release(file))
+        file.write_text(json.dumps({'refresh_token': 'refresh_token', 'client_secret': 12345678,
+                                    'private_key': None, 'aws_secret_access_key': '<example>'}))
+        self.eligible(self.listed_release(file))
+
+    def test_repair3_login_literals(self):
+        file = self.listed_tree() / 'sample.py'
+        value = 'a' * 8
+        for i, text in enumerate((f'refresh_token: "{value}"', f"'refresh_token': '{value}',",
+                                  f'"refresh_token": "{value}",', f'refresh_token = "{value}"',
+                                  f"refresh_token = '{value}'", f'{{"refresh_token": "{value}"}}')):
+            with self.subTest(form=i):
+                file.write_text(text.replace(value, 'refresh_token'))
+                self.eligible(self.listed_release(file))
+                file.write_text(text)
+                result = self.assert_refused(self.listed_release(file), 'refresh_token')
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_repair3_login_bare(self):
+        file = self.listed_tree() / 'sample.txt'
+        for key in ('client_secret', 'refresh_token', 'private_key', 'aws_secret_access_key'):
+            for sep, mark in (('=', '1'), (':', '/'), (':', '-')):
+                with self.subTest(key=key, sep=sep, mark=mark):
+                    value = 'a' * 10 + mark + 'b' * 9
+                    file.write_text(f'{key} {sep} {value[:-1]}')
+                    self.eligible(self.listed_release(file))
+                    file.write_text(f'{key} {sep} {value}')
+                    result = self.assert_refused(self.listed_release(file), key)
                     self.assertNotIn(value, result.stdout + result.stderr)
 
     def test_repair2_login_boundary(self):
