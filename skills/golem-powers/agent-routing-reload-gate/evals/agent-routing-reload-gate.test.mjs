@@ -66,7 +66,7 @@ function transcript(lines) {
   return file;
 }
 
-function runHook({ tool = "mcp__t3-code__delegate_task", transcriptPath, payload, stdin } = {}) {
+function runHook({ tool = "mcp__t3-code__delegate_task", transcriptPath, payload, stdin, env = {} } = {}) {
   const ledger = path.join(root, `${randomUUID()}.ledger.jsonl`);
   const body = stdin ?? JSON.stringify(payload ?? {
     session_id: SESSION, transcript_path: transcriptPath, cwd: "/repo", hook_event_name: "PreToolUse",
@@ -74,7 +74,7 @@ function runHook({ tool = "mcp__t3-code__delegate_task", transcriptPath, payload
   });
   const started = performance.now();
   const proc = existsSync(HOOK)
-    ? spawnSync(NODE, [HOOK], { input: body, encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH, HOME: root, AGENT_ROUTING_RELOAD_GATE_LEDGER: ledger } })
+    ? spawnSync(NODE, [HOOK], { input: body, encoding: "utf8", timeout: 10_000, env: { PATH: process.env.PATH, HOME: root, AGENT_ROUTING_RELOAD_GATE_LEDGER: ledger, ...env } })
     : { stdout: "{}", status: 0 }; // no hook registered: the ungated baseline
   const elapsedMs = performance.now() - started;
   const ledgerRows = existsSync(ledger) ? readFileSync(ledger, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -418,4 +418,41 @@ test("R2#4 an oversized command with leading whitespace is an over-cap candidate
   expectFailOpen(big, /^ambiguous: a candidate row is over the 512 KiB line cap/);
   const bigNewline = runHook({ transcriptPath: transcript([...preamble(), boundary(), userText(`\n${cmd}${"p".repeat(600 * 1024)}`)]) });
   expectFailOpen(bigNewline, /^ambiguous: a candidate row is over the 512 KiB line cap/);
+});
+
+// ---- T3 captains -------------------------------------------------------------
+const CAPTAIN = { ENABLE_CLAUDEAI_MCP_SERVERS: "false", ENABLE_TOOL_SEARCH: "false" };
+const CAPTAIN_LINE =
+  "Routing rules: read and follow ~/.golems/current/skills/golem-powers/agent-routing/SKILL.md before you choose a model or start another agent.";
+const afterCompaction = () => transcript([...preamble(), ...loaded(), boundary(), compactSummary()]);
+const withTask = (task, extra = {}) => ({
+  session_id: SESSION, transcript_path: afterCompaction(), tool_name: "mcp__t3-code__delegate_task", tool_input: { task }, ...extra,
+});
+
+test("a captain may start a worker after a compaction when the task carries the routing line", () => {
+  expectAllow(runHook({ env: CAPTAIN, payload: withTask(`Fix the header.\n${CAPTAIN_LINE}\nReport in the collab.`) }));
+  expectAllow(runHook({ env: CAPTAIN, payload: withTask(`Fix the header.\r\n  ${CAPTAIN_LINE}  `) }));
+});
+
+test("a captain without the exact line is told which line to add", () => {
+  for (const task of ["Fix the header.", `He said: "${CAPTAIN_LINE}"`, CAPTAIN_LINE.replace("golem-powers/", ""), undefined, [CAPTAIN_LINE]]) {
+    const r = runHook({ env: CAPTAIN, payload: withTask(task) });
+    expect(r.out.hookSpecificOutput?.permissionDecision).toBe("deny");
+    expect(r.out.hookSpecificOutput.permissionDecisionReason).toContain(CAPTAIN_LINE);
+    expect(r.ledgerRows[0]).toMatchObject({ decision: "deny", scope: "captain" });
+  }
+});
+
+test("the routing line opens delegate_task only, and nothing for a lead, one captain variable, or a sub-agent", () => {
+  const task = `Fix the header.\n${CAPTAIN_LINE}`;
+  for (const tool_name of ["mcp__t3-code__t3_thread_launch", "mcp__t3-code__create_threads"]) {
+    expectDeny(runHook({ env: CAPTAIN, payload: withTask(task, { tool_name }) }));
+  }
+  expectDeny(runHook({ payload: withTask(task) }));
+  for (const name of Object.keys(CAPTAIN)) {
+    expectDeny(runHook({ env: { [name]: "false" }, payload: withTask(task) }));
+    expectDeny(runHook({ env: { ...CAPTAIN, [name]: "true" }, payload: withTask(task) }));
+  }
+  const parent = transcript([...preamble(), { ...assistantText("x"), isSidechain: true, agentId: "child" }]);
+  expectDeny(runHook({ env: CAPTAIN, payload: withTask(task, { transcript_path: parent, agent_id: "child" }) }));
 });
