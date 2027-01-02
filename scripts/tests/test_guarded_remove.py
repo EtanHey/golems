@@ -6808,10 +6808,13 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertFalse(folder.exists())
 
     def test_repair5_linked_stores(self):
+        self.check_linked_stores(('fanout', 'files', 'pack', 'objects', 'inbound'))
+
+    def check_linked_stores(self, cases):
         root = self.listed_tree()
-        for case in ('fanout', 'files', 'pack', 'objects', 'inbound'):
+        for case in cases:
             with self.subTest(case=case):
-                folder = root / case
+                folder = root / f'case-{case}'
                 folder.mkdir()
                 live = self.home / 'scratch-work' / case
                 self.fixture_git('init', '-q', '--template=', live)
@@ -6836,9 +6839,12 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                         (store / 'pack').symlink_to('p')
                 else:
                     objects.rename(store)
-                    if case == 'files':
+                    if case in ('files', 'padded'):
                         (store / 'blobs').mkdir()
                         for i, path in enumerate(sorted(store.glob('??/*'))):
+                            if case == 'padded':
+                                path.chmod(0o600)
+                                path.write_bytes(self.padded_object(path.read_bytes()))
                             path.rename(store / 'blobs' / f'b{i}')
                             path.symlink_to(f'../blobs/b{i}')
                     else:
@@ -6852,6 +6858,31 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                 self.check_renamed_store(folder)
                 self.assertEqual(set(folder.rglob('*')), before)
                 self.fixture_git('-C', live, 'cat-file', '-e', 'HEAD^{commit}')
+
+    @staticmethod
+    def padded_object(data):
+        # Empty non-final stored blocks after the zlib header delay all output past 64 KiB.
+        return data[:2] + b'\x00\x00\x00\xff\xff' * 13200 + data[2:]
+
+    def test_repair6_linked_stores(self):
+        self.check_linked_stores(('padded',))
+
+    def test_repair6_single_file(self):
+        path = self.listed_tree() / 'data.bin'
+        data = self.padded_object(zlib.compress(b'blob 1\0x'))
+        path.write_bytes(data)
+        self.check_renamed_store(path)
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_repair6_twins(self):
+        folder = self.listed_tree()
+        (folder / 'short').write_bytes(zlib.compress(b'bl'))
+        large = zlib.compress(b'ordinary text' * 6000, level=0)
+        self.assertGreater(len(large), 65536)
+        (folder / 'large').write_bytes(large)
+        result = self.apply_with([self.listed_release(folder)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(folder.exists())
 
     def test_repair5_single_files(self):
         path = self.listed_tree() / 'data.bin'
