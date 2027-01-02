@@ -103,6 +103,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `old-keg` | One unused older Homebrew release with a newer rollback version still installed. [Old kegs](#old-kegs) |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
+| `review-clone` | A [finished review clone](#review-clone) in an ignored build folder or directly under `~/.t3/worktrees/<repo>/`. Name the checkout that stays and any bundles that preserve local history. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `store-work-copy` | One [listed database rehearsal folder](#store-work-copy) in Library/Caches or a checkout's .build.noindex, with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -853,13 +854,17 @@ who wrote it and that it releases this clone.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from
-  the borrowing object directory. The walk skips folders that disappear. Other read errors
-  and unresolved alternates refuse. Each row walks both roots once in preview and once just
-  before removal, after the final GitHub lookup and before the final open-file check.
-  Time grows with the number of folders, even for a small clone. It skips
-  `node_modules`, `.build*` and everything in `.git` except the object store check and
-  `modules` and `worktrees`. It does not descend through symlinked folders,
-  search other roots or inspect object paths supplied to other processes in their environment.
+  the borrowing object directory. It simplifies `..` before checking whether the path exists.
+  Preview and receipt count missing destinations as `dangling_alternates`. The walk skips
+  folders that disappear. Other read errors refuse and name the file or folder.
+  One search took about 2½ minutes on a Mac with two million folders.
+  Preview shares one search across rows with the same main checkout. Apply searches again
+  for each clone after the final GitHub lookup and before the final open-file check.
+  It searches `.build` and `.build.noindex` at any depth under the main checkout and
+  `~/.t3/worktrees`. Build folders of other checkouts in `Gits` are not searched.
+  It skips `node_modules` and other `.build*` names. Inside `.git` it checks only the
+  object store, `modules` and `worktrees`. It never follows folder links on the walk,
+  searches other roots or inspects object paths supplied to other processes in their environment.
 - **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
   for the checked origin, public or private. Sign in to `gh` with access to that repository.
   An origin with no branches, a rename, a changed or missing page, or a failed or unreadable
@@ -926,6 +931,35 @@ Apply removes files in place through the same checked directory descriptors as t
 directory kinds. It needs no space for a second copy. If removal stops partway, the error
 and receipt name the original path. What remains stays there, including any surviving Git
 metadata. Files already removed are gone. Keep writers stopped throughout.
+
+## `review-clone`
+
+Name the clone itself and the main checkout you keep. Quote the owner's written release.
+
+```json
+[{
+  "kind": "review-clone",
+  "path": "/Users/<you>/Gits/sample/.build.noindex/run/finished",
+  "kept": "/Users/<you>/Gits/sample",
+  "bundles": ["/Users/<you>/archives/trial-merge.bundle"],
+  "reason": "Review finished and the test merge is saved",
+  "authority": "Example decision: \"Release the finished review clone.\""
+}]
+```
+
+Use either `~/.t3/worktrees/<repo>/<name>` or a clone below the keeper's top-level ignored
+`.build.noindex` or `.build`. In a build folder, the keeper must be the nearest checkout.
+No enclosing checkout may track the clone. Both the clone and `Gits/<repo>` need real `.git`
+directories. The clone's origin can be the keeper's GitHub repository, the keeper's absolute
+path, or absent. It may borrow objects only from the keeper.
+
+The [released-clone](#released-clone) checks apply, including `saved_to`, `release_tags` and the
+exact `reflog_only` count. The live listing comes from the keeper's GitHub origin. For local
+commits such as a test merge, supply [verified bundles](#retired-checkout) outside every target.
+Omit `bundles` when none are needed. An ignored symlink with a build-output name such as `.venv`
+is unlinked without following it, even if its destination is missing. The receipt names these
+links in `unlinked_links`. Preview and receipt count unpublished commits held in the borrowed
+store that no ref or reflog in either checkout reaches (`unreferenced_in_keeper`). Git may prune them.
 
 ## `worktree-scratch`
 
@@ -1658,13 +1692,13 @@ refusals below still apply.
   compared case-folded and NFC.
   Exceptions under `~/.t3` include eligible [worktree scratch](#worktree-scratch),
   [`.next` builds](#node_modules-and-next-must-be-regenerable) and
-  [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.
+  [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`, plus a [review clone](#review-clone) at that exact root.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
-  inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);
+  inside (only `retired-checkout`, `released-clone` and `review-clone` permit their own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- For released clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases, source copies and old kegs,
+- For released clones, review clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases, source copies and old kegs,
   a command line naming the folder counts as running. Both spellings of a path count.
   A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.
@@ -1824,7 +1858,7 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout`, `released-clone` (except names judged by place inside its proven ignored
+`retired-checkout`, `released-clone` and `review-clone` (except names judged by place inside its proven ignored
 `node_modules`) and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and

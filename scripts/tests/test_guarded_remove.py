@@ -4979,6 +4979,382 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 ''')
         return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
 
+    def review_clone(self, *, build='.build.noindex', saved=False, reference=False):
+        entry = self.saved_clone() if saved else self.released_clone()
+        self.exclude = self.peer / '.git/info/exclude'
+        self.exclude.parent.mkdir(exist_ok=True)
+        if build:
+            self.exclude.write_text(f'/{build}/\n')
+            target = self.peer / build / 'run/finished'
+            args = ('--reference', str(self.peer), '--no-local') if reference else ('--shared',)
+            self.repo_git('clone', '--template=', *args, str(self.peer), str(target))
+            self.repo = target
+            self.repo_git('config', 'user.name', 'Fixture')
+            self.repo_git('config', 'user.email', 'fixture@example.org')
+        else:
+            target = self.home / '.t3/worktrees/sample/finished'
+            target.parent.mkdir(parents=True)
+            self.repo = self.repo.rename(target)
+            self.repo_git('remote', 'remove', 'origin')
+        self.tracked = target / 'file'
+        self.alternate = target / '.git/objects/info/alternates'
+        return dict(entry, path=str(target), kind='review-clone', kept=str(self.peer))
+
+    def test_review_clone_shared(self):
+        entry = self.review_clone()
+        # An unrelated unpublished commit in the lending store does not belong to the clone.
+        self.repo_git('-C', str(self.peer), '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                      'commit', '--allow-empty', '-m', 'keeper only')
+        self.put_tree(self.repo, {'dist/output': 'generated'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual((self.peer / 'file').read_text(), 'first\n')
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
+        for row in self.receipts():
+            self.assertEqual(row['authority_checked'], 'quotation-present')
+            self.assertEqual(row['origin'], self.origin)
+            self.assertEqual(row['kept'], str(self.peer))
+            self.assertEqual(row['head'], self.tip)
+            self.assertEqual(row.get('unreferenced_in_keeper'), 0)
+
+    def test_review_clone_reference_saved(self):
+        entry = self.review_clone(build='.build', reference=True, saved=True)
+        files = {'file': 'edit', 'logs/note': 'keep'}
+        self.put_tree(self.repo, files)
+        self.put_tree(self.saved, dict(files, file='different'))
+        self.assert_refused(entry, 'saved copy differs (file)')
+        self.put_tree(self.saved, files)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipts()[-1]['saved_files'], sorted(files))
+        self.assertEqual((self.saved / 'file').read_text(), 'edit')
+
+    def test_review_clone_t3_link(self):
+        entry = self.review_clone(build=None)
+        outside = self.home / 'tools'
+        self.put_tree(outside, {'keep': 'external'})
+        link = self.repo / '.venv'
+        link.symlink_to(outside)
+        self.assert_refused(entry, 'untracked or changed file (.venv)')
+        (self.repo / '.git/info').mkdir(exist_ok=True)
+        (self.repo / '.git/info/exclude').write_text('.venv\nother\nvenv\n')
+        other = self.repo / 'other'
+        other.symlink_to(outside)
+        self.assert_refused(entry, 'unknown ignored path (other)')
+        other.unlink()
+        (self.repo / 'venv').symlink_to(self.home / 'absent')
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual((outside / 'keep').read_text(), 'external')
+        self.assertEqual(self.receipts()[-1].get('unlinked_links'), ['.venv', 'venv'])
+
+    def test_review_clone_place(self):
+        entry = self.review_clone()
+        self.assert_refused(dict(entry, authority='finished'), 'quote the owner')
+        self.assert_refused(dict(entry, path=str(self.home / 'Gits/sample-worktrees/finished')), 'below')
+        for rel in ('.t3/worktrees/sample', '.t3/worktrees/other/finished', '.t3/worktrees/sample/run/finished',
+                    '.t3/worktrees/sample/run/.build/finished', '.ssh/.build/run/finished'):
+            self.assert_refused(dict(entry, path=str(self.home / rel)), 'protected root')
+        self.exclude.write_text('/.build.noindex/run/\n')
+        self.assert_refused(entry, 'ignore')
+        self.exclude.write_text('/.build.noindex/\n')
+        self.repo_git('init', '--template=', str(self.repo.parent))
+        self.assert_refused(entry, 'below')
+
+    def test_review_clone_tracked_by_parent(self):
+        entry = self.review_clone()
+        rel = self.repo.relative_to(self.peer).as_posix()
+        self.repo_git('-C', str(self.peer), 'update-index', '--add', '--cacheinfo', f'160000,{self.tip},{rel}')
+        self.assert_refused(entry, 'tracks content')
+
+    def test_review_clone_git_directory(self):
+        entry = self.review_clone(build=None)
+        meta = self.repo / '.git'
+        actual = meta.rename(self.base / 'metadata')
+        meta.write_text(f'gitdir: {actual}\n')
+        self.assert_refused(entry, '.git must be a directory')
+        meta.unlink()
+        actual.rename(meta)
+        (meta / 'HEAD').rename(self.base / 'head')
+        self.assert_refused(entry, 'git rev-parse')
+
+    def test_review_clone_keeper(self):
+        entry = self.review_clone(build=None)
+        self.assert_refused(dict(entry, kept=str(self.repo)), 'Gits/<repo>')
+        self.assert_refused(dict(entry, kept=str(self.peer / 'nested')), 'Gits/<repo>')
+        self.repo_git('-C', str(self.peer), 'config', '--add', 'remote.origin.url', self.origin)
+        self.assert_refused(entry, 'one origin URL')
+        self.repo_git('-C', str(self.peer), 'config', '--replace-all', 'remote.origin.url', str(self.remote))
+        self.assert_refused(entry, 'invalid raw GitHub remote')
+
+    def test_review_clone_origin(self):
+        entry = self.review_clone()
+        for url in ('https://github.com/Another/sample.git', str(self.home / 'other/sample'), 'file:///sample'):
+            self.repo_git('remote', 'set-url', 'origin', url)
+            self.assert_refused(entry, 'origin')
+        self.repo_git('remote', 'set-url', 'origin', 'ssh://git@github.com/fixture/SAMPLE.git')
+        self.eligible(entry)
+        self.repo_git('config', '--add', 'remote.origin.url', self.origin)
+        self.assert_refused(entry, 'one origin URL')
+
+    def test_review_clone_other_origin_push(self):
+        entry = self.review_clone()
+        self.repo_git('config', 'remote.origin.pushurl', 'git@github.com:Another/sample.git')
+        self.assert_refused(entry, 'origin')
+
+    def test_review_clone_keeper_only_head(self):
+        entry = self.review_clone()
+        # The clone can see this commit via the alternate, but the server cannot.
+        self.repo_git('-C', str(self.peer), '-c', 'user.name=Fixture', '-c', 'user.email=f@example.org',
+                      'commit', '--allow-empty', '-m', 'trial')
+        oid = self.repo_git('-C', str(self.peer), 'rev-parse', 'HEAD').decode().strip()
+        self.repo_git('checkout', '--detach', oid)
+        self.assert_refused(dict(entry, reflog_only=1), 'HEAD is not proven')
+
+    def test_review_clone_invalid_target(self):
+        entry = self.review_clone(build=None)
+        build = self.peer / 'dist'
+        build.mkdir()
+        bundle = str(build / 'history.bundle')
+        self.repo_git('bundle', 'create', bundle, '--all')
+        entry.update(bundles=[bundle])
+        for path in (self.peer, self.peer.parent, build):
+            other = self.entry(path, 'cache', unknown=True)
+            result = self.run_tool([entry, other])
+            self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+            self.assertIn('manifest target', result.stdout)
+
+    def test_review_clone_final_keeper(self):
+        entry = self.review_clone(build=None)
+
+        def change_origin():
+            self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'git@github.com:Other/sample.git')
+
+        result = self.apply_with([entry], patches=[self.unused_hook(3, change_origin)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('different origin', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_review_clone_unreadable_metadata(self):
+        entry = self.review_clone()
+        original = self.module.check_checkout_config
+
+        def unreadable(repo, **kwargs):
+            if repo == self.repo:
+                raise PermissionError('unreadable clone config')
+            return original(repo, **kwargs)
+
+        with mock.patch.object(self.module, 'check_checkout_config', unreadable):
+            self.assert_refused(entry, 'PermissionError')
+
+    def test_review_clone_alternates(self):
+        entry = self.review_clone()
+        for line in (str(self.remote / 'objects'), '"unresolved"', str(self.peer / '.git')):
+            self.alternate.write_text(f'{self.peer}/.git/objects\n{line}\n')
+            self.assert_refused(entry, 'alternate')
+        self.alternate.write_text(os.path.relpath(self.peer / '.git/objects', self.alternate.parent.parent) + '\n')
+        self.eligible(entry)
+        (self.peer / '.git/objects/info/alternates').write_text(str(self.remote / 'objects') + '\n')
+        self.assert_refused(entry, 'alternate')
+
+    def test_review_clone_borrower(self):
+        entry = self.review_clone(build=None)
+        other = self.peer / '.build.noindex/run/borrower'
+        self.repo_git('clone', '--shared', '.', str(other))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_review_clone_nested_build_borrower(self):
+        entry = self.review_clone()
+        host = self.repo.parent / 'host'
+        self.repo_git('clone', str(self.peer), str(host))
+        self.repo_git('clone', '--shared', '.', str(host / '.build/deep'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def t3_build_borrower(self):
+        worktree = self.home / '.t3/worktrees/sample/w1'
+        self.repo_git('-C', str(self.peer), 'worktree', 'add', '--detach', str(worktree))
+        self.repo_git('clone', '--shared', '.', str(worktree / '.build.noindex/borrower'))
+
+    def test_review_clone_t3_build_borrower(self):
+        entry = self.review_clone()
+        self.t3_build_borrower()
+        self.assert_refused(entry, 'borrows this clone')
+
+    def check_other_enclosing_clone(self, host):
+        entry = self.review_clone()
+        self.repo_git('clone', str(self.peer), str(host))
+        (host / '.git/info/exclude').write_text('/.build.noindex/\n')
+        run = host / '.build.noindex/run'
+        run.mkdir(parents=True)
+        self.repo = self.repo.rename(run / 'finished')
+        self.repo_git('clone', '--shared', '.', str(run / 'borrower'))
+        self.assert_refused(dict(entry, path=str(self.repo)), 'nearest checkout must be the keeper')
+
+    def test_review_clone_other_checkout(self):
+        self.check_other_enclosing_clone(self.home / 'Gits/other')
+
+    def test_review_clone_outside_gits(self):
+        self.check_other_enclosing_clone(self.home / 'Projects/other')
+
+    def test_review_clone_inside_another_clone(self):
+        self.check_other_enclosing_clone(self.home / 'Gits/sample/.build.noindex/run/outer')
+
+    def test_review_clone_final_borrower(self):
+        entry = self.review_clone()
+        lookup = self.module.origin_refs
+
+        def add_borrower(slug):
+            refs = lookup(slug)
+            if self.receipts()[-1]['verdict'] == 'STARTED':
+                self.put_tree(self.repo.parent, {'other/.git/objects/info/alternates': str(self.repo / '.git/objects')})
+            return refs
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'origin_refs', add_borrower)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('borrows this clone', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_review_clone_reflog(self):
+        entry = self.review_clone()
+        self.new_tip()
+        self.repo_git('reset', '--hard', self.tip)
+        self.assert_refused(entry, '1 reflog-only')
+        self.assert_refused(dict(entry, reflog_only=2), 'expected reflog_only=1')
+        self.eligible(dict(entry, reflog_only=1))
+        self.repo_git('reflog', 'expire', '--expire=all', '--all')
+        self.assert_refused(entry, 'outside the reflogs')
+
+    def test_review_clone_reflog_in_keeper(self):
+        entry = self.review_clone()
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.repo_git('reset', '--hard', self.tip)
+        self.assert_refused(entry, 'expected reflog_only=1')
+        self.eligible(dict(entry, reflog_only=1))
+
+    def test_review_clone_unreferenced_in_keeper(self):
+        entry = self.review_clone()
+        self.new_tip()
+        self.repo_git('-C', str(self.peer), 'fetch', str(self.repo), 'HEAD:refs/heads/trial')
+        self.repo_git('-C', str(self.peer), 'update-ref', '-d', 'refs/heads/trial')
+        self.repo_git('reset', '--hard', self.tip)
+        self.repo_git('reflog', 'expire', '--expire=all', '--all')
+        preview = self.eligible(entry)
+        self.assertIn('unreferenced_in_keeper=1', preview.stdout)
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for row in self.receipts():
+            self.assertEqual(row['unreferenced_in_keeper'], 1)
+
+    def test_review_clone_stash(self):
+        entry = self.review_clone()
+        for text in ('older', 'newer'):
+            self.tracked.write_text(text)
+            self.repo_git('stash', 'push')
+        self.assert_refused(entry, 'refs/stash is not proven')
+        self.repo_git('push', str(self.remote), 'refs/stash:refs/heads/saved')
+        self.assert_refused(dict(entry, reflog_only=2), 'stash@{1} is not proven')
+
+    def test_review_clone_merge_bundle(self):
+        entry = self.review_clone()
+        self.repo_git('checkout', '-b', 'topic')
+        self.new_tip()
+        self.repo_git('checkout', 'main')
+        self.repo_git('merge', '--no-ff', '-m', 'trial', 'topic')
+        self.assert_refused(dict(entry, reflog_only=2), 'not proven')
+        partial, full = (str(self.home / name) for name in ('topic.bundle', 'all.bundle'))
+        self.repo_git('bundle', 'create', partial, 'topic')
+        self.assert_refused(dict(entry, bundles=[partial]), 'not proven')
+        self.repo_git('bundle', 'create', full, '--all')
+        entry.update(bundles=[full])
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipts()[-1]['bundles'], [full])
+        self.assertTrue(Path(full).is_file())
+
+    def test_review_clone_bundle_checks(self):
+        entry = self.review_clone(build=None)
+        self.assert_refused(dict(entry, bundles=['relative']), 'absolute')
+        invalid = self.home / 'invalid.bundle'
+        invalid.write_bytes(b'invalid')
+        self.assert_refused(dict(entry, bundles=[str(invalid)]), 'bundle verify')
+        self.repo_git('checkout', '--detach')
+        self.new_tip()
+        self.assert_refused(entry, 'HEAD is not proven')
+        bundle = str(self.home / 'saved.bundle')
+        self.repo_git('bundle', 'create', bundle, 'HEAD')
+        entry.update(bundles=[bundle])
+        self.stub('gh', 'exit 1')
+        self.assert_refused(entry, 'No answer from GitHub')
+
+    def test_review_clone_proof_conflicts(self):
+        entry = self.review_clone(build=None)
+        build = self.peer / 'dist'
+        build.mkdir()
+        bundle = str(build / 'history.bundle')
+        self.repo_git('bundle', 'create', bundle, '--all')
+        for path, proof in ((build, 'archive'), (self.peer, 'kept')):
+            row = dict(entry, bundles=[bundle]) if path == build else entry
+            other = self.entry(build) if path == build else self.entry(
+                path, 'release-asset-copy', release={'repo': 'Fixture/sample', 'tag': 'v1'})
+            result = self.run_tool([row, other])
+            self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+            self.assertIn('manifest conflict', result.stdout)
+            self.assertIn(proof, result.stdout)
+
+    def test_review_clone_final_bundle(self):
+        entry = self.review_clone()
+        self.new_tip()
+        bundle = self.home / 'history.bundle'
+        self.repo_git('bundle', 'create', str(bundle), '--all')
+        entry.update(bundles=[str(bundle)])
+        result = self.apply_with([entry], patches=[self.unused_hook(3, bundle.unlink)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_review_clone_files(self):
+        entry = self.review_clone()
+        for rel, reason in [('new', 'untracked or changed'), ('dist/state.db', 'state.db'),
+                            ('notes/only', 'unknown ignored')]:
+            self.put_tree(self.repo, {rel: 'loose'})
+            self.assert_refused(entry, reason)
+            (self.repo / rel).unlink()
+        (self.repo / 'notes').rmdir()
+        self.tracked.write_text('edit')
+        self.assert_refused(entry, 'untracked or changed file (file)')
+        self.repo_git('add', 'file')
+        self.assert_refused(entry, 'staged changes')
+
+    def test_review_clone_preview_change(self):
+        entry = self.review_clone()
+        preview = self.preview_id(self.eligible(entry))
+        self.tracked.write_text('changed after preview')
+        result = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('file (file)', result.stderr)
+        self.assertEqual(self.tracked.read_text(), 'changed after preview')
+
+    def test_review_clone_final_place(self):
+        entry = self.review_clone()
+        result = self.apply_with([entry], patches=[self.unused_hook(3, lambda: self.exclude.write_text(''))])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('ignore', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_review_clone_busy_and_warning(self):
+        entry = self.review_clone()
+        preview = self.preview_id(self.eligible(entry))
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(self.receipts()[-1], mode='apply', verdict='STARTED'))
+        self.processes.append((7, str(self.tracked)))
+        result = self.assert_refused(entry, 'process 7 runs')
+        self.assertIn(f'unfinished removal from preview {preview}', result.stdout)
+        self.processes.pop()
+        self.stub('lsof', 'echo busy; exit 0')
+        self.assert_refused(entry, 'busy: a process')
+
     def test_clone_interrupted_receipt(self):
         entry = self.released_clone()
         preview = self.preview_id(self.run_tool([entry]))
@@ -5332,6 +5708,137 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         alternate.write_text(os.path.relpath(self.repo / '.git/objects', alternate.parent.parent) + '\n')
         self.assert_refused(entry, 'borrows')
 
+    def borrower_file(self, lines):
+        other = self.peer / 'project/.build/checkouts/other'
+        self.repo_git('clone', '--shared', '.', str(other))
+        alternate = other / '.git/objects/info/alternates'
+        alternate.write_text('\n'.join(lines) + '\n')
+        return alternate
+
+    def test_clone_borrower_dead_nested(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['../gone', '# ignored', '', 'missing'])
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        self.assertIn('dangling_alternates=2', preview.stdout)
+        alternate.write_text('../gone\n')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([r.get('dangling_alternates') for r in self.receipts()], [2, 2, 1])
+
+    def deep_borrower_folder(self, borrower=False):
+        root = self.peer / '.build.noindex'
+        root.mkdir(exist_ok=True)
+        fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            name = 'x' * 200
+            for _ in range(8):
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            if borrower:
+                other = self.base / 'other'
+                self.repo_git('clone', '--shared', '.', str(other))
+                os.rename(other, 'other', dst_dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    def test_clone_borrower_long_empty(self):
+        entry = self.review_clone()
+        self.deep_borrower_folder()
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+
+    def test_clone_borrower_long_live(self):
+        entry = self.review_clone()
+        self.deep_borrower_folder(borrower=True)
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_mixed_lines(self):
+        entry = self.review_clone()
+        self.borrower_file(['missing', str(self.repo / '.git/objects')])
+        result = self.assert_refused(entry, 'borrows this clone')
+        self.assertIn('dangling_alternates=1', result.stdout)
+        self.assertEqual(self.receipts()[-1].get('dangling_alternates'), 1)
+
+    def test_clone_borrower_normalize_first(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file([])
+        relative = os.path.relpath(self.repo / '.git/objects', alternate.parent.parent)
+        alternate.write_text('missing/../' + relative + '\n')
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_denied(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['blocked'])
+        blocked = alternate.parent.parent / 'blocked'
+        blocked.mkdir()
+        blocked.chmod(0)
+        self.addCleanup(blocked.chmod, 0o700)
+        self.assert_refused(entry, str(alternate))
+
+    def test_clone_borrower_loop(self):
+        entry = self.review_clone()
+        alternate = self.borrower_file(['loop'])
+        (alternate.parent.parent / 'loop').symlink_to('loop')
+        self.assert_refused(entry, str(alternate))
+
+    def test_clone_borrower_ordinary_objects(self):
+        entry = self.review_clone()
+        self.repo_git('clone', '--shared', '.', str(self.peer / 'objects/ab/other'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_bare_fanout(self):
+        entry = self.review_clone()
+        bare = self.peer / 'mirror.git'
+        self.repo_git('clone', '--bare', '--no-local', '.', str(bare))
+        for name in ('ab', 'pack', 'info'):
+            self.put_tree(bare / 'objects' / name, {'objects/info/alternates': '"unresolved"'})
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout)
+        self.put_tree(bare, {'objects/info/alternates': str(self.repo / '.git/objects')})
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_borrower_shared_search(self):
+        entries, left, right = self.clone_pair()
+        right.write_bytes(left.read_bytes())
+        marker = self.peer / 'probe'
+        marker.mkdir()
+        scan, visits = os.scandir, []
+
+        def count(path):
+            if os.path.samefile(path, marker):
+                visits.append(left.exists())
+            return scan(path)
+
+        with mock.patch.object(os, 'scandir', count):
+            preview = self.run_tool(entries)
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
+            self.assertEqual(len(visits), 1)
+            visits.clear()
+            result = self.run_tool(entries, '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(visits, [True, False])
+
+    def test_clone_borrower_second_row(self):
+        entries, left, right = self.clone_pair()
+        right.write_bytes(left.read_bytes())
+        self.borrower_file([str(Path(entries[1]['path']) / '.git/objects')])
+        result = self.run_tool(entries)
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE', 'REFUSED'], result.stdout)
+        self.assertIn('borrows this clone', result.stdout)
+
+    def test_clone_main_build_borrower(self):
+        entry = self.released_clone()
+        self.repo_git('clone', '--shared', '.', str(self.peer / 'sub/.build/borrower'))
+        self.assert_refused(entry, 'borrows this clone')
+
+    def test_clone_t3_build_borrower(self):
+        entry = self.released_clone()
+        self.t3_build_borrower()
+        self.assert_refused(entry, 'borrows this clone')
+
     def test_clone_worktree(self):
         entry = self.released_clone()
         self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
@@ -5364,8 +5871,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             seen.append(slug)
             return lookup(slug)
 
-        def walk(bound, home):
-            real(bound, home)
+        def walk(bound, home, **kwargs):
+            real(bound, home, **kwargs)
             if len(seen) == 2:
                 self.stub('lsof', 'echo busy; exit 0')
 
@@ -5404,7 +5911,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         problem = FileNotFoundError(2, 'gone')
 
         def changed(path):
-            if not isinstance(path, int) and Path(path) == self.peer:
+            if isinstance(path, int) and os.path.samefile(path, self.peer):
                 raise problem
             return scan(path)
 
@@ -5412,7 +5919,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             result = self.run_tool([entry])
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             problem = PermissionError(13, 'fixture read failure')
-            self.assert_refused(entry, 'fixture read failure')
+            result = self.assert_refused(entry, 'fixture read failure')
+            self.assertIn(str(self.peer), result.stdout)
 
     def test_clone_quoted_alternate(self):
         entry = self.released_clone()
